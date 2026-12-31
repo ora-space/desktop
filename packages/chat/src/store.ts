@@ -10,7 +10,11 @@ import {
   type SessionHistoryNotice,
   type SessionPermissionRequest,
 } from "@ora/contracts";
-import { createFollowUps, type FollowUpState } from "./follow-ups.ts";
+import {
+  createFollowUps,
+  type FollowUpState,
+  type FollowUpStorage,
+} from "./follow-ups.ts";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type {
   ChatContent,
@@ -185,6 +189,7 @@ export interface ChatState extends FollowUpState {
 export type SessionConfigOutcome = "made" | "noProvider";
 
 export interface ChatStoreOptions {
+  followUpStorage?: FollowUpStorage;
   createId?: () => string;
   now?: () => number;
   /**
@@ -556,6 +561,7 @@ export function createChatStore(
     (update) => store.setState(update),
     (key) => operations.has(key),
     createId,
+    options.followUpStorage,
   );
   const store: ChatStore = createStore<ChatState>((set, get) => ({
     ...followUps.state,
@@ -1356,8 +1362,7 @@ export function createChatStore(
           isResponding: false,
           pendingPermissions: [],
         }));
-        if (endedNormally && !controller.signal.aborted) followUps.advance(key);
-        else get().pauseQueue(key);
+        followUps.settle(key, endedNormally && !controller.signal.aborted);
       }
     },
 
@@ -1407,6 +1412,7 @@ export function createChatStore(
     },
 
     clearAll: () => {
+      for (const id of Object.keys(get().queues)) followUps.forget(id);
       optionsSync.clear();
       set({ conversations: {}, queues: {} });
     },

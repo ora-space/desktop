@@ -63,6 +63,7 @@ export function useUpdateProject() {
 
 /** Deletes a project, cascading its tasks and sessions, then fixes the selection. */
 export function useDeleteProject() {
+  const chatStore = useChatStore();
   const client = useContractsClient();
   const queryClient = useQueryClient();
   return useMutation({
@@ -74,6 +75,7 @@ export function useDeleteProject() {
         projectId,
       );
 
+      for (const id of sessionIds) chatStore.getState().removeConversation(id);
       useComposerInputStore
         .getState()
         .clearKeys([
@@ -144,6 +146,7 @@ export function useUpdateTask() {
 
 /** Deletes a task, cascading its sessions, and clears the task leg of the selection. */
 export function useDeleteTask() {
+  const chatStore = useChatStore();
   const client = useContractsClient();
   const queryClient = useQueryClient();
   return useMutation({
@@ -151,6 +154,7 @@ export function useDeleteTask() {
       client.task.delete({ taskId }),
     onSuccess: ({ workspaceId }, { taskId }) => {
       const sessionIds = cacheDeletedTask(queryClient, taskId, workspaceId);
+      for (const id of sessionIds) chatStore.getState().removeConversation(id);
 
       useComposerInputStore
         .getState()
@@ -251,6 +255,7 @@ export function useResumeSessionHistory() {
 
 /** Deletes a session and clears the session leg of the selection. */
 export function useDeleteSession() {
+  const chatStore = useChatStore();
   const client = useContractsClient();
   const queryClient = useQueryClient();
   return useMutation({
@@ -274,6 +279,7 @@ export function useDeleteSession() {
           sessionId,
           sessionId === ids.at(-1) ? listSync : "defer",
         );
+        chatStore.getState().removeConversation(sessionId);
         useComposerInputStore.getState().clear(sessionId);
         useDraftSessionsStore.getState().clearReturnToForSessions([sessionId]);
         useDraftSessionsStore.getState().removeForSessions([sessionId]);

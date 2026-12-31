@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createChatStore, type ChatSessionClient } from "../src/index.ts";
-import type { PromptSessionEvent } from "@ora/contracts";
+import { RemoteContractError, type PromptSessionEvent } from "@ora/contracts";
 
 function fixture(
   outcome:
     "end_turn" | "cancelled" | "max_tokens" | "broken" | "missing" = "end_turn",
+  storage?: { read(): string | null; write(value: string): void },
 ) {
   const sent: string[] = [];
   let release!: () => void;
@@ -23,6 +24,18 @@ function fixture(
         const block = request.prompt[0];
         const text = block?.type === "text" ? block.text : "";
         sent.push(request.sessionId + ":" + text);
+        if (text === "busy" || text === "accepted") {
+          if (text === "accepted")
+            yield {
+              type: "prompt_accepted",
+              turnId: "t",
+              handoffSettled: false,
+            };
+          throw new RemoteContractError(
+            { code: "session_busy", params: {}, requestId: "r" },
+            null,
+          );
+        }
         if (text === "A") {
           await gate;
           if (outcome === "missing") return;
@@ -37,12 +50,12 @@ function fixture(
     getOptions: async () => ({ configOptions: null }),
     setConfig: async () => ({ configOptions: [] }),
   };
-  const store = createChatStore(client);
+  const store = createChatStore(client, { followUpStorage: storage });
   const state = store.getState;
   const done = state().sendMessage({ oraSessionId: "s", text: "A" });
   const enqueue = (text: string, ready = () => true) =>
-    state().enqueue("s", text, ready);
-  return { sent, release, state, done, enqueue };
+    state().enqueue("s", text, { identity: "original", ready });
+  return { sent, release, state, done, enqueue, client };
 }
 
 test("a live session drains one follow-up at a time with edits and removal", async () => {
@@ -51,7 +64,10 @@ test("a live session drains one follow-up at a time with edits and removal", asy
   assert.equal(enqueue("C"), true);
   assert.equal(enqueue("D"), true);
   assert.equal(
-    state().enqueue("other", "wrong", () => true),
+    state().enqueue("other", "wrong", {
+      identity: "original",
+      ready: () => true,
+    }),
     false,
   );
   const items = state().queues.s!.items;
@@ -80,8 +96,9 @@ for (const outcome of [
     else await done;
     assert.deepEqual(sent, ["s:A"]);
     assert.equal(state().queues.s?.paused, true);
-    state().resumeQueue("s");
-    state().resumeQueue("s");
+    const target = { identity: "original", ready: () => true };
+    state().resumeQueue("s", target);
+    state().resumeQueue("s", target);
     assert.deepEqual(sent, ["s:A", "s:B"]);
   });
 }
@@ -109,3 +126,72 @@ test("a late normal terminal cannot override stop, pause or a changed target", a
     else assert.equal(state().queues.s?.paused, true);
   }
 });
+
+test("restores paused edits and quarantines a crash during dispatch", async () => {
+  let data = "";
+  const writes: string[] = [];
+  const storage = {
+    read: () => data || null,
+    write: (value: string) => {
+      data = value;
+      writes.push(value);
+    },
+  };
+  const { state, client, enqueue, done, release } = fixture(
+    "end_turn",
+    storage,
+  );
+  enqueue("B");
+  const id = state().queues.s!.items[0]!.id;
+  state().draftQueued("s", { id, text: "unfinished" });
+  const restored = createChatStore(client, { followUpStorage: storage });
+  assert.equal(restored.getState().queues.s?.edit?.text, "unfinished");
+  restored
+    .getState()
+    .resumeQueue("s", { identity: "original", ready: () => true });
+  assert.equal(restored.getState().queues.s?.paused, true);
+  state().draftQueued("s");
+  state().resumeQueue("s", { identity: "original", ready: () => true });
+  release();
+  await done;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const attempted = writes.find((value) => value.includes('"sending"'));
+  assert.ok(attempted);
+  data = attempted;
+  const recovered = createChatStore(client, { followUpStorage: storage });
+  recovered
+    .getState()
+    .resumeQueue("s", { identity: "original", ready: () => true });
+  assert.equal(recovered.getState().queues.s?.items[0]?.delivery, "unknown");
+  assert.equal(recovered.getState().queues.s?.paused, true);
+});
+test("a failed journal write refuses enqueue", async () => {
+  const { enqueue, release, done } = fixture("end_turn", {
+    read: () => null,
+    write: () => {
+      throw new Error("quota");
+    },
+  });
+  assert.equal(enqueue("B"), false);
+  release();
+  await done;
+});
+for (const text of ["busy", "accepted"]) {
+  test(
+    "uses acceptance to distinguish refusal from uncertain delivery: " + text,
+    async () => {
+      const { state, enqueue, release, done, sent } = fixture();
+      enqueue(text);
+      enqueue("later");
+      release();
+      await done;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      assert.equal(state().queues.s?.paused, true);
+      assert.equal(
+        state().queues.s?.items[0]?.delivery,
+        text === "busy" ? undefined : "unknown",
+      );
+      assert.deepEqual(sent, ["s:A", "s:" + text]);
+    },
+  );
+}

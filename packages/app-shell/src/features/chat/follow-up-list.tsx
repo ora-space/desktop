@@ -1,3 +1,4 @@
+import type { QueueTarget } from "@ora/chat";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
@@ -5,20 +6,26 @@ import { useChatStore } from "../../chat-store-context";
 
 /** Editing pauses delivery so the item under the caret cannot leave mid-edit. */
 export function FollowUpList({
+  target,
   sessionId,
   blocked,
 }: {
+  target: QueueTarget;
   sessionId: string;
   blocked: boolean;
 }) {
   const store = useChatStore();
   const queue = useStore(store, (state) => state.queues[sessionId]);
-  const [edit, setEdit] = useState<{ id: string; text: string } | null>(null);
+  const edit = queue?.edit;
+  const setEdit = (draft?: { id: string; text: string }) =>
+    store.getState().draftQueued(sessionId, draft);
   const [invalid, setInvalid] = useState(false);
   const { t } = useTranslation();
   if (!queue) return null;
   const { pauseQueue, resumeQueue, removeQueued, editQueued } =
     store.getState();
+  const unknown = queue.items.some((item) => item.delivery === "unknown");
+  const changed = queue.identity !== target.identity || !target.ready();
   const action =
     "shrink-0 rounded px-1.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50";
   return (
@@ -34,21 +41,31 @@ export function FollowUpList({
         <button
           type="button"
           className={action}
-          disabled={queue.paused && (!!edit || blocked || !queue.canDeliver())}
+          disabled={queue.paused && (!!edit || blocked || changed || unknown)}
           onClick={() =>
-            queue.paused ? resumeQueue(sessionId) : pauseQueue(sessionId)
+            queue.paused
+              ? resumeQueue(sessionId, target)
+              : pauseQueue(sessionId)
           }
         >
           {queue.paused ? t("chat.queueResume") : t("chat.queuePause")}
         </button>
       </div>
+      {queue.writeFailed && <p role="alert">{t("chat.queueStorage")}</p>}
+      {changed && <p role="alert">{t("chat.queueChanged")}</p>}
+      {unknown && <p role="alert">{t("chat.queueUnknown")}</p>}
       <ol className="divide-y">
         {queue.items.map((item, index) => (
           <li key={item.id} className="flex items-center gap-1 py-1">
             <span className="mr-1 text-muted-foreground tabular-nums">
               {index + 1}
             </span>
-            {edit?.id === item.id ? (
+            {item.delivery === "sending" ? (
+              <>
+                <span className="min-w-0 flex-1 truncate">{item.text}</span>
+                <span>{t("chat.queueSending")}</span>
+              </>
+            ) : edit?.id === item.id ? (
               <div className="min-w-0 flex-1">
                 <textarea
                   autoFocus
@@ -65,9 +82,7 @@ export function FollowUpList({
                   type="button"
                   className={action}
                   onClick={() => {
-                    if (editQueued(sessionId, item.id, edit.text))
-                      setEdit(null);
-                    else setInvalid(true);
+                    setInvalid(!editQueued(sessionId, item.id, edit.text));
                   }}
                 >
                   {t("chat.queueSave")}
@@ -75,7 +90,7 @@ export function FollowUpList({
                 <button
                   type="button"
                   className={action}
-                  onClick={() => setEdit(null)}
+                  onClick={() => setEdit()}
                 >
                   {t("chat.queueCancel")}
                 </button>

@@ -226,6 +226,11 @@ export const chatTranslations = {
     "chat.mcpHealth.checkingServer": "正在检测 {{name}}",
     "chat.mcpHealth.recheckFailed": "无法重新检测 MCP",
     "chat.send": "发送消息",
+    "chat.queueStorage": "本地保存失败，队列已暂停。",
+    "chat.queueChanged": "请检查原工作区和 Agent，目标恢复后可继续。",
+    "chat.queueUnknown":
+      "队首结果待核对。请先检查历史，再移除该条或编辑并保存以允许重发。",
+    "chat.queueSending": "投递中",
     "chat.queue": "排队",
     "chat.queued": "排队中",
     "chat.queuePaused": "排队已暂停",
@@ -839,6 +844,12 @@ export const chatTranslations = {
     "chat.mcpHealth.checkingServer": "Checking {{name}}",
     "chat.mcpHealth.recheckFailed": "Could not recheck MCP health",
     "chat.send": "Send message",
+    "chat.queueStorage": "Local save failed. The queue is paused.",
+    "chat.queueChanged":
+      "Check the original workspace and agent before resuming.",
+    "chat.queueUnknown":
+      "Check the first message in history. Remove it, or edit and save it to allow resending.",
+    "chat.queueSending": "Sending",
     "chat.queue": "Queue",
     "chat.queued": "Queued",
     "chat.queuePaused": "Queue paused",
