@@ -500,7 +500,10 @@ export function ChatView({
             </p>
           )}
           {sessionId && (
-            <GuidanceNotice sessionId={sessionId} onQueue={onQueue} />
+            <GuidanceNotice
+              sessionId={sessionId}
+              target={!disabled && !sendDisabledHint ? queueTarget : undefined}
+            />
           )}
           {queueTarget && sessionId && (
             <FollowUpList

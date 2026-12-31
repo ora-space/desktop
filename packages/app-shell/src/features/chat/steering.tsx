@@ -1,13 +1,14 @@
+import type { QueueTarget } from "@ora/chat";
 import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import { useChatStore } from "../../chat-store-context";
 
 export function GuidanceNotice({
   sessionId,
-  onQueue,
+  target,
 }: {
   sessionId: string;
-  onQueue?: (text: string) => boolean;
+  target?: QueueTarget;
 }) {
   const { t } = useTranslation();
   const store = useChatStore();
@@ -20,12 +21,17 @@ export function GuidanceNotice({
       <p className="my-1 max-h-24 select-text overflow-auto whitespace-pre-wrap break-words">
         {item.text}
       </p>
-      {item.status === "not_sent" && onQueue && (
+      {item.status === "not_sent" && target && (
         <button
           type="button"
           className="mr-4 underline"
           onClick={() => {
-            if (onQueue(item.text)) dismiss();
+            if (
+              store
+                .getState()
+                .enqueue(sessionId, item.text, target, item.messageId)
+            )
+              dismiss();
           }}
         >
           {t("chat.queue")}

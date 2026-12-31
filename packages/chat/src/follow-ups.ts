@@ -54,7 +54,12 @@ export interface FollowUpStorage {
 export interface FollowUpState {
   queues: Queues;
   completionReminder(session: string, fact: string, present: () => void): void;
-  enqueue(session: string, text: string, target: QueueTarget): boolean;
+  enqueue(
+    session: string,
+    text: string,
+    target: QueueTarget,
+    guidanceId?: string,
+  ): boolean;
   draftQueued(session: string, edit?: Entry): void;
   editQueued(session: string, id: string, text: string): boolean;
   removeQueued(session: string, id: string): void;
@@ -301,11 +306,24 @@ export function createFollowUps(
       pending.set(fact, present);
       held.set(key, pending);
     },
-    enqueue(key, raw, target) {
+    enqueue(key, raw, target, guidanceId) {
+      const guidance = get().guidance[key];
+      if (
+        guidanceId !== undefined &&
+        (guidance?.status !== "not_sent" ||
+          guidance.messageId !== guidanceId ||
+          guidance.text !== raw)
+      )
+        return false;
+      const recoverIdle =
+        guidanceId !== undefined &&
+        !busy(key) &&
+        !get().conversations[key]?.isResponding;
       const text = raw.trim();
       const queue = get().queues[key];
       if (
-        (!queue?.paused &&
+        (!recoverIdle &&
+          !queue?.paused &&
           (!busy(key) || !get().conversations[key]?.isResponding)) ||
         get().conversations[key]?.isLoading ||
         target.intent ||
@@ -324,6 +342,7 @@ export function createFollowUps(
       };
       return save(key, {
         ...base,
+        paused: base.paused || recoverIdle,
         target,
         items: [...base.items, { id: createId(), text }],
       });

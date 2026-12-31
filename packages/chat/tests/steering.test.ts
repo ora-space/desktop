@@ -104,6 +104,19 @@ for (const outcome of [
       const paused = outcome === "unknown" || outcome === "record_failed";
       assert.equal(calls, paused ? 1 : 2);
       if (paused) assert.ok(state().queues.s?.paused);
+      if (outcome === "not_sent") {
+        const target = { identity: "agent", ready: () => true };
+        const item = state().guidance.s!;
+        assert.equal(state().enqueue("s", item.text, target), false);
+        assert.equal(state().enqueue("s", item.text, target, "stale"), false);
+        assert.equal(
+          state().enqueue("s", item.text, target, item.messageId),
+          true,
+        );
+        assert.ok(state().queues.s?.paused);
+        assert.equal(state().queues.s?.items[0]?.text, "guide");
+        assert.equal(calls, 2);
+      }
     },
   );
 }
