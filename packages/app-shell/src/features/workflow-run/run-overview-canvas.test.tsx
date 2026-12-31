@@ -685,7 +685,11 @@ describe("stage details before dispatch", () => {
       const before = cards[0].parentElement!;
       const after = cards[1].parentElement!;
       expect(before).not.toHaveTextContent("Undetermined");
-      if (first === "idle") expect(before).toHaveTextContent("Not started 1");
+      expect(before).toHaveTextContent(
+        first === "idle"
+          ? "Not started 1"
+          : appI18n.t("workflowRun.status.succeeded") + " 1",
+      );
       expect(after).toHaveTextContent("Undetermined");
       expect(after).not.toHaveTextContent("Not started");
     },
@@ -743,6 +747,7 @@ describe("stage details before dispatch", () => {
       else expect(card).not.toHaveTextContent("Not started");
       if (scenario === "running")
         expect(card).toHaveTextContent("Undetermined");
+      else expect(card).not.toHaveTextContent("Undetermined");
       if (status === "cancelled" || status === "failed")
         expect(card).toHaveTextContent(
           appI18n.t("workflowRun.status." + status),
