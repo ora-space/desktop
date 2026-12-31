@@ -382,7 +382,9 @@ impl RemoteConnections {
         Ok(dependents.into_iter().map(view::dependent).collect())
     }
 
-    /// Deletes the connection and its credential, unless a project or session still uses it.
+    /// Deletes the connection and its credential. One that a project or session still uses is
+    /// refused for now and its dependents are returned: deleting it after the person confirmed
+    /// needs a way to end what they run on the server, which does not exist yet.
     pub async fn delete(&self, id: &str) -> Result<DeleteRemoteConnectionResponse, BackendError> {
         let dependents = self.dependents(id).await?;
         if !dependents.is_empty() {

@@ -262,8 +262,11 @@ async fn changing_the_login_drops_what_no_longer_applies() {
     assert_eq!(connection.login, RemoteLoginMethod::Password);
 }
 
+/// Nothing can end what a project or session runs on the server yet, so a connection in use is
+/// only refused and its dependents are named. Deleting it once the person confirmed comes with
+/// that.
 #[tokio::test]
-async fn connection_in_use_is_not_deleted() {
+async fn connection_in_use_is_refused_until_its_work_can_be_ended() {
     let fixture = Fixture::new();
     let id = fixture.create().await;
     fixture.remember(&id);

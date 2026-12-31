@@ -74,8 +74,11 @@ the stored connection changes. The interface then reads the list again.
 - Changing the login method or the key removes the credential that no longer applies. The interface
   says so when the secure store does not remove it, as it does for forgetting a credential and for
   deleting a connection.
-- A connection that a project or session uses cannot be deleted. The transaction that deletes it
-  checks this again and names the dependents.
+- A connection that a project or session uses is only refused for now: the transaction that deletes
+  it checks this again and names the dependents. That is not the final rule. Under D8 of the ADR the
+  person sees this list, confirms, and the connection is deleted, while those projects and sessions
+  stay but can no longer be used. This arrives once projects on a server can be opened and commands
+  there can be ended.
 
 ## The embedded programs
 

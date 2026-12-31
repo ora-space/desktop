@@ -520,7 +520,8 @@ it("says what comes next according to the state of the connection", async () => 
   ]);
 });
 
-it("lists what uses a connection instead of deleting it", async () => {
+// Deleting it after a confirmation is not built yet; until then the dialog only lists them.
+it("lists what uses a connection, which cannot be deleted yet", async () => {
   const { host, user } = await renderPage([connectionOf({})]);
   host.dependents = [
     { kind: "project", id: "p", name: "App" },
