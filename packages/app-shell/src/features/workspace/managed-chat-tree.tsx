@@ -45,7 +45,9 @@ export function ManagedChatTree({
       !data?.chats.some(
         (c) =>
           c.intentId === d.id &&
-          (c.delivery === "accepted" || c.delivery === "unknown") &&
+          (c.delivery === "accepted" ||
+            c.delivery === "unknown" ||
+            c.delivery === "acknowledged") &&
           c.sessionId &&
           sessions.some((s) => s.id === c.sessionId),
       ) &&

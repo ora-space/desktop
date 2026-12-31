@@ -16,7 +16,6 @@ import { PlatformProvider } from "../../platform";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppI18nProvider } from "../../i18n/i18n";
 import { useSessionSetupStore } from "../chat/session-setup";
-import { setDocuments } from "../chat/attachment-queue";
 import { appI18n } from "../../i18n/i18n-instance";
 import {
   createHookWrapper,
@@ -669,27 +668,35 @@ describe("WorkspaceView", () => {
       const user = userEvent.setup();
       const draft = startSessionDraft({ projectId: null, taskId: null });
       const key = `draft:${draft}`;
-      const attach = () =>
-        setDocuments(key, [
-          {
-            id: "file",
-            name: "confidential.pdf",
-            size: 100,
-            extension: "pdf",
-            mode: "text",
-            result: {
-              text: "private PDF data",
-              warnings: [],
-              pdf: {
-                pages: ["private PDF data"],
-                start: 1,
-                end: 1,
-                total: 1,
-                selected: 1,
+      const attach = () => {
+        useDraftSessionsStore
+          .getState()
+          .updateContent(draft, { retainedDocuments: true });
+        const inputs = useComposerInputStore.getState();
+        inputs.setInput(key, {
+          ...(inputs.byKey[key] ?? { text: "", images: [] }),
+          documents: [
+            {
+              id: "file",
+              name: "confidential.pdf",
+              size: 100,
+              extension: "pdf",
+              mode: "text",
+              result: {
+                text: "private PDF data",
+                warnings: [],
+                pdf: {
+                  pages: ["private PDF data"],
+                  start: 1,
+                  end: 1,
+                  total: 1,
+                  selected: 1,
+                },
               },
             },
-          },
-        ]);
+          ],
+        });
+      };
       attach();
       if (restart) {
         useDraftSessionsStore.getState().beginSend(draft);
@@ -754,30 +761,53 @@ describe("WorkspaceView", () => {
       expect(saved).not.toContain("confidential.pdf");
     },
   );
-  it.each(["created", "unknown", "accepted"])(
-    "restores managed intent after restart with %s delivery and never sends automatically",
-    async (delivery) => {
+  it.each([
+    ["created", true],
+    ["unknown", true],
+    ["unknown", false],
+    ["acknowledged", true],
+    ["acknowledged", false],
+    ["accepted", true],
+  ] as const)(
+    "restores managed intent after restart with %s delivery (original draft=%s) and never sends automatically",
+    async (delivery, hasDraft) => {
       const state = createFixtureState();
       const draft = startSessionDraft({ projectId: null, taskId: null });
-      useDraftSessionsStore
-        .getState()
-        .updateContent(draft, { text: "original question" });
+      if (hasDraft)
+        useDraftSessionsStore
+          .getState()
+          .updateContent(draft, { text: "original question" });
+      else useDraftSessionsStore.getState().remove(draft);
       useWorkspaceSelectionStore.getState().clearSelection();
-      localStorage.setItem("ora.chat-target.v2", "session:s1");
+      localStorage.setItem(
+        "ora.chat-target.v2",
+        hasDraft && delivery === "acknowledged"
+          ? "draft:" + draft
+          : "session:s1",
+      );
       const base = createFixtureHandlers(state);
       await createTestClient(base).session.start({
         workspaceId: "mw",
         agentRef: AGENT_REF.opencode,
         model: null,
       });
-      const prompts = vi.fn();
+      const prompts: PromptSessionRequest[] = [];
       const starts = vi.fn();
-      let autoAllowSessionIds: string[] = [];
+      let currentDelivery: string = delivery;
+      const acknowledge = vi.fn(async () => {
+        currentDelivery = "acknowledged";
+        return {};
+      });
+      let autoAllowSessionIds: string[] = delivery === "accepted" ? ["s1"] : [];
       const queryClient = createTestQueryClient();
       const client = createTestClient({
         ...base,
         startManaged: starts,
-        promptSession: prompts,
+        acknowledgeManaged: acknowledge,
+        promptSession: async function* (request) {
+          prompts.push(request);
+          yield* createTestClient(base).session.prompt(request);
+        },
         listManaged: async () => ({
           autoAllowSessionIds,
           permissions: [],
@@ -787,7 +817,7 @@ describe("WorkspaceView", () => {
               intentId: draft,
               sessionId: "s1",
               relativePath: "opaque",
-              delivery,
+              delivery: currentDelivery,
               createdAt: 1,
               updatedAt: 1,
               state: "available",
@@ -834,23 +864,57 @@ describe("WorkspaceView", () => {
             useWorkspaceSelectionStore.getState().selection.sessionId,
           ).toBe("s1"),
         );
-        if (delivery === "unknown") {
-          expect(
-            await screen.findByText(/结果待核实|Delivery unknown/),
-          ).toBeInTheDocument();
-          expect(screen.getByText("original question")).toBeInTheDocument();
+        if (delivery === "unknown" || delivery === "acknowledged") {
+          const user = userEvent.setup();
+          const input = await screen.findByRole("textbox");
+          const confirm = /已核对，继续聊天|I've checked, continue chatting/;
+          expect(composerText(input)).toBe("");
+          if (delivery === "unknown") {
+            expect(
+              await screen.findByText(/结果待核实|Delivery unknown/),
+            ).toBeInTheDocument();
+            await user.type(input, "new question{Enter}");
+            expect(prompts).toHaveLength(0);
+            await user.click(screen.getByRole("button", { name: confirm }));
+            await waitFor(() =>
+              expect(acknowledge).toHaveBeenCalledWith(
+                { intentId: draft, sessionId: "s1" },
+                undefined,
+              ),
+            );
+          } else {
+            expect(acknowledge).not.toHaveBeenCalled();
+            await user.type(input, "new question");
+          }
+          await waitFor(() =>
+            expect(
+              screen.queryByRole("button", { name: confirm }),
+            ).not.toBeInTheDocument(),
+          );
+          if (hasDraft)
+            expect(screen.getByText("original question")).toBeInTheDocument();
+          expect(prompts).toHaveLength(0);
+          await user.click(
+            screen.getByRole("button", { name: /发送消息|Send message/ }),
+          );
+          await waitFor(() => expect(prompts).toHaveLength(1));
+          expect(prompts[0]?.sessionId).toBe("s1");
+          expect(prompts[0]?.managedIntentId).toBeUndefined();
+          expect(JSON.stringify(prompts[0])).toContain("new question");
+          expect(JSON.stringify(prompts[0])).not.toContain("original question");
+          expect(starts).not.toHaveBeenCalled();
+          return;
         } else {
           await waitFor(() =>
             expect(useDraftSessionsStore.getState().drafts).toHaveLength(0),
           );
-          // A provider rebuild keeps the session and agent IDs, but drops the grant.
-          autoAllowSessionIds = ["s1"];
-          await queryClient.invalidateQueries({ queryKey: managedChatKey });
+          // Reloading the renderer preserves a grant on the live provider.
           expect(
             await screen.findByText(
               /本次会话自动允许|Auto-allow for this version/,
             ),
           ).toBeInTheDocument();
+          // A provider rebuild keeps the session and agent IDs, but drops the grant.
           autoAllowSessionIds = [];
           await queryClient.invalidateQueries({ queryKey: managedChatKey });
           expect(
@@ -859,7 +923,7 @@ describe("WorkspaceView", () => {
         }
       }
       expect(starts).not.toHaveBeenCalled();
-      expect(prompts).not.toHaveBeenCalled();
+      expect(prompts).toHaveLength(0);
     },
   );
   it("opens a writable managed draft without a project", async () => {

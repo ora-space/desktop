@@ -139,12 +139,19 @@ export function useManagedSelection(
         !sessions.some((s) => s.id === chat.sessionId)
       )
         continue;
-      if (chat.delivery !== "accepted" && chat.delivery !== "unknown") continue;
+      // Acknowledging an uncertain delivery only unlocks new messages. Keep
+      // the original input available to inspect, never as a sendable draft.
+      if (
+        chat.delivery !== "accepted" &&
+        chat.delivery !== "unknown" &&
+        chat.delivery !== "acknowledged"
+      )
+        continue;
       const store = useWorkspaceSelectionStore.getState();
       if (store.selection.draftId === draft.id)
         store.selectSessionBeforeTask(chat.sessionId, null);
       if (chat.delivery === "accepted") drafts.remove(draft.id);
     }
-  }, [result.data, sessions]);
+  }, [result.data, sessions, selection.draftId]);
   return result;
 }

@@ -9,6 +9,7 @@ export const workspaceTranslations = {
     "managed.more": "查看全部",
     "managed.pending": "待确认 ({{count}})",
     "managed.unknown": "结果待核实，请查看原聊天。不会自动重发。",
+    "managed.acknowledge": "已核对，继续聊天",
     "managed.missing": "附件未随草稿保存，请移除提示后重新添加。",
     "managed.remove": "移除",
     "managed.unavailable": "目标不可用，已暂停发送。",
@@ -224,6 +225,7 @@ export const workspaceTranslations = {
     "managed.pending": "Pending ({{count}})",
     "managed.unknown":
       "Delivery unknown. Check the original chat. Nothing will be resent automatically.",
+    "managed.acknowledge": "I've checked, continue chatting",
     "managed.missing": "Attachments were not saved. Dismiss and attach again.",
     "managed.remove": "Remove",
     "managed.unavailable": "Target unavailable. Sending is paused.",

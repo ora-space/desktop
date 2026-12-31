@@ -28,7 +28,7 @@ import {
   IconLayoutSidebarLeftExpand,
   IconPlayerPlay,
 } from "@tabler/icons-react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useProjects } from "../../state/hooks/use-projects";
 import { useTasks } from "../../state/hooks/use-tasks";
 import { ScheduledTaskManager } from "../scheduled-task/scheduled-task-manager";
@@ -283,9 +283,20 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
   const managedChat = managed.data?.chats.find(
     (c) => c.workspaceId === session?.workspaceId,
   );
+  const original =
+    managedChat?.sessionId === session?.id ? managedChat : undefined;
+  const needsReview = original?.delivery === "unknown";
+  const acknowledge = useMutation({
+    mutationFn: (target: { intentId: string; sessionId: string }) =>
+      client.session.acknowledgeManaged(target),
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: managedChatKey }),
+    onError: (error) => toast.error(describeChatError(error, t)),
+    retry: false,
+  });
   const unknownText = useDraftSessionsStore((s) =>
-    managedChat?.delivery === "unknown" && managedChat.sessionId === session?.id
-      ? s.drafts.find((d) => d.id === managedChat.intentId)?.text
+    original && (needsReview || original.delivery === "acknowledged")
+      ? s.drafts.find((d) => d.id === original.intentId)?.text
       : undefined,
   );
   const missingImages = useDraftSessionsStore((s) =>
@@ -298,11 +309,10 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
   );
   const sendBlock = missingImages
     ? t("managed.missing")
-    : intent?.delivery === "unknown" ||
-        (managedChat?.delivery === "unknown" &&
-          managedChat.sessionId === session?.id)
+    : intent?.delivery === "unknown" || needsReview
       ? t("managed.unknown")
-      : (managedChat && managedChat.state !== "available") ||
+      : intent?.delivery === "acknowledged" ||
+          (managedChat && managedChat.state !== "available") ||
           (managedDraft && !managed.isSuccess) ||
           (selection.sessionId !== null && !session)
         ? t("managed.unavailable")
@@ -900,19 +910,37 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       roleExpansion === null
         ? skillPicks?.agentText
         : `${messageText}\n\n${roleExpansion}`;
-    if (files) {
-      if (!targetAgentCli) throw new Error("No Agent selected");
-      await dispatchSend(
-        [text, files.summary].filter(Boolean).join("\n\n"),
-        [agentText ?? text, files.payload].filter(Boolean).join("\n\n"),
-        images,
-        skillPicks?.skills,
-        text,
-        images?.slice(0, files.userImageCount),
-      );
-      return;
+    try {
+      if (files) {
+        if (!targetAgentCli) throw new Error("No Agent selected");
+        await dispatchSend(
+          [text, files.summary].filter(Boolean).join("\n\n"),
+          [agentText ?? text, files.payload].filter(Boolean).join("\n\n"),
+          images,
+          skillPicks?.skills,
+          text,
+          images?.slice(0, files.userImageCount),
+        );
+        return;
+      }
+      await dispatchSend(text, agentText, images, skillPicks?.skills);
+    } catch (error) {
+      // Composer restores rejected sends into the editable field. An uncertain
+      // first send belongs only in the read-only original, even after review.
+      const intentId = managedDraft
+        ? selection.draftId
+        : original?.delivery === "created"
+          ? original.intentId
+          : null;
+      if (intentId) {
+        const fresh = await managed.refetch();
+        const delivery = fresh.data?.chats.find(
+          (chat) => chat.intentId === intentId,
+        )?.delivery;
+        if (delivery === "unknown" || delivery === "acknowledged") return;
+      }
+      throw error;
     }
-    await dispatchSend(text, agentText, images, skillPicks?.skills);
   };
 
   /** Switches the workspace selection to a persisted session, resolving its task scope. */
@@ -1530,8 +1558,27 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
           </p>
         )}
         {sendBlock && !missingImages && (
-          <p role="status" className="px-4 text-sm">
+          <p
+            role="status"
+            className="flex flex-wrap items-center gap-2 px-4 text-sm"
+          >
             {sendBlock}
+            {needsReview && session && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={acknowledge.isPending}
+                onClick={() =>
+                  acknowledge.mutate({
+                    intentId: original.intentId,
+                    sessionId: session.id,
+                  })
+                }
+              >
+                {t("managed.acknowledge")}
+              </Button>
+            )}
           </p>
         )}
         {unknownText && (
