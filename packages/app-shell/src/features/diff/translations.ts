@@ -57,6 +57,8 @@ export const diffTranslations = {
     "diff.nothingStaged": "没有已暂存的更改",
     "diff.stageFile": "暂存 {{name}}",
     "diff.unstageFile": "取消暂存 {{name}}",
+    "diff.unstageConflictHint":
+      "如果重命名前的路径下还有其他已暂存文件，请先检查这些文件。为保留其暂存内容，无法单独取消暂存该重命名。",
     "diff.commitSucceeded": "已提交：{{summary}}",
     "diff.push": "推送",
     "diff.pushing": "推送中…",
@@ -161,6 +163,8 @@ export const diffTranslations = {
     "diff.nothingStaged": "No staged changes",
     "diff.stageFile": "Stage {{name}}",
     "diff.unstageFile": "Unstage {{name}}",
+    "diff.unstageConflictHint":
+      "Check for staged files under the original path of a rename. The rename cannot be unstaged separately if that would reset those files.",
     "diff.commitSucceeded": "Committed: {{summary}}",
     "diff.push": "Push",
     "diff.pushing": "Pushing…",

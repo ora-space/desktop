@@ -58,11 +58,14 @@ function renderRequestedDiff(fileRequest?: {
   requestId?: number;
   line?: number;
   beforeDiff?: () => void;
+  hasBaseline?: boolean;
+  getWorkspaceStatus?: TestHandlers["getWorkspaceStatus"];
   getWorkspaceDiff?: TestHandlers["getWorkspaceDiff"];
   onFileNotFound?: (path: string) => void;
 }) {
   const clientHandlers: TestHandlers = {
-    getWorkspaceStatus: async () => ({ entries: [] }),
+    getWorkspaceStatus:
+      fileRequest?.getWorkspaceStatus ?? (async () => ({ entries: [] })),
   };
   const client = createTestClient(clientHandlers);
   clientHandlers.getWorkspaceDiff =
@@ -93,7 +96,7 @@ function renderRequestedDiff(fileRequest?: {
   const view = (request: TaskDiffFileRequest) => (
     <TaskDiffView
       workspaceId="task-1"
-      hasBaseline
+      hasBaseline={fileRequest?.hasBaseline ?? true}
       viewType="unified"
       fileTreeOpen
       fileRequest={request}
@@ -182,47 +185,152 @@ function ChatLink() {
 }
 
 describe("TaskDiffView file requests", () => {
-  it("keeps the last file selected when a large review fits again", async () => {
-    let oversized = true;
-    const paths = Array.from({ length: 30 }, (_, i) => `file-${i}.txt`);
-    renderRequestedDiff({
-      path: paths[0],
+  it("preserves the chat request across an initial size limit and only shows unresolved requests after a list refresh failure", async () => {
+    let failList = true;
+    const onFileNotFound = vi.fn();
+    const requestFile = renderRequestedDiff({
+      onFileNotFound,
       getWorkspaceDiff: async ({ selection }) => {
-        if (selection.kind === "files")
-          return {
-            ...requestedFileList,
-            files: paths.map((path) => ({
-              path,
-              oldPath: null,
-              status: "added" as const,
-            })),
-          };
-        if (selection.kind === "file")
-          return {
-            ...requestedFilePreview,
-            patch: addedFilePatch(selection.path, "preview " + selection.path),
-          };
-        if (oversized) throw diffTooLarge();
-        return {
-          ...requestedFilePreview,
-          kind: "patch",
-          contextLimited: false,
-          patch: paths
-            .map((path) => addedFilePatch(path, "full " + path))
-            .join(""),
-        };
+        if (selection.kind === "patch") throw diffTooLarge();
+        if (selection.kind === "files") {
+          if (failList) throw new Error("list unavailable");
+          return requestedFileList;
+        }
+        return requestedFilePreview;
       },
     });
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "按文件查看" }));
-    await user.click(
-      await screen.findByRole("button", { name: /file-29\.txt/ }),
+    const viewByFile = await screen.findByRole("button", {
+      name: "按文件查看",
+    });
+    expect(
+      screen.getByText(`按文件查看后将继续定位 ${REQUESTED_FILE}。`),
+    ).toBeInTheDocument();
+    expect(onFileNotFound).not.toHaveBeenCalled();
+    await user.click(viewByFile);
+    expect(
+      await screen.findByText(`刷新成功后将继续定位 ${REQUESTED_FILE}。`),
+    ).toBeInTheDocument();
+    failList = false;
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    await screen.findByText("# demo");
+    expect(screen.queryByText(/按文件查看后将继续定位/)).toBeNull();
+
+    failList = true;
+    await user.click(screen.getByRole("button", { name: "刷新变更" }));
+    expect(await screen.findByRole("alert")).not.toHaveTextContent(
+      "将继续定位",
     );
-    await screen.findByText("preview file-29.txt");
-    oversized = false;
-    await user.click(screen.getByRole("button", { name: "返回变更视图" }));
-    await screen.findByText("full file-29.txt");
+    requestFile({ path: "missing.txt", requestId: 2 });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "刷新成功后将继续定位 missing.txt。",
+    );
+    expect(onFileNotFound).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: /demo-spec\.md/ }));
+    expect(screen.getByRole("alert")).not.toHaveTextContent("将继续定位");
+    requestFile({ path: "missing.txt", requestId: 3 });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "刷新成功后将继续定位 missing.txt。",
+    );
+
+    failList = false;
+    await user.click(screen.getByRole("button", { name: "刷新变更" }));
+    await waitFor(() => {
+      expect(onFileNotFound).toHaveBeenCalledExactlyOnceWith(
+        "missing.txt",
+        undefined,
+      );
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
   });
+
+  it("locates a staged main-workspace edit and returns to unstaged for a different link", async () => {
+    const missing = vi.fn();
+    const request = renderRequestedDiff({
+      hasBaseline: false,
+      onFileNotFound: missing,
+      getWorkspaceStatus: async () => ({
+        entries: [
+          { path: REQUESTED_FILE, isStaged: true, isUntracked: false },
+          { path: FIRST_FILE, isStaged: false, isUntracked: false },
+        ],
+      }),
+      getWorkspaceDiff: async ({ scope }) => ({
+        ...requestedFilePreview,
+        kind: "patch",
+        contextLimited: false,
+        patch:
+          scope === "staged"
+            ? addedFilePatch(REQUESTED_FILE, "indexed")
+            : addedFilePatch(FIRST_FILE, "working"),
+      }),
+    });
+    await screen.findByText("indexed");
+    request({ requestId: 2, path: FIRST_FILE });
+    await screen.findByText("working");
+    expect(missing).not.toHaveBeenCalled();
+  });
+
+  it.each([3, 30])(
+    "restores the last preview in a %i-file patch",
+    async (count) => {
+      let oversized = true;
+      const paths = Array.from({ length: count }, (_, i) => `file-${i}.txt`);
+      const last = paths[count - 1]!;
+      const scrollTo = mockScrollLayout(last, () => true);
+      renderRequestedDiff({
+        path: paths[0],
+        getWorkspaceDiff: async ({ selection }) => {
+          if (selection.kind === "files")
+            return {
+              ...requestedFileList,
+              files: paths.map((path) => ({
+                path,
+                oldPath: null,
+                status: "added" as const,
+              })),
+            };
+          if (selection.kind === "file")
+            return {
+              ...requestedFilePreview,
+              patch: addedFilePatch(
+                selection.path,
+                "preview " + selection.path,
+              ),
+            };
+          if (oversized) throw diffTooLarge();
+          return {
+            ...requestedFilePreview,
+            kind: "patch",
+            contextLimited: false,
+            patch: paths
+              .map((path) => addedFilePatch(path, "full " + path))
+              .join(""),
+          };
+        },
+      });
+      const user = userEvent.setup();
+      await user.click(
+        await screen.findByRole("button", { name: "按文件查看" }),
+      );
+      await user.click(
+        await screen.findByRole("button", { name: new RegExp(last) }),
+      );
+      await screen.findByText("preview " + last);
+      scrollTo.mockClear();
+      oversized = false;
+      await user.click(screen.getByRole("button", { name: "返回变更视图" }));
+      await screen.findByText("full " + last);
+      if (count === 3)
+        await waitFor(() =>
+          expect(scrollTo).toHaveBeenCalledWith({
+            top: REQUESTED_FILE_OFFSET - DIFF_FILE_SCROLL_INSET_PX,
+            behavior: "auto",
+          }),
+        );
+    },
+  );
 
   it("keeps a resolved chat jump in Changes across expansion and restore, but allows a new jump", async () => {
     let patch = MULTI_FILE_PATCH;
@@ -402,66 +510,6 @@ describe("TaskDiffView file requests", () => {
       expect(onFileNotFound).not.toHaveBeenCalled();
     },
   );
-
-  it("preserves the chat request across an initial size limit and only shows unresolved requests after a list refresh failure", async () => {
-    let failList = true;
-    const onFileNotFound = vi.fn();
-    const requestFile = renderRequestedDiff({
-      onFileNotFound,
-      getWorkspaceDiff: async ({ selection }) => {
-        if (selection.kind === "patch") throw diffTooLarge();
-        if (selection.kind === "files") {
-          if (failList) throw new Error("list unavailable");
-          return requestedFileList;
-        }
-        return requestedFilePreview;
-      },
-    });
-    const user = userEvent.setup();
-    const viewByFile = await screen.findByRole("button", {
-      name: "按文件查看",
-    });
-    expect(
-      screen.getByText(`按文件查看后将继续定位 ${REQUESTED_FILE}。`),
-    ).toBeInTheDocument();
-    expect(onFileNotFound).not.toHaveBeenCalled();
-    await user.click(viewByFile);
-    expect(
-      await screen.findByText(`刷新成功后将继续定位 ${REQUESTED_FILE}。`),
-    ).toBeInTheDocument();
-    failList = false;
-    await user.click(screen.getByRole("button", { name: "重试" }));
-    await screen.findByText("# demo");
-    expect(screen.queryByText(/按文件查看后将继续定位/)).toBeNull();
-
-    failList = true;
-    await user.click(screen.getByRole("button", { name: "刷新变更" }));
-    expect(await screen.findByRole("alert")).not.toHaveTextContent(
-      "将继续定位",
-    );
-    requestFile({ path: "missing.txt", requestId: 2 });
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "刷新成功后将继续定位 missing.txt。",
-    );
-    expect(onFileNotFound).not.toHaveBeenCalled();
-
-    await user.click(screen.getByRole("button", { name: /demo-spec\.md/ }));
-    expect(screen.getByRole("alert")).not.toHaveTextContent("将继续定位");
-    requestFile({ path: "missing.txt", requestId: 3 });
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "刷新成功后将继续定位 missing.txt。",
-    );
-
-    failList = false;
-    await user.click(screen.getByRole("button", { name: "刷新变更" }));
-    await waitFor(() => {
-      expect(onFileNotFound).toHaveBeenCalledExactlyOnceWith(
-        "missing.txt",
-        undefined,
-      );
-    });
-    expect(screen.queryByRole("alert")).toBeNull();
-  });
 
   it("continues a pending chat request by file when a cached patch refresh exceeds the limit", async () => {
     let patchTooLarge = false;
@@ -672,8 +720,7 @@ describe("TaskDiffView file requests", () => {
     ).not.toHaveAttribute("aria-current");
   });
 
-  it("scrolls the requested file section into view after the panel lays out", async () => {
-    let layoutReady = false;
+  function mockScrollLayout(path: string, ready: () => boolean) {
     const scrollTo = vi.fn();
 
     Object.defineProperty(HTMLElement.prototype, "scrollTo", {
@@ -693,15 +740,14 @@ describe("TaskDiffView file requests", () => {
       configurable: true,
       get() {
         if (!this.classList?.contains("ora-diff-scroll-region")) return 0;
-        return layoutReady ? DIFF_VIEWPORT_HEIGHT : 0;
+        return ready() ? DIFF_VIEWPORT_HEIGHT : 0;
       },
     });
     Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
       configurable: true,
       get() {
-        if (!layoutReady) return 0;
-        if (this.getAttribute?.("data-diff-path") === REQUESTED_FILE)
-          return 120;
+        if (!ready()) return 0;
+        if (this.getAttribute?.("data-diff-path") === path) return 120;
         if (this.classList?.contains("ora-diff-scroll-region"))
           return DIFF_VIEWPORT_HEIGHT;
         return 100;
@@ -710,8 +756,8 @@ describe("TaskDiffView file requests", () => {
     Object.defineProperty(HTMLElement.prototype, "offsetTop", {
       configurable: true,
       get() {
-        if (!layoutReady) return 0;
-        return this.getAttribute?.("data-diff-path") === REQUESTED_FILE
+        if (!ready()) return 0;
+        return this.getAttribute?.("data-diff-path") === path
           ? REQUESTED_FILE_OFFSET
           : 0;
       },
@@ -723,16 +769,21 @@ describe("TaskDiffView file requests", () => {
       },
     });
     HTMLElement.prototype.getBoundingClientRect = function () {
-      if (!layoutReady) return emptyRect();
+      if (!ready()) return emptyRect();
       if (this.classList.contains("ora-diff-scroll-region")) {
         return boxRect(0, 800, DIFF_VIEWPORT_HEIGHT);
       }
-      if (this.getAttribute("data-diff-path") === REQUESTED_FILE) {
+      if (this.getAttribute("data-diff-path") === path) {
         return boxRect(REQUESTED_FILE_OFFSET, 800, 120);
       }
       return nativeGetBoundingClientRect.call(this);
     };
+    return scrollTo;
+  }
 
+  it("scrolls the requested file section into view after the panel lays out", async () => {
+    let layoutReady = false;
+    const scrollTo = mockScrollLayout(REQUESTED_FILE, () => layoutReady);
     renderRequestedDiff();
 
     const requested = await screen.findByRole("button", {

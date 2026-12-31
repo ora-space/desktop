@@ -95,17 +95,19 @@ export function runDiffFileScroll(
   const onUserScrollIntent = () => interrupt();
 
   /**
-   * Ends the run as arrived, one frame late: the final programmatic
-   * `scrollTo` still delivers a scroll event, and that event must be swallowed
-   * while the viewport is still held instead of letting it move the selection.
+   * Hold through a full paint. A jump during a query update can run inside
+   * an animation frame. WebView can deliver the resulting scroll event
+   * after the first callback, moving selection to the last visible file.
    */
   const arrive = () => {
     if (state !== "running") return;
     state = "arrived";
     detach();
     frame = requestAnimationFrame(() => {
-      frame = null;
-      options.onArrived();
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        options.onArrived();
+      });
     });
   };
 
@@ -182,7 +184,7 @@ export function runDiffFileScroll(
         interrupt();
         return;
       }
-      // An arrived run may still owe its one-frame delivery; the owner only
+      // An arrived run may still owe its deferred delivery; the owner only
       // cancels after arrival when it is replacing or unmounting the run, so
       // dropping the delivery is the right end state.
       if (frame !== null) {

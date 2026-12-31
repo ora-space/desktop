@@ -39,7 +39,7 @@ interface TaskDiffLargeChangesProps {
   onResolveRequest: (
     request: TaskDiffFileRequest,
     result: "found" | "missing",
-  ) => void;
+  ) => boolean;
   onOpenFile?: (path: string, location?: FileNavigationLocation) => void;
   onPreviewPathChange?: (path: string) => void;
 }
@@ -66,6 +66,7 @@ export function TaskDiffLargeChanges({
     requestId: number | undefined;
   }>();
   const scrollRef = useRef<HTMLDivElement>(null);
+  const missingRequest = useRef<number | undefined>(undefined);
   const requestedFile =
     fileRequest === undefined
       ? undefined
@@ -140,8 +141,13 @@ export function TaskDiffLargeChanges({
   useEffect(() => {
     if (!fileRequest || !selectRequested || files === undefined) return;
     if (requestedFile !== undefined) onResolveRequest(fileRequest, "found");
-    else if (!overview.isFetching && !overview.isError)
-      onResolveRequest(fileRequest, "missing");
+    else if (
+      !overview.isFetching &&
+      !overview.isError &&
+      missingRequest.current !== fileRequest.requestId &&
+      onResolveRequest(fileRequest, "missing")
+    )
+      missingRequest.current = fileRequest.requestId;
   }, [
     fileRequest,
     files,
