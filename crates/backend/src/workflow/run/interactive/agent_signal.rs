@@ -55,6 +55,8 @@ pub(crate) struct AgentSignalStore {
     pub(crate) task_verdicts: std::sync::Arc<super::task_verdict::TaskVerdictStore>,
     /// Host-node handoff tokens, pending submissions and managed spill files.
     pub(crate) handoffs: std::sync::Arc<super::super::handoff::HandoffStore>,
+    /// Runtime checklist tokens, pending declarations and per-attempt rotation.
+    pub(crate) checklists: std::sync::Arc<super::checklist_store::ChecklistStore>,
     tokens: Mutex<HashMap<String, TokenRecord>>,
     pending: Mutex<HashMap<(String, String), PendingSignal>>,
     /// Recently revoked tokens and why, so a late call reports the ADR reason instead of looking

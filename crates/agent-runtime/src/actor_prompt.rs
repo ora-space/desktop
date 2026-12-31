@@ -12,7 +12,6 @@ use super::title_acquisition::PollAttempt;
 use super::tool_timing::ToolTimings;
 use super::*;
 use crate::attach::{LoadRestoration, RebuiltBindingCommit};
-use crate::config_changes::TurnChannelEnd;
 use crate::host::SkillCatalogSource;
 use agent_client_protocol_schema::v1::SessionId as AcpSessionId;
 use agent_client_protocol_schema::v1::{PromptRequest, PromptResponse, StopReason};
@@ -23,43 +22,9 @@ use stale_load::{PromptAttempt, describes_provider, stale_load_retry_allowed};
 pub(crate) use stale_load::produced_output;
 
 impl<H: AgentRuntimeHost> RuntimeActor<H> {
-    /// Streams one prompt while routing only events that belong to this provider session.
-    pub(super) async fn run_prompt(
-        &mut self,
-        operation_id: u64,
-        prompt: Vec<ContentBlock>,
-        record_prompt: RecordedTurn,
-        inactivity_policy: PromptInactivityPolicy,
-        end_report: PromptEndReport,
-        events: mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
-    ) {
-        let turn_id = uuid::Uuid::new_v4().to_string();
-        if events
-            .try_send(Ok(PromptSessionEvent::TurnStarted {
-                turn_id: turn_id.clone(),
-            }))
-            .is_err()
-        {
-            self.record_cleanup(operation_id, Err(runtime_unavailable()));
-            end_report.record(PromptEndCause::StreamDropped);
-            return;
-        }
-        self.run_prompt_attempt(
-            operation_id,
-            turn_id,
-            prompt,
-            record_prompt,
-            inactivity_policy,
-            end_report,
-            events,
-            PromptAttempt::initial(),
-        )
-        .await
-    }
-
     /// Runs one prompt attempt; a stale restored session can rebuild and call this again once.
     #[allow(clippy::too_many_arguments)]
-    async fn run_prompt_attempt(
+    pub(super) async fn run_prompt_attempt(
         &mut self,
         operation_id: u64,
         turn_id: String,
@@ -93,108 +58,77 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             match control {
                 SessionControl::QueueOverflow => {
                     end_report.record(PromptEndCause::Unknown);
-                    let _ = events.try_send(Err(session_event_overflow(
-                        "session event queue overflowed",
-                    )));
+                    let _ = end_report.send_terminal(
+                        &events,
+                        Err(session_event_overflow("session event queue overflowed")),
+                    );
                     self.isolate_channel(channel).await;
                     // A rebuild resend continues a recorded turn, which fails on Ora's side (D2).
                     if attempt.skip_record {
                         let failure = crate::turn_failure::internal_failure();
-                        self.end_turn_with(StopReason::Cancelled, None, Some(failure));
+                        self.end_turn_with(StopReason::Cancelled, None, Some(failure), false);
                     }
                     followers.finish(StopReason::Cancelled);
                     return;
                 }
                 SessionControl::ConnectionLost(error) => {
                     end_report.record(PromptEndCause::SessionCrashed);
-                    self.fail_prompt(&events, error);
+                    self.fail_prompt(&events, &end_report, error);
                     // The Agent was lost before the rebuild resend of a recorded turn (D2).
                     if attempt.skip_record {
                         let failure = crate::turn_failure::agent_unavailable_failure();
-                        self.end_turn_with(StopReason::Cancelled, None, Some(failure));
+                        self.end_turn_with(StopReason::Cancelled, None, Some(failure), false);
                     }
                     followers.finish(StopReason::Cancelled);
                     return;
                 }
             }
         }
-        while let Some(notification) = channel.pending_updates.pop_front() {
-            let update = match notification.update {
-                // Never taken again: the stream already started from the options the session is on.
-                SessionUpdate::ConfigOptionUpdate(_) => continue,
-                update => {
-                    self.observe_session_update(&update);
-                    update
-                }
-            };
-            // Only a retry already has followers here, and they joined on the session it replaced.
-            if describes_provider(&update) {
-                followers.send_update(&update, None);
-            }
-            if events
-                .try_send(Ok(PromptSessionEvent::SessionUpdate {
-                    update,
-                    tool_timing: None,
-                }))
-                .is_err()
-            {
-                end_report.record(PromptEndCause::StreamDropped);
-                self.end_on_channel(channel, TurnChannelEnd::Untold).await;
-                // The host stopped reading the recorded turn's events (D1).
-                if attempt.skip_record {
-                    self.end_turn_with(StopReason::Cancelled, Some(TurnEndedBy::SessionEnd), None);
-                }
-                followers.finish(StopReason::Cancelled);
-                return;
-            }
-        }
+        let Some(mut channel) = self
+            .publish_pending_prompt_updates(channel, &mut followers, &events, &end_report, &attempt)
+            .await
+        else {
+            return;
+        };
         let content_count = prompt.len();
         // Cheap cutoff only; the transcript is rendered if the prompt actually fails. It is taken
         // before the current prompt is recorded, so the rebuilt agent receives history up to this
         // turn and the prompt exactly once.
-        let retry_cutoff = (attempt.allow_retry
+        let retry_cutoff = (record_prompt.allow_rebuild
+            && attempt.allow_retry
             && self.load_restoration == LoadRestoration::Restored)
             .then(|| self.recorder.durable_bytes());
         let AgentPrompt {
             blocks,
             settles_handoff,
             prefix_len,
+            branch_handoff,
         } = match attempt.blocks.take() {
             Some(prompt) => prompt,
-            None => prompt_for_agent(self, &prompt),
+            None => match prompt_for_agent(self, &prompt) {
+                Ok(prompt) => prompt,
+                Err(error) => {
+                    end_report.record(PromptEndCause::Unknown);
+                    let _ = end_report.send_terminal(&events, Err(error));
+                    self.channel = Some(channel);
+                    followers.finish(StopReason::Cancelled);
+                    return;
+                }
+            },
         };
-        let recorded = record_prompt.blocks.as_deref().unwrap_or(&prompt);
-        let stopped_recording = if attempt.skip_record {
-            false
-        } else {
-            let outcome = match record_prompt.message_id.clone() {
-                Some(message_id) => self.recorder.record_identified_prompt(recorded, message_id),
-                None => self.recorder.record_prompt(recorded),
-            };
-            let stopped = matches!(outcome, RecordOutcome::JustFailed { .. });
-            self.settle_record(outcome);
-            stopped
-        };
-        if stopped_recording {
-            // A turn already streaming is allowed to finish, because the agent's
-            // work is real whether or not the file kept it. This one has not
-            // started: nothing is lost by refusing it, and running it would put
-            // the conversation somewhere the record cannot follow.
-            end_report.record(PromptEndCause::Unknown);
-            let _ = events.try_send(Err(history_degraded()));
-            self.channel = Some(channel);
-            followers.finish(StopReason::Cancelled);
-            return;
-        }
-        if self.turn_cancel.deadline().is_some() && !attempt.skip_record {
-            self.finish_unsent_prompt(channel, &end_report, &events, &mut followers);
-            return;
-        }
+        let mut title_skills = Vec::new();
         let (blocks, catalog_commit) = match self
             .skill_catalog
             .skill_catalog(&self.session.workspace_id)
         {
             Ok(current_skills) => {
+                if self.session.lineage.is_some() && self.session.edit_accepted != Some(true) {
+                    title_skills = current_skills
+                        .entries
+                        .iter()
+                        .map(|skill| skill.name.clone())
+                        .collect();
+                }
                 let skill_injection = crate::skill_catalog::prepare_skill_catalog_injection(
                     self.announced_skills.as_ref(),
                     &current_skills,
@@ -224,6 +158,50 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 (blocks, None)
             }
         };
+        if branch_handoff
+            && blocks
+                .first()
+                .and_then(|block| match block {
+                    ContentBlock::Text(text) => Some(text.text.len()),
+                    _ => None,
+                })
+                .is_some_and(|bytes| bytes > ora_history::BRANCH_TRANSCRIPT_MAX_BYTES)
+        {
+            end_report.record(PromptEndCause::Unknown);
+            let _ = end_report.send_terminal(&events, Err(branch_transcript_too_large()));
+            self.channel = Some(channel);
+            followers.finish(StopReason::Cancelled);
+            return;
+        }
+        let recorded = record_prompt.blocks.as_deref().unwrap_or(&prompt);
+        let mut user_message_seq = None;
+        let stopped_recording = if attempt.skip_record {
+            false
+        } else {
+            let (outcome, seq) = match record_prompt.message_id.clone() {
+                Some(message_id) => self.recorder.record_identified_prompt(recorded, message_id),
+                None => self.recorder.record_prompt(recorded),
+            };
+            user_message_seq = seq;
+            let stopped = matches!(outcome, RecordOutcome::JustFailed { .. });
+            self.settle_record(outcome);
+            stopped
+        };
+        if stopped_recording {
+            // A turn already streaming is allowed to finish, because the agent's
+            // work is real whether or not the file kept it. This one has not
+            // started: nothing is lost by refusing it, and running it would put
+            // the conversation somewhere the record cannot follow.
+            end_report.record(PromptEndCause::Unknown);
+            let _ = end_report.send_terminal(&events, Err(history_degraded()));
+            self.channel = Some(channel);
+            followers.finish(StopReason::Cancelled);
+            return;
+        }
+        if self.turn_cancel.deadline().is_some() && !attempt.skip_record {
+            self.finish_unsent_prompt(channel, &end_report, &events, &mut followers);
+            return;
+        }
         let agent_session_id = self.provider_session_id().to_string();
         let mut request = PromptRequest::new(agent_session_id.clone(), blocks);
         if let Some(instruction) = &record_prompt.attempt_instruction {
@@ -233,8 +211,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             && let Err(error) = reservation.admit_provider_attempt()
         {
             end_report.record(PromptEndCause::Unknown);
-            self.end_turn_with(StopReason::Cancelled, None, error.turn_failure().cloned());
-            let _ = events.try_send(Err(error));
+            self.end_turn_with(
+                StopReason::Cancelled,
+                None,
+                error.turn_failure().cloned(),
+                false,
+            );
+            let _ = end_report.send_terminal(&events, Err(error));
             self.channel = Some(channel);
             followers.finish(StopReason::Cancelled);
             return;
@@ -249,6 +232,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         .await
         {
             Ok(pending) => {
+                self.prompt_accepted = true;
+                self.accept_branch_version(recorded, &title_skills);
+                let _ = events.try_send(Ok(PromptSessionEvent::PromptAccepted {
+                    turn_id: turn_id.clone(),
+                    user_message_seq,
+                    handoff_settled: settles_handoff,
+                }));
                 // Commit announced skill paths only once the ACP request is accepted on the wire:
                 // any failure before admission or send leaves the next prompt free to re-emit.
                 // A catalog read error skips both injection and commit so the next turn retries
@@ -271,55 +261,34 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 end_report.record(PromptEndCause::Unknown);
                 // A transport failure while sending is the Agent's absence (D2/D7).
                 let error = map_prompt_error(error);
-                self.end_turn_with(StopReason::Cancelled, None, error.turn_failure().cloned());
-                let _ = events.try_send(Err(error));
+                self.end_turn_with(
+                    StopReason::Cancelled,
+                    None,
+                    error.turn_failure().cloned(),
+                    false,
+                );
+                let _ = end_report.send_terminal(&events, Err(error));
                 self.isolate_channel(channel).await;
                 followers.finish(StopReason::Cancelled);
                 return;
             }
         };
-        #[cfg(feature = "test-support")]
-        let windows = self
-            .test_prompt_inactivity_windows
-            .unwrap_or(&PROMPT_INACTIVITY_WINDOWS);
-        #[cfg(not(feature = "test-support"))]
-        let windows = &PROMPT_INACTIVITY_WINDOWS;
-        let mut liveness = PromptLiveness::for_policy(windows, inactivity_policy);
+        let mut liveness = self.prompt_liveness(&record_prompt, inactivity_policy);
         if settles_handoff {
-            // Accepting the request is the last thing Ora can observe about delivery:
-            // past it the frame is on the agent's stdin and what the agent does with
-            // it is unobservable. Treating that as delivered keeps a connection lost
-            // mid-turn from re-injecting the whole conversation into a provider session
-            // that already holds it — the transcript's preamble, which tells its reader
-            // it is inheriting prior work from an earlier session, would be false if it
-            // did.
-            //
-            // It is also what earns a rebuilt binding its place in the row: the
-            // provider session is only worth pointing at once its first handoff-settling
-            // prompt has been accepted (even when history was empty and carried no
-            // transcript).
-            let debt = std::mem::replace(&mut self.handoff, HandoffDebt::Settled);
-            let record_delivery = match self.commit_rebuilt_binding() {
-                RebuiltBindingCommit::Committed => true,
-                RebuiltBindingCommit::NonePending => matches!(debt, HandoffDebt::Recorded(_)),
-                RebuiltBindingCommit::PersistFailed => false,
-            };
-            if record_delivery {
-                // Recording can itself fail, which degrades the session and leaves no
-                // delivery line behind. The next actor then reads the binding as still
-                // owing a handoff and sends it again, the harmless direction to be wrong in.
-                let outcome = self.recorder.record_handoff_delivered(agent_session_id);
-                self.settle_record(outcome);
-            }
+            self.settle_accepted_handoff(branch_handoff, agent_session_id);
         }
         let mut permissions = crate::prompt_permissions::PromptPermissions::default();
         let mut input_state = ActiveInputState::default();
         let mut saw_output = false;
+        let mut permission_seen = false;
         let mut tool_timings = ToolTimings::default();
+        let mut priority_stop = None;
         loop {
             // At expiry, drain only the inputs already ready at the boundary. A flowing
             // queue of unrelated notifications must not postpone a timeout indefinitely.
-            let input = if let Some(deadline) = liveness.wait_deadline() {
+            let input = if let Some(stop) = priority_stop.take() {
+                Some(stop)
+            } else if let Some(deadline) = liveness.wait_deadline() {
                 let boundary = input_state.boundary_deadline().unwrap_or(deadline);
                 if tokio::time::Instant::now() >= boundary {
                     let next = input_state.at_wait_deadline(
@@ -427,6 +396,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                                 tool_timings: &tool_timings,
                                 saw_output: &mut saw_output,
                             },
+                            "session event queue overflowed",
                         )
                         .await;
                         return;
@@ -441,9 +411,10 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             &tool_timings,
                             None,
                             turn_failure,
+                            saw_output,
                         );
                         followers.finish(StopReason::Cancelled);
-                        let _ = events.try_send(Err(error));
+                        let _ = end_report.send_terminal(&events, Err(error));
                         self.isolate_channel(channel).await;
                         return;
                     }
@@ -456,6 +427,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     // the durable record of what the provider produced.
                     channel.observe_commands(&update.update);
                     self.observe_session_update(&update.update);
+                    let arrived = arrived.take();
                     let update = update.update;
                     liveness.observe_at(
                         &update,
@@ -471,30 +443,41 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         None => self.recorder.record_update(&update),
                     };
                     self.settle_record(outcome);
-                    if !follow::forward_update(
+                    let delivery = match follow::forward_update(
                         &channel,
                         &mut followers,
                         &events,
                         update,
                         tool_timing,
-                    ) {
-                        // The turn's owner stopped reading, so nobody is left to answer it: the
-                        // host only does so when it ends the session or exits (D1).
-                        end_report.record(PromptEndCause::StreamDropped);
-                        self.end_timed_turn_with(
-                            StopReason::Cancelled,
-                            &tool_timings,
-                            Some(TurnEndedBy::SessionEnd),
-                            None,
-                        );
-                        followers.finish(StopReason::Cancelled);
-                        self.accept_changes_on(&mut channel);
-                        self.cancel(&client, &permissions.pending).await;
-                        self.isolate_channel(channel).await;
-                        return;
-                    }
+                        self.commands.wait_for_prompt_stop(operation_id, &turn_id),
+                    )
+                    .await
+                    {
+                        Ok(stop) => {
+                            priority_stop = stop;
+                            continue;
+                        }
+                        Err(delivery) => delivery,
+                    };
+                    self.finish_owner_delivery_failure(
+                        channel,
+                        crate::turn_cancel::PromptStop {
+                            operation_id,
+                            client: &client,
+                            permissions: &permissions.pending,
+                            events: &events,
+                            end_report: &end_report,
+                            followers: &mut followers,
+                            tool_timings: &tool_timings,
+                            saw_output: &mut saw_output,
+                        },
+                        delivery,
+                    )
+                    .await;
+                    return;
                 }
                 ActiveInput::Event(SessionEvent::Permission(permission)) => {
+                    permission_seen = true;
                     if let Err(error) = permissions
                         .answer(
                             &client,
@@ -513,6 +496,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             &tool_timings,
                             None,
                             Some(crate::turn_failure::internal_failure()),
+                            saw_output,
                         );
                         followers.finish(StopReason::Cancelled);
                         self.cancel(&client, &permissions.pending).await;
@@ -527,6 +511,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             let _ = events.try_send(Ok(PromptSessionEvent::SessionUpdate {
                                 update,
                                 tool_timing: None,
+                                seq: None,
                             }));
                         }
                         continue;
@@ -553,11 +538,19 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                                     end_report: &end_report,
                                     followers: &mut followers,
                                     tool_timings: &tool_timings,
+                                    saw_output,
                                 },
                             )
                             .await;
                         }
                         Err(error) => {
+                            // A restored workflow session can be rebuilt only after explicit
+                            // rejection of this provider session, never on a generic RPC failure.
+                            let retry_cutoff = retry_cutoff.filter(|_| {
+                                !record_prompt.workflow
+                                    || (!permission_seen
+                                        && crate::support::provider_session_invalid(&error))
+                            });
                             self.handle_prompt_failure(
                                 operation_id,
                                 turn_id,
@@ -599,9 +592,10 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         &tool_timings,
                         None,
                         error.turn_failure().cloned(),
+                        saw_output,
                     );
                     followers.finish(StopReason::Cancelled);
-                    self.fail_prompt(&events, error);
+                    self.fail_prompt(&events, &end_report, error);
                     return;
                 }
                 ActiveInput::Control(SessionControl::QueueOverflow) => {
@@ -617,6 +611,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             tool_timings: &tool_timings,
                             saw_output: &mut saw_output,
                         },
+                        "session event queue overflowed",
                     )
                     .await;
                     return;
@@ -678,7 +673,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     .await;
                     return;
                 }
-                ActiveInput::Command(RuntimeCommand::Stop { response }) => {
+                ActiveInput::Command(RuntimeCommand::Stop { response, .. }) => {
                     self.stop_session_during_prompt(
                         channel,
                         crate::turn_cancel::PromptStop {
@@ -738,6 +733,9 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 ActiveInput::Command(RuntimeCommand::TakeIdleTurnTraffic { response }) => {
                     let _ = response.send(true);
                 }
+                ActiveInput::Command(RuntimeCommand::InspectBranchState { response }) => {
+                    let _ = response.send(crate::command::BranchActorState::Busy);
+                }
                 // The channel is borrowed, not gone: the session still has its provider.
                 ActiveInput::Command(RuntimeCommand::ReadOptions { response }) => {
                     let _ =
@@ -783,8 +781,12 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
     }
 }
 
+#[path = "actor_prompt/acceptance.rs"]
+mod acceptance;
 #[path = "actor_prompt/completion.rs"]
 mod completion;
+#[path = "actor_prompt/entry.rs"]
+mod entry;
 #[path = "actor_prompt/failure.rs"]
 mod failure;
 #[path = "actor_prompt/follow.rs"]

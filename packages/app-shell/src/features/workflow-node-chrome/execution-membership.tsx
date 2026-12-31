@@ -31,7 +31,7 @@ export function WorkflowUnusedBadge() {
   const { t } = useTranslation();
   return (
     <span
-      className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+      className="rounded-[var(--wf-radius-chip)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] px-1.5 py-0.5 text-[11px] leading-tight font-medium text-muted-foreground"
       title={t("workflowNode.unusedHint")}
     >
       {t("workflowNode.unused")}

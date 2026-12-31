@@ -552,6 +552,23 @@ fn per_round_condition_decisions_settle_bypassed_rounds_as_failed() {
                 ("gate#2".to_string(), "else".to_string()),
             ])
         );
+        let detail = ora_application::GetWorkflowRunHandler::new(std::sync::Arc::new(
+            ora_db::SqliteWorkflowRunRepository::new(pool.clone()),
+        ))
+        .handle(ora_contracts::GetWorkflowRunRequest {
+            run_id: run_id.to_string(),
+        })
+        .unwrap();
+        let branches = detail.iteration_condition_decisions.unwrap();
+        assert_eq!(branches.len(), 3);
+        for row in detail.nodes.iter().filter(|row| row.node_id == "gate") {
+            let expected = if row.iteration == Some(1) {
+                "fix-it"
+            } else {
+                "else"
+            };
+            assert_eq!(branches[&row.id], expected);
+        }
         // Only the gated round collected; bypassed rounds settled as failed with the
         // structural-check reason, never with a stale pool value.
         assert_eq!(

@@ -1,8 +1,11 @@
+import { InteractionRequiredIcon } from "./interaction-required-icon";
 import { useUiStore } from "../../state/stores/ui-store";
 import {
   Fragment,
   memo,
+  useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -28,6 +31,7 @@ import {
 } from "@tabler/icons-react";
 import { toDisplayRunStatus } from "@ora/workflow-runtime";
 import { useRenameWorkflowRun } from "../../state/data/workflow-runs";
+import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
 import type { WorkflowRunSummary } from "@ora/contracts";
 import { runStatusTone } from "../workflow-run/run-status-style";
 import { SidebarSectionEmpty } from "./sidebar-section-header";
@@ -214,6 +218,7 @@ export function TreeRow({
             <TreeRowOverflowTooltip text={label}>
               <div
                 role="button"
+                data-sidebar-row-primary=""
                 tabIndex={0}
                 onClick={onClick}
                 onDoubleClick={onDoubleClick}
@@ -312,10 +317,9 @@ function ArchiveButton() {
 export const ProjectWorkflowRunRows = memo(function ProjectWorkflowRunRows({
   projectId,
   workspaceId,
+  taskId,
   depth,
   activeRunId,
-  onSelectRun,
-  onDeleteRun,
   projectRuns,
   searchNeedle,
   emptyLabel,
@@ -323,26 +327,33 @@ export const ProjectWorkflowRunRows = memo(function ProjectWorkflowRunRows({
 }: {
   projectId: string;
   workspaceId: string | null;
+  taskId?: string;
   depth: 1 | 2;
   activeRunId: string | null;
-  onSelectRun: (runId: string) => void;
-  onDeleteRun: (run: { id: string; name: string }) => void;
   projectRuns: readonly WorkflowRunSummary[];
   /** Lowercased sidebar search; empty string means no title filter. */
   searchNeedle: string;
   emptyLabel?: string;
   emptyFilteredLabel?: string;
 }) {
-  const { t } = useTranslation();
   const statusFilter = useUiStore(
     (state) => state.workflowRunStatusFilterByProjectId[projectId] ?? "all",
   );
 
-  const renameWorkflowRun = useRenameWorkflowRun();
-  const runs = projectRuns.filter(
-    (run) =>
-      run.workspaceId === workspaceId &&
-      workflowRunMatchesSidebarFilters(run, statusFilter, searchNeedle),
+  const { mutateAsync: renameWorkflowRun } = useRenameWorkflowRun();
+  const rename = useCallback(
+    (runId: string, name: string) =>
+      renameWorkflowRun({ runId, name, projectId }),
+    [projectId, renameWorkflowRun],
+  );
+  const runs = useMemo(
+    () =>
+      projectRuns.filter(
+        (run) =>
+          run.workspaceId === workspaceId &&
+          workflowRunMatchesSidebarFilters(run, statusFilter, searchNeedle),
+      ),
+    [projectRuns, searchNeedle, statusFilter, workspaceId],
   );
   if (runs.length === 0) {
     if (emptyLabel === undefined) return null;
@@ -356,59 +367,100 @@ export const ProjectWorkflowRunRows = memo(function ProjectWorkflowRunRows({
   }
   return (
     <>
-      {runs.map((run) => {
-        // List/wire `awaitingInput` is the same HITL pause Theater spells `awaiting_input`.
-        const displayStatus = toDisplayRunStatus(run.status);
-        return (
-          <TreeRow
-            key={run.id}
-            depth={depth}
-            active={activeRunId === run.id}
-            icon={
-              <span className="relative flex size-[18px] items-center justify-center">
-                <IconRoute
-                  className="size-4 text-muted-foreground"
-                  aria-hidden
-                />
-                <span
-                  className={`absolute -right-0.5 -top-0.5 size-1.5 rounded-full ${runStatusTone(displayStatus).dot}`}
-                  aria-label={t(`workflowRun.status.${displayStatus}`)}
-                />
-              </span>
-            }
-            label={run.name}
-            meta={
-              run.workflowDeleted
-                ? t("workflowRun.workflowDeleted")
-                : run.version
-            }
-            persistentMeta={run.workflowDeleted}
-            onClick={() => onSelectRun(run.id)}
-            action={<ArchiveButton />}
-            onRename={(name) =>
-              renameWorkflowRun.mutateAsync({
-                runId: run.id,
-                name,
-                projectId,
-              })
-            }
-            commands={[
-              {
-                label: t("sidebar.archive"),
-                icon: <IconArchive />,
-                onSelect: () => toast(t("sidebar.archiveSoon")),
-              },
-              {
-                label: t("common.delete"),
-                icon: <IconTrash />,
-                variant: "destructive",
-                separatorBefore: true,
-                onSelect: () => onDeleteRun({ id: run.id, name: run.name }),
-              },
-            ]}
-          />
-        );
-      })}
+      {runs.map((run) => (
+        <WorkflowRunTreeRow
+          key={run.id}
+          projectId={projectId}
+          taskId={taskId}
+          runId={run.id}
+          name={run.name}
+          status={run.status}
+          version={run.version}
+          workflowDeleted={run.workflowDeleted}
+          depth={depth}
+          active={activeRunId === run.id}
+          rename={rename}
+        />
+      ))}
     </>
+  );
+});
+
+// Run notifications refresh the project query. Only display and selection
+// changes should render an existing row and its menus again.
+const WorkflowRunTreeRow = memo(function WorkflowRunTreeRow({
+  projectId,
+  taskId,
+  runId,
+  name,
+  status,
+  version,
+  workflowDeleted,
+  depth,
+  active,
+  rename,
+}: {
+  projectId: string;
+  taskId?: string;
+  runId: string;
+  name: string;
+  status: WorkflowRunSummary["status"];
+  version: WorkflowRunSummary["version"];
+  workflowDeleted: WorkflowRunSummary["workflowDeleted"];
+  depth: 1 | 2;
+  active: boolean;
+  rename: (runId: string, name: string) => Promise<unknown>;
+}) {
+  const { t } = useTranslation();
+  // List/wire `awaitingInput` is the same HITL pause Theater spells `awaiting_input`.
+  const displayStatus = toDisplayRunStatus(status);
+  return (
+    <TreeRow
+      depth={depth}
+      active={active}
+      icon={
+        displayStatus === "awaiting_input" ? (
+          <InteractionRequiredIcon />
+        ) : (
+          <span className="relative flex size-[18px] items-center justify-center">
+            <IconRoute className="size-4 text-muted-foreground" aria-hidden />
+            <span
+              className={`absolute -right-0.5 -top-0.5 size-1.5 rounded-full ${runStatusTone(displayStatus).dot}`}
+              aria-label={t(`workflowRun.status.${displayStatus}`)}
+            />
+          </span>
+        )
+      }
+      label={name}
+      meta={workflowDeleted ? t("workflowRun.workflowDeleted") : version}
+      persistentMeta={workflowDeleted}
+      onClick={() =>
+        useWorkspaceSelectionStore
+          .getState()
+          .selectWorkflowRun(runId, projectId, taskId)
+      }
+      action={<ArchiveButton />}
+      onRename={(nextName) => rename(runId, nextName)}
+      commands={[
+        {
+          label: t("sidebar.archive"),
+          icon: <IconArchive />,
+          onSelect: () => toast(t("sidebar.archiveSoon")),
+        },
+        {
+          label: t("common.delete"),
+          icon: <IconTrash />,
+          variant: "destructive",
+          separatorBefore: true,
+          onSelect: () =>
+            useUiStore.getState().setDeleteTarget({
+              kind: "workflowRun",
+              id: runId,
+              name,
+              projectId,
+            }),
+        },
+      ]}
+    />
   );
 });

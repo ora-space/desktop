@@ -5,4 +5,4 @@
  */
 export type MarketplaceAutoSyncEvent = { "kind": "started" } | {
   "kind": "finished";
-};
+} | { "kind": "default_installed"; identifier: string };

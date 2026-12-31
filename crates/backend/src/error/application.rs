@@ -6,7 +6,7 @@ use ora_application::{
 };
 use ora_contracts::{
     EmptyErrorParams, PublicError, ScriptInvalidConfigParams, SkillFolderConflictParams,
-    WorkflowMcpNotFoundParams, WorkflowRunInputInvalidParams,
+    WorkflowLocalSkillReadFailedParams, WorkflowMcpNotFoundParams, WorkflowRunInputInvalidParams,
     WorkflowScriptInterpreterNotFoundParams, WorkflowSkillAmbiguousParams,
     WorkflowSkillNotFoundParams, WorkflowSnapshotIncompatibleWithResumeParams,
 };
@@ -390,14 +390,32 @@ impl From<ApplicationError> for BackendError {
                 node_id,
                 node_title,
                 skill_id,
+                local_skill_name,
             } => (
                 ErrorClassification::InvalidRequest,
                 PublicError::WorkflowSkillNotFound(Box::new(WorkflowSkillNotFoundParams {
                     node_id: node_id.clone(),
                     node_title: node_title.clone(),
                     skill_id: skill_id.clone(),
+                    local_skill_name: local_skill_name.clone(),
                 })),
                 "workflow skill not found",
+            ),
+            ApplicationError::WorkflowLocalSkillReadFailed {
+                node_id,
+                node_title,
+                local_skill_name,
+                ..
+            } => (
+                ErrorClassification::InvalidRequest,
+                PublicError::WorkflowLocalSkillReadFailed(Box::new(
+                    WorkflowLocalSkillReadFailedParams {
+                        node_id: node_id.clone(),
+                        node_title: node_title.clone(),
+                        local_skill_name: local_skill_name.clone(),
+                    },
+                )),
+                "workflow local skill package could not be read",
             ),
             ApplicationError::WorkflowSkillAmbiguous {
                 node_id,

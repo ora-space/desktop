@@ -256,19 +256,31 @@ export function useDeleteSession() {
   return useMutation({
     mutationFn: ({
       sessionId,
+      expectedVersions,
     }: {
       sessionId: string;
+      expectedVersions?: [string, boolean][];
       /** Parent project/task cascades pass `defer` to avoid N list refetches. */
       listSync?: WorkspaceListSync;
-    }) => client.session.delete({ sessionId }),
-    onSuccess: (_void, { sessionId, listSync = "immediate" }) => {
-      cacheDeletedSession(queryClient, sessionId, listSync);
-      useComposerInputStore.getState().clear(sessionId);
-      useDraftSessionsStore.getState().clearReturnToForSessions([sessionId]);
-      useDraftSessionsStore.getState().removeForSessions([sessionId]);
-      const selection = useWorkspaceSelectionStore.getState().selection;
-      if (selection.sessionId === sessionId) {
-        useWorkspaceSelectionStore.getState().clearSessionSelection();
+    }) => client.session.delete({ sessionId, expectedVersions }),
+    onSuccess: (
+      _void,
+      { sessionId: target, expectedVersions, listSync = "immediate" },
+    ) => {
+      const ids = expectedVersions?.map(([id]) => id) ?? [target];
+      for (const sessionId of ids) {
+        cacheDeletedSession(
+          queryClient,
+          sessionId,
+          sessionId === ids.at(-1) ? listSync : "defer",
+        );
+        useComposerInputStore.getState().clear(sessionId);
+        useDraftSessionsStore.getState().clearReturnToForSessions([sessionId]);
+        useDraftSessionsStore.getState().removeForSessions([sessionId]);
+        const selection = useWorkspaceSelectionStore.getState().selection;
+        if (selection.sessionId === sessionId) {
+          useWorkspaceSelectionStore.getState().clearSessionSelection();
+        }
       }
     },
   });

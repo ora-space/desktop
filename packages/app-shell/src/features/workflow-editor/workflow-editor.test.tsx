@@ -1,3 +1,4 @@
+import { select } from "d3-selection";
 import type { Skill } from "@ora/contracts";
 import {
   act,
@@ -66,6 +67,7 @@ import {
 } from "../../state/data/workflows";
 import { workflowRunKeys } from "../../state/data/workflow-runs";
 import { WorkflowEditor } from "./workflow-editor";
+import { useSettingsStore } from "../../state/stores/settings-store";
 import { WorkflowEditorList } from "./workflow-editor-list";
 import { useWorkflowEditorStore } from "./workflow-editor-store";
 import { workflowKeys } from "../../state/data/workflows";
@@ -640,7 +642,67 @@ function openWorkflowActions(name: string): void {
   );
 }
 
+beforeEach(() => {
+  useSettingsStore.getState().updateSettings({ agentCli: AGENT_REF.opencode });
+});
+
+afterEach(async () => {
+  await act(async () => useSettingsStore.getState().resetSettings());
+});
+
 describe("WorkflowEditor", () => {
+  it("reveals collapsed stage members only while their stage is selected", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    seedIterationShowcase(state);
+    const draft = state.workflows[0]!.draft;
+    const graph = parseWorkflowGraph(draft.graph);
+    graph.nodes.find((node) => node.id === "iter")!.data.collapsed = true;
+    draft.graph = serializeWorkflowGraph({
+      ...graph,
+      stageLayout: {
+        stages: [{ id: "s", name: "Inner", color: "teal" }],
+        byNode: { member: "s" },
+      },
+    });
+    act(() => {
+      useUiStore.setState({ sidebarCollapsed: true, workflowEditorOpen: true });
+      useWorkflowEditorStore
+        .getState()
+        .setSelectedWorkflowId("iteration-showcase");
+    });
+    renderEditor(undefined, state, undefined, false);
+    const button = await screen.findByTitle("Inner");
+    const member = () =>
+      document.querySelector('.react-flow__node[data-id="member"]');
+    expect(member()).toBeNull();
+    await user.click(button);
+    await waitFor(() => expect(member()).toBeInTheDocument());
+    await user.click(screen.getByTitle("折叠迭代区域"));
+    await waitFor(() => expect(member()).toBeNull());
+    expect(button).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByTitle("展开迭代区域"));
+    await waitFor(() => expect(member()).toBeInTheDocument());
+    await user.click(screen.getByTitle("折叠迭代区域"));
+    await waitFor(() => expect(member()).toBeNull());
+    await user.click(button);
+    expect(member()).toBeNull();
+    await user.click(button);
+    await waitFor(() => expect(member()).toBeInTheDocument());
+    await user.click(button);
+    await waitFor(() => expect(member()).toBeNull());
+    await user.click(button);
+    await user.click(screen.getByRole("button", { name: /返回|Back/ }));
+    await waitFor(() =>
+      expect(useUiStore.getState().workflowEditorOpen).toBe(false),
+    );
+    expect(
+      parseWorkflowGraph(state.workflows[0]!.draft.graph).nodes.find(
+        (node) => node.id === "iter",
+      )?.data.collapsed,
+    ).toBe(true);
+  });
+
   it("preserves the authored collapsed flag through a forced save when leaving a temporarily revealed member", async () => {
     const user = userEvent.setup();
     const state = createFixtureState();
@@ -886,7 +948,7 @@ describe("WorkflowEditor", () => {
     });
   });
 
-  it("opens a draft whose agent node carries a null agentConfig as the default binding", async () => {
+  it("opens a null agentConfig for repair without filling in a local default", async () => {
     const state = createFixtureState();
     seedDemoWorkflows(state);
     // A workflow package ships its graph JSON verbatim, so a stored draft can carry
@@ -914,15 +976,18 @@ describe("WorkflowEditor", () => {
     const user = userEvent.setup();
     renderEditor(undefined, state, undefined, false);
 
-    // The unbound node hydrates with the same default executor a new Agent node gets.
     const node = await screen.findByLabelText("Agent节点: 理解改动");
     expect(within(node).getByLabelText("配置参数")).toHaveTextContent(
-      "opencode/big-pickle",
+      "请重新选择 Agent 和模型",
     );
 
-    // Selecting the node opens the inspector on the same default config.
     await user.click(node.closest(".react-flow__node") ?? node);
-    expect(screen.getByLabelText("Agent 模型")).toBeInTheDocument();
+    expect(screen.getByLabelText("Agent 模型")).toHaveTextContent("请重新选择");
+    expect(
+      parseWorkflowGraph(record.draft.graph).nodes.find(
+        (n) => n.id === agentNode.id,
+      )?.data.agentConfig,
+    ).toBeNull();
     expect(screen.getByRole("button", { name: "角色" })).toHaveTextContent(
       "无角色",
     );
@@ -1062,6 +1127,75 @@ describe("WorkflowEditor", () => {
     await waitFor(() => {
       expect(screen.queryByText("100%")).not.toBeInTheDocument();
     });
+  });
+
+  it("releases D3 zoom listeners when the canvas is removed", async () => {
+    const { unmount, container } = renderEditor();
+    await screen.findByLabelText("工作流画布");
+    const pane = container.querySelector(".react-flow__renderer")!;
+    const overview = container.querySelector(".react-flow__minimap-svg")!;
+    await waitFor(() => {
+      expect(select(pane).on("wheel.zoom")).toBeTypeOf("function");
+      expect(select(overview).on("wheel.zoom")).toBeTypeOf("function");
+    });
+    unmount();
+    expect(select(pane).on("wheel.zoom")).toBeUndefined();
+    expect(select(overview).on("wheel.zoom")).toBeUndefined();
+  });
+
+  it("releases minimap zoom listeners when deletion leaves only the start node", async () => {
+    const state = createFixtureState();
+    seedDemoWorkflows(state);
+    const draft = state.workflows[0]!.draft;
+    const graph = parseWorkflowGraph(draft.graph);
+    draft.graph = serializeWorkflowGraph({
+      ...graph,
+      nodes: graph.nodes.filter((node) =>
+        ["start", "understand"].includes(node.id),
+      ),
+      edges: graph.edges.filter((edge) => edge.target === "understand"),
+    });
+    const user = userEvent.setup();
+    const { container } = renderEditor(undefined, state, undefined, false);
+    const agent = await screen.findByLabelText("Agent节点: 理解改动");
+    const overview = container.querySelector(".react-flow__minimap-svg")!;
+    await waitFor(() =>
+      expect(select(overview).on("wheel.zoom")).toBeTypeOf("function"),
+    );
+    await user.click(agent.closest(".react-flow__node") ?? agent);
+    await user.click(screen.getByRole("button", { name: "删除理解改动" }));
+    await waitFor(() => expect(overview).not.toBeInTheDocument());
+    expect(select(overview).on("wheel.zoom")).toBeUndefined();
+    expect(screen.getByLabelText("工作流画布")).toBeInTheDocument();
+  });
+
+  it("zooms the active canvas from the minimap after switching workflows", async () => {
+    const { container } = renderEditor();
+    await screen.findByLabelText("工作流画布");
+
+    for (const name of ["发布准备检查", "代码审查工作流", "发布准备检查"]) {
+      const previous = container.querySelector(".react-flow__minimap-svg");
+      const label = (await screen.findAllByText(name)).find((element) =>
+        element.closest("button"),
+      );
+      await userEvent.click(label!.closest("button")!);
+      expect(await screen.findByDisplayValue(name)).toBeInTheDocument();
+      await waitFor(() => {
+        const overview = container.querySelector(".react-flow__minimap-svg");
+        expect(overview).not.toBeNull();
+        expect(overview).not.toBe(previous);
+        expect(select(overview!).on("wheel.zoom")).toBeTypeOf("function");
+      });
+
+      const transform = flowViewport()?.style.transform;
+      fireEvent.wheel(container.querySelector(".react-flow__minimap-svg")!, {
+        deltaY: -120,
+        clientX: 20,
+        clientY: 20,
+        cancelable: true,
+      });
+      expect(flowViewport()?.style.transform).not.toBe(transform);
+    }
   });
 
   it("exposes canvas zoom controls and resets the React Flow viewport", async () => {
@@ -2055,7 +2189,7 @@ describe("WorkflowEditor", () => {
     ).toBeInTheDocument();
     expect(screen.queryByLabelText("名称")).not.toBeInTheDocument();
     expect(nodeGraphPosition("Agent节点: Agent 1")).toEqual({
-      x: "260px",
+      x: "240px",
       y: "200px",
     });
   });
@@ -2148,7 +2282,7 @@ describe("WorkflowEditor", () => {
       document.querySelector("[data-workflow-node-preview]"),
     ).not.toBeInTheDocument();
     expect(nodeGraphPosition("Agent节点: Agent 1")).toEqual({
-      x: "360px",
+      x: "340px",
       y: "260px",
     });
     expect(screen.queryByText("释放以添加节点")).not.toBeInTheDocument();
@@ -2246,6 +2380,80 @@ describe("WorkflowEditor", () => {
     await waitFor(() => {
       expect(screen.getAllByLabelText("Agent节点: 理解改动")).toHaveLength(2);
     });
+  });
+
+  it("preserves dangling assignments and foreign fields during ordinary autosave", async () => {
+    const state = createFixtureState();
+    seedDemoWorkflows(state);
+    const draft = state.workflows.find(
+      (w) => w.workflow.id === "code-review",
+    )!.draft;
+    const graph = JSON.parse(draft.graph);
+    const stageLayout = {
+      stages: [{ id: "s", name: "Test", color: "future-color" }],
+      byNode: { missingNode: "s", [graph.nodes[0].id]: "missingStage" },
+      extra: "KEEP-2449",
+    };
+    draft.graph = JSON.stringify({ ...graph, stageLayout });
+    const saved: string[] = [];
+    renderEditor(
+      undefined,
+      state,
+      (handlers) => {
+        const persist = handlers.updateDraft!;
+        handlers.updateDraft = (req, opts) => {
+          saved.push(req.graph);
+          return persist(req, opts);
+        };
+      },
+      false,
+    );
+    await screen.findByRole("navigation", { name: "阶段导航" });
+    fireEvent.change(screen.getByLabelText("工作流名称"), {
+      target: { value: "保留外来归属" },
+    });
+    await waitFor(() => expect(saved.length).toBeGreaterThan(0), {
+      timeout: 3000,
+    });
+    expect(JSON.parse(saved.at(-1)!).stageLayout).toEqual(stageLayout);
+  });
+
+  it("keeps stages optional and restores the assignment after undoing the last deletion", async () => {
+    const user = userEvent.setup();
+    renderEditor();
+    await user.click(
+      (await screen.findByText("代码审查工作流")).closest("button")!,
+    );
+    const agent = await screen.findByLabelText("Agent节点: 理解改动");
+    expect(screen.queryByRole("navigation", { name: "阶段导航" })).toBeNull();
+    expect(agent).not.toHaveAttribute("data-workflow-stage-surface");
+    await user.click(agent.closest(".react-flow__node") ?? agent);
+    await user.selectOptions(await screen.findByLabelText("所属阶段"), "new");
+    await user.keyboard("设计");
+    await user.click(screen.getByRole("button", { name: "teal" }));
+    expect(screen.getByLabelText("阶段名称")).toHaveValue("设计");
+    await user.click(screen.getByRole("button", { name: "新建阶段" }));
+    const nav = await screen.findByRole("navigation", { name: "阶段导航" });
+    expect(within(nav).getByTitle("设计")).toBeInTheDocument();
+    expect(agent).toHaveAttribute("data-workflow-stage-surface", "editor");
+    expect(agent.style.getPropertyValue("--workflow-stage-color")).toBe(
+      "#0d9488",
+    );
+    await user.click(screen.getByRole("button", { name: "管理阶段" }));
+    await user.click(screen.getByRole("button", { name: "orange" }));
+    expect(screen.getByRole("button", { name: "orange" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await user.click(screen.getByRole("button", { name: "删除阶段 设计" }));
+    expect(screen.queryByRole("navigation", { name: "阶段导航" })).toBeNull();
+    expect(agent).not.toHaveAttribute("data-workflow-stage-surface");
+    await user.keyboard("{Control>}z{/Control}");
+    expect(
+      await screen.findByRole("navigation", { name: "阶段导航" }),
+    ).toBeInTheDocument();
+    await user.click(agent.closest(".react-flow__node") ?? agent);
+    expect(screen.getByLabelText("所属阶段")).toHaveDisplayValue("1 · 设计");
   });
 
   it("duplicates the selected node beside it and undoes that copy in one step", async () => {
@@ -3307,12 +3515,145 @@ describe("WorkflowEditor", () => {
     expect(screen.getByLabelText("开始节点: 开始")).toBeInTheDocument();
   });
 
+  it.each([null, "official/ora.example"])(
+    "previews retired models without changing the executor (source %s)",
+    async (source) => {
+      useUiStore.setState({ sidebarCollapsed: true, workflowEditorOpen: true });
+      const user = userEvent.setup();
+      const state = createFixtureState();
+      seedDemoWorkflows(state);
+      const record = state.workflows[0]!;
+      record.sourcePluginId = source;
+      const original = record.draft.graph.replaceAll("gpt-5", "retired-model");
+      record.draft.graph = original;
+      const writes = vi.fn();
+      renderEditor(
+        <WorkflowEditor />,
+        state,
+        (handlers) => {
+          const update = handlers.updateDraft!;
+          handlers.updateDraft = async (request) => {
+            writes(request);
+            return update(request);
+          };
+        },
+        false,
+      );
+      const review = await screen.findByLabelText("Agent节点: 审查 Agent");
+      await user.click(review.closest(".react-flow__node") ?? review);
+      expect(
+        await screen.findByText(/本机自动匹配.*retired-model/),
+      ).toBeVisible();
+      const button = screen.getByLabelText("Agent 模型");
+      expect(button).not.toHaveTextContent("retired-model");
+      expect(within(review).getByLabelText("配置参数")).toHaveTextContent(
+        button.textContent!,
+      );
+      expect(record.draft.graph).toEqual(original);
+      const pane = canvasPaneForPan(screen.getByLabelText("工作流画布"));
+      const point = { button: 1, clientX: 300, clientY: 300 };
+      await act(async () => {
+        pane.dispatchEvent(windowedMouseEvent("mousedown", point));
+        window.dispatchEvent(windowedMouseEvent("mouseup", point));
+      });
+      await act(async () => {
+        await expect(leaveWorkflowEditor()).resolves.toBe(true);
+      });
+      if (source) expect(writes).not.toHaveBeenCalled();
+      const executors = (graph: string) =>
+        parseWorkflowGraph(graph).nodes.map(
+          (node) => node.data.agentConfig?.executor,
+        );
+      expect(executors(state.workflows[0]!.draft.graph)).toEqual(
+        executors(original),
+      );
+    },
+  );
+
+  it("saves an edited plugin draft when leaving before autosave", async () => {
+    useUiStore.setState({ sidebarCollapsed: true, workflowEditorOpen: true });
+    const state = createFixtureState();
+    seedDemoWorkflows(state);
+    const record = state.workflows[0]!;
+    record.sourcePluginId = "official/ora.example";
+    const writes = vi.fn();
+    renderEditor(
+      <WorkflowEditor />,
+      state,
+      (handlers) => {
+        const update = handlers.updateDraft!;
+        handlers.updateDraft = async (request) => {
+          writes(request);
+          return update(request);
+        };
+      },
+      false,
+    );
+    const nameInput = await screen.findByLabelText("工作流名称");
+    fireEvent.change(nameInput, { target: { value: "编辑后的插件工作流" } });
+    expect(writes).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await expect(leaveWorkflowEditor()).resolves.toBe(true);
+    });
+
+    expect(writes).toHaveBeenCalledTimes(1);
+    expect(state.workflows[0]?.workflow.name).toBe("编辑后的插件工作流");
+  });
+
+  it("names the restricted original Agent and restores the local preview on undo", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    seedDemoWorkflows(state);
+    const record = state.workflows[0]!;
+    record.sourcePluginId = "official/ora.example";
+    record.draft.graph = record.draft.graph
+      .replaceAll(AGENT_REF.codeagentcli, "foreign/author")
+      .replaceAll("gpt-5", "retired-model");
+    renderEditor(<WorkflowEditor />, state, undefined, false);
+    const review = await screen.findByLabelText("Agent节点: 审查 Agent");
+    await user.click(review.closest(".react-flow__node") ?? review);
+    expect(
+      await screen.findByText(/本机自动匹配.*foreign\/author/),
+    ).toBeVisible();
+    const pin = screen.getByRole("switch", {
+      name: "仅限原 Agent（foreign/author）",
+    });
+    await user.click(pin);
+    expect(pin).toBeChecked();
+    expect(screen.queryByText(/本机自动匹配/)).toBeNull();
+    expect(screen.getByLabelText("Agent 模型")).toHaveTextContent(
+      "retired-model",
+    );
+    await user.click(screen.getByRole("button", { name: "撤销" }));
+    const restored = await screen.findByLabelText("Agent节点: 审查 Agent");
+    await user.click(restored.closest(".react-flow__node") ?? restored);
+    expect(
+      await screen.findByText(/本机自动匹配.*foreign\/author/),
+    ).toBeVisible();
+  });
+
   it("edits the existing Agent node through its structured execution contract", async () => {
     const user = userEvent.setup();
-    renderEditor();
+    const state = createFixtureState();
+    state.agentModelsByCli = {
+      [AGENT_REF.codeagentcli]: [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "gpt-5",
+          options: [{ value: "gpt-5", name: "gpt-5" }],
+        },
+      ],
+    };
+    renderEditor(undefined, state);
 
     const reviewNode = await screen.findByLabelText("Agent节点: 审查 Agent");
-    expect(within(reviewNode).getByText("review")).toBeInTheDocument();
+    expect(reviewNode).toHaveAttribute("data-workflow-node-id", "review");
+    expect(within(reviewNode).getByText("Agent")).toBeInTheDocument();
+    expect(within(reviewNode).queryByText("review")).not.toBeInTheDocument();
     await user.click(reviewNode.closest(".react-flow__node") ?? reviewNode);
 
     expect(screen.getByLabelText("Agent 模型")).toBeInTheDocument();
@@ -3328,15 +3669,11 @@ describe("WorkflowEditor", () => {
     ).not.toBeChecked();
     expect(screen.queryByText("使用输出策略")).not.toBeInTheDocument();
     await waitFor(() => {
-      expect(screen.getByLabelText("Agent 模型")).toHaveTextContent(
-        "Big Pickle",
-      );
+      expect(screen.getByLabelText("Agent 模型")).toHaveTextContent("gpt-5");
     });
     const configuredParameters = within(reviewNode).getByLabelText("配置参数");
     expect(configuredParameters).toHaveTextContent("角色Reviewer");
-    expect(configuredParameters).toHaveTextContent(
-      `${AGENT_REF.codeagentcli} · opencode/big-pickle`,
-    );
+    expect(configuredParameters).toHaveTextContent("CodeAgentCLI · gpt-5");
     expect(configuredParameters).toHaveTextContent(
       "必需 Skillcode-defect-scan",
     );
@@ -3439,13 +3776,97 @@ describe("WorkflowEditor", () => {
         name: "Big Pickle",
       }),
     );
-    expect(screen.getByLabelText("Agent 模型")).toHaveTextContent("Big Pickle");
+    expect(screen.getByLabelText("Agent 模型")).toHaveTextContent(
+      "CodeAgentCLI · Big Pickle",
+    );
 
     await user.click(screen.getByLabelText("角色"));
     const roleSearch = screen.getByLabelText("搜索可用角色");
     await user.type(roleSearch, "tester");
     await user.click(screen.getByRole("option", { name: "Tester" }));
     expect(screen.getByLabelText("角色")).toHaveTextContent("Tester");
+  });
+
+  it("checks the configured Agent model in the editor's model picker", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    state.agentModelsByCli = {
+      [AGENT_REF.codeagentcli]: [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "gpt-5",
+          options: [
+            { value: "gpt-5", name: "GPT 5" },
+            { value: "gpt-5.2", name: "GPT 5.2" },
+          ],
+        },
+      ],
+    };
+    renderEditor(undefined, state);
+
+    const reviewNode = await screen.findByLabelText("Agent节点: 审查 Agent");
+    await user.click(reviewNode.closest(".react-flow__node") ?? reviewNode);
+    const modelSelect = screen.getByLabelText("Agent 模型");
+    await waitFor(() => expect(modelSelect).toBeEnabled());
+    await user.click(modelSelect);
+    expect(
+      await screen.findByRole("option", { name: "GPT 5" }),
+    ).toHaveAttribute("data-checked", "true");
+    expect(screen.getByRole("option", { name: "GPT 5.2" })).not.toHaveAttribute(
+      "data-checked",
+    );
+
+    await user.click(screen.getByRole("option", { name: "GPT 5.2" }));
+    expect(modelSelect).toHaveTextContent("GPT 5.2");
+    await user.click(modelSelect);
+    expect(
+      await screen.findByRole("option", { name: "GPT 5.2" }),
+    ).toHaveAttribute("data-checked", "true");
+    expect(screen.getByRole("option", { name: "GPT 5" })).not.toHaveAttribute(
+      "data-checked",
+    );
+  });
+
+  it("checks the locally previewed Agent model when its CLI is the one being browsed", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    state.agentModelsByCli = Object.fromEntries(
+      Object.values(AGENT_REF).map((agentRef) => [
+        agentRef,
+        agentRef === AGENT_REF.codeagentcli
+          ? [
+              {
+                id: "model",
+                name: "Model",
+                category: "model" as const,
+                type: "select" as const,
+                currentValue: "gpt-5.2",
+                options: [
+                  { value: "gpt-5.2", name: "GPT 5.2" },
+                  { value: "gpt-5.3", name: "GPT 5.3" },
+                ],
+              },
+            ]
+          : null,
+      ]),
+    );
+    renderEditor(undefined, state);
+
+    const reviewNode = await screen.findByLabelText("Agent节点: 审查 Agent");
+    await user.click(reviewNode.closest(".react-flow__node") ?? reviewNode);
+    expect(await screen.findByText(/本机自动匹配.*gpt-5/)).toBeVisible();
+    const modelSelect = screen.getByLabelText("Agent 模型");
+    await waitFor(() => expect(modelSelect).toBeEnabled());
+    await user.click(modelSelect);
+    expect(
+      await screen.findByRole("option", { name: "GPT 5.2" }),
+    ).toHaveAttribute("data-checked", "true");
+    expect(screen.getByRole("option", { name: "GPT 5.3" })).not.toHaveAttribute(
+      "data-checked",
+    );
   });
 
   it("keeps a manually switched Agent CLI when that CLI reports no models", async () => {
@@ -3520,16 +3941,22 @@ describe("WorkflowEditor", () => {
     await user.click(modelSelect);
     await user.click(screen.getByRole("option", { name: /NGA/ }));
 
-    expect(screen.getByLabelText("Agent 模型")).toHaveTextContent(/NGA/);
     expect(screen.getByText("没有可用 Agent 模型")).toBeInTheDocument();
 
     await user.keyboard("{Escape}");
-    await waitFor(() => {
-      expect(screen.getByLabelText("Agent 模型")).toHaveTextContent(/NGA/);
-    });
+    const preview = within(reviewNode).getByLabelText("配置参数");
+    const estimate = screen.getByLabelText("Agent 模型").textContent!;
+    expect(preview).toHaveTextContent(estimate);
+    expect(screen.getByText(/本机自动匹配.*NGA/)).toBeVisible();
+    const other = screen.getByLabelText("Agent节点: 理解改动");
+    await user.click(other.closest(".react-flow__node") ?? other);
+    await user.click(reviewNode.closest(".react-flow__node") ?? reviewNode);
+    expect(screen.getByLabelText("Agent 模型")).toHaveTextContent(estimate);
+    await user.click(screen.getByLabelText("Agent 模型"));
+    expect(await screen.findByText("没有可用 Agent 模型")).toBeVisible();
   });
 
-  it("uses the backend catalog for a newly added Agent model", async () => {
+  it("creates new Agent nodes with the personal default and offers no automatic selection", async () => {
     const user = userEvent.setup();
     renderEditor();
 
@@ -3543,8 +3970,15 @@ describe("WorkflowEditor", () => {
       await screen.findByLabelText("Agent节点: Agent 1"),
     ).toBeInTheDocument();
     expect(
-      screen.getAllByText(`${AGENT_REF.opencode} · opencode/big-pickle`).length,
-    ).toBeGreaterThan(0);
+      within(screen.getByLabelText("Agent节点: Agent 1")).getByLabelText(
+        "配置参数",
+      ),
+    ).toHaveTextContent("OpenCode · Big Pickle");
+    await user.click(screen.getByLabelText("Agent 模型"));
+    expect(
+      await screen.findByRole("option", { name: "Big Pickle" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("option", { name: /自动/ })).toBeNull();
   });
 
   it("shows an unreadable Skill as read failed in the editor instead of unavailable", async () => {
@@ -3717,6 +4151,58 @@ describe("WorkflowEditor", () => {
         document.querySelector(".react-flow__edgeupdater-target"),
       ).not.toBeNull();
     });
+  });
+
+  it("does not resubmit a reconnect released back on the original port", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    renderEditor(undefined, state);
+
+    const connection = await screen.findByRole("button", {
+      name: "Edge from start to understand",
+    });
+    await user.click(connection);
+    expect(screen.getByRole("button", { name: "撤销" })).toBeDisabled();
+
+    const edgeTarget = document.querySelector<SVGElement>(
+      ".react-flow__edgeupdater-target",
+    );
+    const understandInput = document.querySelector<HTMLElement>(
+      '[data-workflow-input="understand"]',
+    );
+    expect(edgeTarget).not.toBeNull();
+    expect(understandInput).not.toBeNull();
+    // React Flow validates the drop against the port under the pointer; dropping on
+    // the edge's own target port is valid, so it reports an unchanged connection.
+    document.elementFromPoint = () => understandInput as HTMLElement;
+
+    fireEvent.mouseDown(edgeTarget as SVGElement, {
+      button: 0,
+      clientX: 0,
+      clientY: 0,
+    });
+    await act(async () => {
+      document.dispatchEvent(
+        new MouseEvent("mousemove", { bubbles: true, clientX: 1, clientY: 1 }),
+      );
+    });
+    await act(async () => {
+      document.dispatchEvent(
+        new MouseEvent("mouseup", { bubbles: true, clientX: 1, clientY: 1 }),
+      );
+    });
+
+    // The edge keeps its id and the editor records no history or autosave for it.
+    expect(
+      await screen.findByRole("button", {
+        name: "Edge from start to understand",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "撤销" })).toBeDisabled();
+    const record = state.workflows.find(
+      (candidate) => candidate.workflow.id === "code-review",
+    )!;
+    expect(record.draft.graph).not.toContain("xy-edge__");
   });
 
   it("creates a workflow from the left manager and allows renaming it", async () => {
@@ -4548,6 +5034,120 @@ describe("WorkflowEditor", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("disk full");
   });
 
+  it("reports the invalid edge when confirming an import instead of a transport error", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    renderEditor(undefined, state);
+    await screen.findByLabelText("工作流画布");
+    const workflowCount = state.workflows.length;
+    const imported = createMockWorkflow("zh-CN");
+    const invalidEdge = imported.edges[2]!;
+    delete (invalidEdge as Partial<typeof invalidEdge>).id;
+
+    fireEvent.click(screen.getByRole("button", { name: "新建或导入工作流" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "导入工作流…" }),
+    );
+    const pickDialog = await screen.findByRole("dialog");
+    await user.upload(
+      within(pickDialog).getByLabelText("拖入文件，或点击选择"),
+      new File([JSON.stringify(imported)], "missing-edge-id.json", {
+        type: "application/json",
+      }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("确认导入");
+    await user.click(
+      within(dialog).getByRole("button", { name: /^(仍然)?导入$/ }),
+    );
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      `工作流定义无效：edge[2] ("${invalidEdge.source}" → "${invalidEdge.target}") is missing id`,
+    );
+    expect(dialog).not.toHaveTextContent("Ora 返回了无法识别的响应。");
+    expect(state.workflows).toHaveLength(workflowCount);
+  });
+
+  it("reports a null edge when confirming an import instead of a transport error", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    renderEditor(undefined, state);
+    await screen.findByLabelText("工作流画布");
+    const workflowCount = state.workflows.length;
+    const imported = createMockWorkflow("zh-CN");
+    imported.edges[2] = null as unknown as (typeof imported.edges)[number];
+
+    fireEvent.click(screen.getByRole("button", { name: "新建或导入工作流" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "导入工作流…" }),
+    );
+    const pickDialog = await screen.findByRole("dialog");
+    await user.upload(
+      within(pickDialog).getByLabelText("拖入文件，或点击选择"),
+      new File([JSON.stringify(imported)], "null-edge.json", {
+        type: "application/json",
+      }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("确认导入");
+    await user.click(
+      within(dialog).getByRole("button", { name: /^(仍然)?导入$/ }),
+    );
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "工作流定义无效：edge[2] must be an object",
+    );
+    expect(dialog).not.toHaveTextContent("Ora 返回了无法识别的响应。");
+    expect(state.workflows).toHaveLength(workflowCount);
+  });
+
+  it("wraps an unbroken node id in the import validation error", async () => {
+    const user = userEvent.setup();
+    // With the sidebar collapsed, the error is mirrored in the header strip.
+    act(() => {
+      useUiStore.setState({ sidebarCollapsed: true, workflowEditorOpen: true });
+    });
+    const state = createFixtureState();
+    renderEditor(undefined, state);
+    await screen.findByLabelText("工作流画布");
+    const workflowCount = state.workflows.length;
+    const imported = createMockWorkflow("zh-CN");
+    const longId = "node-" + "x".repeat(512);
+    imported.nodes[0]!.id = longId;
+    imported.nodes[1]!.id = longId;
+
+    fireEvent.click(screen.getByRole("button", { name: "新建或导入工作流" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "导入工作流…" }),
+    );
+    const pickDialog = await screen.findByRole("dialog");
+    await user.upload(
+      within(pickDialog).getByLabelText("拖入文件，或点击选择"),
+      new File([JSON.stringify(imported)], "long-node-id.json", {
+        type: "application/json",
+      }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("确认导入");
+    await user.click(
+      within(dialog).getByRole("button", { name: /^(仍然)?导入$/ }),
+    );
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent(`duplicate node id ${longId}`);
+    expect(alert).toHaveClass("break-words");
+    // The same message is mirrored in the collapsed-sidebar strip.
+    const sidebarAlert = screen
+      .getAllByRole("alert")
+      .find((candidate) => !dialog.contains(candidate));
+    expect(sidebarAlert).toHaveTextContent(`duplicate node id ${longId}`);
+    expect(sidebarAlert).toHaveClass("break-words");
+    act(() => {
+      useUiStore.setState({ sidebarCollapsed: false });
+    });
+    expect(state.workflows).toHaveLength(workflowCount);
+  });
+
   it("previews imported plugin dependencies before creating and publishing", async () => {
     const user = userEvent.setup();
     const state = createFixtureState();
@@ -4642,6 +5242,58 @@ describe("WorkflowEditor", () => {
     });
     expect(await screen.findByDisplayValue("导入的审查")).toBeInTheDocument();
     expect(screen.getByText("新导入")).toBeInTheDocument();
+  });
+
+  it("previews an imported file with a missing provider without replacing its executor", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    renderEditor(undefined, state);
+    await screen.findByLabelText("工作流画布");
+    const imported = createMockWorkflow("zh-CN");
+    imported.name = "跨机器导入";
+    const agent = imported.nodes.find((node) => node.data.kind === "agent")!;
+    const original = { agentCli: "foreign/author", modelId: "old-model" };
+    agent.data.agentConfig = {
+      ...agent.data.agentConfig!,
+      executor: original,
+      skills: [],
+      mcps: [],
+    };
+    fireEvent.click(screen.getByRole("button", { name: "新建或导入工作流" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "导入工作流…" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await user.upload(
+      within(dialog).getByLabelText("拖入文件，或点击选择"),
+      new File([JSON.stringify(imported)], "跨机器导入.v1.reactflow.json", {
+        type: "application/json",
+      }),
+    );
+    await screen.findByText("确认导入");
+    await user.click(screen.getByRole("button", { name: /^(仍然)?导入$/ }));
+    await screen.findByDisplayValue("跨机器导入");
+    const node = await screen.findByLabelText("Agent节点: " + agent.data.title);
+    await user.click(node.closest(".react-flow__node") ?? node);
+    expect(await screen.findByText(/本机自动匹配.*old-model/)).toBeVisible();
+    expect(screen.getByLabelText("Agent 模型")).toHaveTextContent(
+      "OpenCode · Big Pickle",
+    );
+    expect(within(node).getByLabelText("配置参数")).toHaveTextContent(
+      "OpenCode · Big Pickle",
+    );
+    await act(async () => {
+      await leaveWorkflowEditor();
+    });
+    const record = state.workflows.find(
+      (row) => row.workflow.name === imported.name,
+    )!;
+    for (const snapshot of [record.draft, ...record.published]) {
+      expect(
+        parseWorkflowGraph(snapshot.graph).nodes.find((n) => n.id === agent.id)
+          ?.data.agentConfig?.executor,
+      ).toEqual(original);
+    }
   });
 
   it("previews a workflow dropped onto the import picker", async () => {
@@ -4885,6 +5537,198 @@ describe("WorkflowEditor", () => {
       expect(
         state.skills.some((skill) => skill.id === "deleted-local-uuid"),
       ).toBe(false);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    },
+  );
+
+  it.each(["draft", "published"] as const)(
+    "writes top-level schemaVersion 2 for a While-Loop graph in the actual %s export file",
+    async (source) => {
+      const user = userEvent.setup();
+      const state = createFixtureState();
+      const platform = createStubPlatform();
+      const saveTextFile = vi.fn(platform.saveTextFile).mockResolvedValue(true);
+      platform.saveTextFile = saveTextFile;
+      renderEditor(
+        <PlatformProvider adapter={platform}>
+          <WorkflowEditorList />
+          <WorkflowEditor />
+        </PlatformProvider>,
+        state,
+        () => {
+          const loopConfig = {
+            maxIterations: 3,
+            maxIterationsBehavior: "succeed" as const,
+            variables: [
+              {
+                name: "draft",
+                valueType: "string" as const,
+                initial: { kind: "constant" as const, value: "seed" },
+                feedback: ["refine-agent", "output"],
+              },
+            ],
+            until: {
+              logic: "and" as const,
+              conditions: [
+                {
+                  variableSelector: ["refine-agent", "output"],
+                  operator: "not_empty",
+                },
+              ],
+            },
+            outputs: [
+              { name: "result", variableSelector: ["refine-agent", "output"] },
+            ],
+          };
+          const withLoop = (graphText: string, title: string) => {
+            const parsed = JSON.parse(graphText);
+            const templateAgent = parsed.nodes.find(
+              (node: { data: WorkflowNodeData }) => node.data.kind === "agent",
+            );
+            const loopNode = {
+              id: "loop-1",
+              type: "workflow",
+              position: { x: 200, y: 320 },
+              data: {
+                kind: "loop",
+                title,
+                description: "",
+                loopConfig,
+              },
+            };
+            const childNode = {
+              ...templateAgent,
+              id: "refine-agent",
+              parentId: "loop-1",
+              position: { x: 80, y: 440 },
+              data: {
+                ...templateAgent.data,
+                title: `${title} agent`,
+                containerId: "loop-1",
+              },
+            };
+            return serializeWorkflowGraph({
+              nodes: [
+                ...parsed.nodes,
+                loopNode,
+                {
+                  id: "loop-entry",
+                  type: "workflow",
+                  parentId: "loop-1",
+                  position: { x: 40, y: 145 },
+                  data: {
+                    kind: "start",
+                    title: "Round start",
+                    containerId: "loop-1",
+                  },
+                },
+                childNode,
+              ],
+              edges: [
+                ...parsed.edges,
+                {
+                  id: "e-start-loop",
+                  source: "start",
+                  target: "loop-1",
+                  type: "workflow",
+                },
+                {
+                  id: "e-loop-refine",
+                  source: "loop-entry",
+                  target: "refine-agent",
+                  type: "workflow",
+                },
+              ],
+              viewport: parsed.viewport ?? { x: 0, y: 0, zoom: 1 },
+              annotations: parsed.annotations ?? [],
+              globalVariables: parsed.globalVariables ?? [],
+              description: parsed.description,
+            });
+          };
+          const record = state.workflows[0]!;
+          record.draft.graph = withLoop(record.draft.graph, "Draft loop");
+          for (const snapshot of record.published) {
+            snapshot.graph = withLoop(snapshot.graph, "Published loop");
+          }
+        },
+      );
+      await screen.findByLabelText("工作流画布");
+      await user.click(screen.getByRole("button", { name: "导出" }));
+      const dialog = await screen.findByRole("dialog");
+      if (source === "published")
+        await user.click(within(dialog).getAllByRole("radio")[1]!);
+      const expectedTitle =
+        source === "draft" ? "Draft loop" : "Published loop";
+      await waitFor(() => {
+        expect(dialog).toHaveTextContent('"schemaVersion": 2');
+        expect(dialog).toHaveTextContent(`"title": "${expectedTitle}"`);
+      });
+      await user.click(within(dialog).getByRole("button", { name: "导出…" }));
+      await waitFor(() => expect(saveTextFile).toHaveBeenCalledOnce());
+      const saved = JSON.parse(saveTextFile.mock.calls[0]![0].content);
+      expect(saved.schemaVersion).toBe(2);
+      expect(saved).not.toHaveProperty("graph");
+      expect(saved.nodes).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: "loop-1",
+            data: expect.objectContaining({
+              kind: "loop",
+              title: expectedTitle,
+            }),
+          }),
+          expect.objectContaining({
+            id: "loop-entry",
+            parentId: "loop-1",
+            data: expect.objectContaining({
+              kind: "start",
+              containerId: "loop-1",
+            }),
+          }),
+          expect.objectContaining({
+            id: "refine-agent",
+            parentId: "loop-1",
+            data: expect.objectContaining({ containerId: "loop-1" }),
+          }),
+        ]),
+      );
+      expect(saved.edges).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            source: "loop-entry",
+            target: "refine-agent",
+          }),
+        ]),
+      );
+      const containerById = new Map(
+        saved.nodes.map(
+          (node: {
+            id: string;
+            parentId?: string;
+            data: { kind?: string; containerId?: string };
+          }) => [node.id, node.data.containerId ?? node.parentId ?? null],
+        ),
+      );
+      expect(
+        saved.nodes.filter(
+          (node: { data: { kind?: string; containerId?: string } }) =>
+            node.data.kind === "start" && node.data.containerId === "loop-1",
+        ),
+      ).toHaveLength(1);
+      for (const edge of saved.edges as Array<{
+        source: string;
+        target: string;
+      }>) {
+        const source = saved.nodes.find(
+          (node: { id: string }) => node.id === edge.source,
+        );
+        if (source?.data.kind === "iteration") {
+          continue;
+        }
+        expect(containerById.get(edge.source) ?? null).toBe(
+          containerById.get(edge.target) ?? null,
+        );
+      }
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     },
   );
@@ -5524,11 +6368,14 @@ describe("WorkflowEditor", () => {
     });
     expect(flowViewport()?.style.transform).not.toBe(transformBeforeZoom);
 
-    await waitFor(() => {
-      expect(
-        parseWorkflowGraph(persistedDraftGraph(state)).viewport,
-      ).not.toEqual(initialViewport);
-    });
+    await waitFor(
+      () => {
+        expect(
+          parseWorkflowGraph(persistedDraftGraph(state)).viewport,
+        ).not.toEqual(initialViewport);
+      },
+      { timeout: 3000 },
+    );
 
     // Any viewport change reaches the same autosave publish path, not just panning.
     expect(agentNode).toHaveClass("selected");
@@ -5579,11 +6426,14 @@ describe("WorkflowEditor", () => {
     });
 
     // The panned viewport reaches the backend through the debounced draft autosave.
-    await waitFor(() => {
-      expect(
-        parseWorkflowGraph(persistedDraftGraph(state)).viewport,
-      ).not.toEqual(initialViewport);
-    });
+    await waitFor(
+      () => {
+        expect(
+          parseWorkflowGraph(persistedDraftGraph(state)).viewport,
+        ).not.toEqual(initialViewport);
+      },
+      { timeout: 3000 },
+    );
 
     // Autosave publishes a graph snapshot; it must not clear the live selection.
     expect(agentNode).toHaveClass("selected");
@@ -5624,11 +6474,14 @@ describe("WorkflowEditor", () => {
     await middleDragPan(pane);
     expect(agentNode).toHaveClass("selected");
 
-    await waitFor(() => {
-      expect(
-        parseWorkflowGraph(persistedDraftGraph(state)).viewport,
-      ).not.toEqual(initialViewport);
-    });
+    await waitFor(
+      () => {
+        expect(
+          parseWorkflowGraph(persistedDraftGraph(state)).viewport,
+        ).not.toEqual(initialViewport);
+      },
+      { timeout: 3000 },
+    );
 
     expect(agentNode).toHaveClass("selected");
     expect(

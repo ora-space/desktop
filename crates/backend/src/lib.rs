@@ -71,3 +71,5 @@ pub use worktree_admission::{UpdateImpact, UpdateInstallAdmission, UpdateWorkIte
 
 #[cfg(test)]
 mod local_agent_package_tests;
+#[cfg(test)]
+mod session_history_tests;

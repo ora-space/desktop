@@ -57,6 +57,35 @@ export function workflowSkillReferenceKey(reference: string): string {
   return name === null ? reference : localSkillReference(asciiLower(name));
 }
 
+/**
+ * Returns the local Skill name a retired local catalog ID belonged to.
+ *
+ * `localSkillNames` is the catalog's `localSkillNamesForExport` map, which includes soft-deleted
+ * local rows so an old UUID stays readable after delete and re-import.
+ */
+export function retiredLocalSkillName(
+  reference: string,
+  retiredIds: readonly string[] = [],
+  localSkillNames: Readonly<Record<string, string>> = {},
+): string | null {
+  if (!retiredIds.includes(reference)) return null;
+  return Object.prototype.hasOwnProperty.call(localSkillNames, reference)
+    ? localSkillNames[reference]!
+    : null;
+}
+
+/** Reads either a `local:<name>` spelling or a known retired local catalog ID. */
+export function localSkillNameForReference(
+  reference: string,
+  retiredIds: readonly string[] = [],
+  localSkillNames: Readonly<Record<string, string>> = {},
+): string | null {
+  return (
+    localSkillReferenceName(reference) ??
+    retiredLocalSkillName(reference, retiredIds, localSkillNames)
+  );
+}
+
 /** Mirrors resolve_graph_ref_skill_entry; canonical identities never fall back to names. */
 export function resolveWorkflowSkill(
   reference: string,
@@ -141,11 +170,19 @@ export function unresolvedWorkflowSkillLabel(
   reference: string,
   status: "missing" | "ambiguous",
   t: TFunction,
+  localSkillName: string | null = null,
 ): Pick<WorkflowChoice, "label" | "parts"> {
-  const statusLabel = t(`settings.workflow.transfer.status.${status}`);
-  const name = localSkillReferenceName(reference);
-  if (name === null) return { label: `${reference} · ${statusLabel}` };
+  const name = localSkillName ?? localSkillReferenceName(reference);
+  if (name === null) {
+    return {
+      label: `${reference} · ${t(`settings.workflow.transfer.status.${status}`)}`,
+    };
+  }
   const source = [t("settings.workflow.skillLocal")];
+  const statusLabel =
+    localSkillReferenceName(reference) === null
+      ? t("settings.workflow.transfer.status.needsUpdate")
+      : t(`settings.workflow.transfer.status.${status}`);
   return {
     label: [name, ...source, statusLabel].join(" · "),
     parts: { name, source, status: statusLabel },

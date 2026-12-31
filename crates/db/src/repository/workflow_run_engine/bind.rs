@@ -14,6 +14,7 @@ pub(super) fn bind_node_run_session(
     pool: &RepositoryPool,
     node_run_id: &WorkflowNodeRunId,
     session_id: &SessionId,
+    executor: Option<&ora_application::AgentExecutor>,
     now: i64,
 ) -> Result<BindWorkflowNodeSessionResult, RepositoryError> {
     pool.with_connection_mut(|connection| {
@@ -44,12 +45,48 @@ pub(super) fn bind_node_run_session(
             return Ok(BindWorkflowNodeSessionResult::NotRunning);
         }
         transaction.execute(
-            "UPDATE workflow_node_runs SET session_id = ?2, updated_at = ?3
+            "UPDATE workflow_node_runs SET session_id = ?2, updated_at = ?3,
+             payload = CASE WHEN ?4 IS NULL THEN payload ELSE
+               json_set(COALESCE(payload, '{}'), '$.effectiveExecutor', json(?4)) END
              WHERE id = ?1 AND is_deleted = 0",
-            params![node_run_id.as_ref(), session_id.as_ref(), now],
+            params![
+                node_run_id.as_ref(),
+                session_id.as_ref(),
+                now,
+                executor.map(|value| serde_json::json!(value).to_string())
+            ],
         )?;
         transaction.commit()?;
         Ok(BindWorkflowNodeSessionResult::Bound)
     })
     .map_err(engine_repository_error_from_database)
+}
+
+impl super::SqliteWorkflowRunEngineRepository {
+    /// Keep selection evidence even when no candidate can be admitted.
+    pub fn record_executor_route(
+        &self,
+        node: &WorkflowNodeRunId,
+        route: &serde_json::Value,
+    ) -> Result<(), RepositoryError> {
+        self.pool.with_connection(|connection| {
+            connection.execute(
+                "UPDATE workflow_node_runs SET payload = json_set(COALESCE(payload,'{}'), '$.executorRoute', json(?2))
+                 WHERE id = ?1 AND is_deleted = 0 AND status = ?3",
+                params![node.as_ref(), route.to_string(), WorkflowNodeStatus::Running.database_value()],
+            )?;
+            Ok(())
+        }).map_err(engine_repository_error_from_database)
+    }
+
+    /// Store the resolved model in the same guarded transaction that publishes its session.
+    pub fn bind_routed_session(
+        &self,
+        node: &WorkflowNodeRunId,
+        session: &SessionId,
+        executor: &ora_application::AgentExecutor,
+        now: i64,
+    ) -> Result<BindWorkflowNodeSessionResult, RepositoryError> {
+        bind_node_run_session(&self.pool, node, session, Some(executor), now)
+    }
 }

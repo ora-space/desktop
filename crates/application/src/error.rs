@@ -256,6 +256,16 @@ pub enum ApplicationError {
         node_id: String,
         node_title: String,
         skill_id: String,
+        local_skill_name: Option<String>,
+    },
+    #[error(
+        "workflow local skill {local_skill_name} could not be read for node {node_id}: {message}"
+    )]
+    WorkflowLocalSkillReadFailed {
+        node_id: String,
+        node_title: String,
+        local_skill_name: String,
+        message: String,
     },
     #[error("workflow skill reference for node {node_id} is ambiguous: {skill_ref}")]
     WorkflowSkillAmbiguous {
@@ -510,10 +520,23 @@ impl ApplicationError {
                 node_id,
                 node_title,
                 skill_id,
+                local_skill_name,
             } => Self::WorkflowSkillNotFound {
                 node_id,
                 node_title,
                 skill_id,
+                local_skill_name,
+            },
+            StartPrerequisitesError::WorkflowLocalSkillReadFailed {
+                node_id,
+                node_title,
+                local_skill_name,
+                message,
+            } => Self::WorkflowLocalSkillReadFailed {
+                node_id,
+                node_title,
+                local_skill_name,
+                message,
             },
             StartPrerequisitesError::WorkflowSkillAmbiguous {
                 node_id,
@@ -749,13 +772,39 @@ impl PartialEq for ApplicationError {
                     node_id: left_node,
                     node_title: left_title,
                     skill_id: left_skill,
+                    local_skill_name: left_local,
                 },
                 WorkflowSkillNotFound {
                     node_id: right_node,
                     node_title: right_title,
                     skill_id: right_skill,
+                    local_skill_name: right_local,
                 },
-            ) => left_node == right_node && left_title == right_title && left_skill == right_skill,
+            ) => {
+                left_node == right_node
+                    && left_title == right_title
+                    && left_skill == right_skill
+                    && left_local == right_local
+            }
+            (
+                WorkflowLocalSkillReadFailed {
+                    node_id: left_node,
+                    node_title: left_title,
+                    local_skill_name: left_name,
+                    message: left_message,
+                },
+                WorkflowLocalSkillReadFailed {
+                    node_id: right_node,
+                    node_title: right_title,
+                    local_skill_name: right_name,
+                    message: right_message,
+                },
+            ) => {
+                left_node == right_node
+                    && left_title == right_title
+                    && left_name == right_name
+                    && left_message == right_message
+            }
             (
                 WorkflowSkillAmbiguous {
                     node_id: left_node,

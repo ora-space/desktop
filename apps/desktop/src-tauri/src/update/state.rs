@@ -6,6 +6,7 @@ use crate::update::artifact_store::{ArtifactDescriptor, StoredArtifact};
 use ora_utils::error::error_chain;
 use semver::Version;
 use serde_json::Value;
+use std::time::SystemTime;
 
 /// Binds an installer handle to the exact verified artifact it is allowed to install.
 #[derive(Clone)]
@@ -59,6 +60,11 @@ pub(super) enum RuntimeUpdateState<I> {
     Unchecked,
     Current,
     Checking,
+    /// A newer release waits for a download slot; it is not "no update", and it holds no package.
+    Queued {
+        version: String,
+        retry_at: SystemTime,
+    },
     Downloading {
         version: String,
         downloaded: u64,
@@ -84,6 +90,14 @@ impl<I: Clone> RuntimeUpdateState<I> {
             Self::Unchecked => DesktopUpdateStatus::Unchecked,
             Self::Current => DesktopUpdateStatus::Current,
             Self::Checking => DesktopUpdateStatus::Checking,
+            Self::Queued { version, retry_at } => DesktopUpdateStatus::Queued {
+                version: version.clone(),
+                retry_at: retry_at
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .map_or(0, |since| {
+                        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+                    }),
+            },
             Self::Downloading {
                 version,
                 downloaded,
@@ -123,6 +137,7 @@ impl<I: Clone> RuntimeUpdateState<I> {
             Self::Unchecked
             | Self::Current
             | Self::Checking
+            | Self::Queued { .. }
             | Self::Downloading { .. }
             | Self::ManualUpdate { .. }
             | Self::Installing(_)

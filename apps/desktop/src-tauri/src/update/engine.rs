@@ -2,11 +2,13 @@
 //!
 //! The Tauri updater, the running package's version, and the webview event bridge sit behind
 //! [`UpdateHost`], so the wiring between one check's manifest, the running version, and the state
-//! a failure leaves behind can be tested without an application handle.
+//! a failure leaves behind can be tested without an application handle. A release whose manifest
+//! asks for download admission reaches its update server's tickets through [`OfferedPackage`].
 
 use super::artifact_store::{ArtifactDescriptor, ArtifactVerifier, UpdateArtifactStore};
 use super::platform::InstallSupport;
 use super::state::{OfferedRelease, RuntimeUpdateState};
+use super::ticket::{DownloadReport, TicketAnswer, requires_ticket};
 use super::{DesktopUpdateStatus, UpdateError};
 use ora_logging::{ora_info, ora_warn};
 use ora_utils::error::error_chain;
@@ -15,6 +17,7 @@ use serde_json::Value;
 use std::future::Future;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Instant, SystemTime};
 use tokio::sync::Mutex as AsyncMutex;
 use url::Url;
 
@@ -65,6 +68,38 @@ pub(super) trait OfferedPackage: Clone + Send + Sync {
 
     /// Hands verified bytes to the platform installer.
     fn install(&self, bytes: Vec<u8>) -> Result<(), UpdateError>;
+
+    /// Asks the server that offered this release for a download ticket.
+    ///
+    /// Only called when the release's manifest requires one.
+    fn request_ticket(&self) -> impl Future<Output = Result<TicketAnswer, UpdateError>> + Send;
+
+    /// Reports to the same server how the download admitted by `ticket` ended.
+    fn report_ticket(
+        &self,
+        ticket: &str,
+        report: &DownloadReport,
+    ) -> impl Future<Output = Result<(), UpdateError>> + Send;
+}
+
+/// What a check leaves for the scheduler to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CheckOutcome {
+    /// The check ended; the next one follows the regular schedule.
+    Settled,
+    /// A newer release waits for a download slot; check again at `retry_at`.
+    Queued { retry_at: SystemTime },
+}
+
+/// What reconciling one manifest ended with, before the retained state is taken into account.
+enum Reconciled {
+    /// The state already reflects the check.
+    Settled,
+    /// The server has no download slot for `version` yet.
+    Queued {
+        version: String,
+        retry_at: SystemTime,
+    },
 }
 
 /// Owns the update state machine and serializes the operations that change it.
@@ -131,7 +166,10 @@ impl<H: UpdateHost, V: ArtifactVerifier + Send + Sync> UpdateEngine<H, V> {
     /// A package already installable in this process survives a failed replacement check while its
     /// bytes still verify. A package from an earlier process is advertised only after a fresh
     /// manifest supplies its installer handle and signature again.
-    pub(super) async fn check_and_download(&self) {
+    ///
+    /// A release that waits for a download slot is reported as queued, never as "no update": a
+    /// package already installable stays installable, and the caller schedules the retry.
+    pub(super) async fn check_and_download(&self) -> CheckOutcome {
         let _operation = self.operation.lock().await;
         let retained = self
             .state
@@ -141,22 +179,33 @@ impl<H: UpdateHost, V: ArtifactVerifier + Send + Sync> UpdateEngine<H, V> {
         if retained.is_none() {
             self.set_state(RuntimeUpdateState::Checking);
         }
-        if let Err(error) = self.check_and_download_inner().await {
-            ora_warn!(
-                message = "Desktop update check failed",
-                error = %error_chain(&error),
-            );
-            let verified = match retained {
-                Some(ready) => self
-                    .artifacts
-                    .read_verified(&ready.artifact, &ready.descriptor, &self.verifier)
-                    .await
-                    .is_ok()
-                    .then_some(ready),
-                None => None,
-            };
-            self.set_state(RuntimeUpdateState::after_failed_check(verified, &error));
-        }
+        let error = match self.check_and_download_inner().await {
+            Ok(Reconciled::Settled) => return CheckOutcome::Settled,
+            Ok(Reconciled::Queued { version, retry_at }) => {
+                // The retained package is still the state, so only a check that started without
+                // one has anything to replace.
+                if retained.is_none() {
+                    self.set_state(RuntimeUpdateState::Queued { version, retry_at });
+                }
+                return CheckOutcome::Queued { retry_at };
+            }
+            Err(error) => error,
+        };
+        ora_warn!(
+            message = "Desktop update check failed",
+            error = %error_chain(&error),
+        );
+        let verified = match retained {
+            Some(ready) => self
+                .artifacts
+                .read_verified(&ready.artifact, &ready.descriptor, &self.verifier)
+                .await
+                .is_ok()
+                .then_some(ready),
+            None => None,
+        };
+        self.set_state(RuntimeUpdateState::after_failed_check(verified, &error));
+        CheckOutcome::Settled
     }
 
     /// Installs the confirmed release after re-reading its record and signature from disk.
@@ -216,11 +265,11 @@ impl<H: UpdateHost, V: ArtifactVerifier + Send + Sync> UpdateEngine<H, V> {
     }
 
     /// Reconciles the current manifest with an existing artifact or a newly verified download.
-    async fn check_and_download_inner(&self) -> Result<(), UpdateError> {
+    async fn check_and_download_inner(&self) -> Result<Reconciled, UpdateError> {
         let Some(update) = self.host.check().await? else {
             self.artifacts.clear();
             self.set_state(RuntimeUpdateState::Current);
-            return Ok(());
+            return Ok(Reconciled::Settled);
         };
 
         // Built from the manifest of this very check, so a status never shows another release's notes.
@@ -236,7 +285,7 @@ impl<H: UpdateHost, V: ArtifactVerifier + Send + Sync> UpdateEngine<H, V> {
                 version = %update.version(),
             );
             self.set_state(offered.manual(reason));
-            return Ok(());
+            return Ok(Reconciled::Settled);
         }
 
         let descriptor = ArtifactDescriptor::new(
@@ -254,15 +303,48 @@ impl<H: UpdateHost, V: ArtifactVerifier + Send + Sync> UpdateEngine<H, V> {
             let version = descriptor.identity.release_version.clone();
             self.set_state(offered.ready(update, descriptor, artifact));
             ora_info!(message = "Desktop update recovered from cache", version = %version);
-            return Ok(());
+            return Ok(Reconciled::Settled);
         }
+
+        // Admission is asked only now, when bytes are about to be spent: a cached package needs
+        // no slot. Without a granted ticket nothing is downloaded, even if the server failed.
+        let ticket = if requires_ticket(update.raw_json()) {
+            match update.request_ticket().await? {
+                TicketAnswer::Granted { ticket } => Some(ticket),
+                TicketAnswer::Wait { retry_at } => {
+                    ora_info!(
+                        message = "Desktop update download queued by the update server",
+                        version = %update.version(),
+                    );
+                    return Ok(Reconciled::Queued {
+                        version: update.version().to_owned(),
+                        retry_at,
+                    });
+                }
+            }
+        } else {
+            None
+        };
 
         self.set_state(RuntimeUpdateState::Downloading {
             version: update.version().to_owned(),
             downloaded: 0,
             total: None,
         });
-        let bytes = self.download(&update).await?;
+        let received = AtomicU64::new(0);
+        let started = Instant::now();
+        let downloaded = self.download(&update, &received).await;
+        if let Some(ticket) = ticket {
+            let elapsed = started.elapsed();
+            let report = match &downloaded {
+                Ok(bytes) => DownloadReport::succeeded(bytes.len() as u64, elapsed),
+                Err(error) => {
+                    DownloadReport::failed(received.load(Ordering::Relaxed), elapsed, error)
+                }
+            };
+            self.report_download(&update, &ticket, &report).await;
+        }
+        let bytes = downloaded?;
         let artifact = self
             .artifacts
             .commit(&descriptor, &bytes, &self.verifier)
@@ -270,17 +352,41 @@ impl<H: UpdateHost, V: ArtifactVerifier + Send + Sync> UpdateEngine<H, V> {
         let version = descriptor.identity.release_version.clone();
         self.set_state(offered.ready(update, descriptor, artifact));
         ora_info!(message = "Desktop update downloaded", version = %version);
-        Ok(())
+        Ok(Reconciled::Settled)
+    }
+
+    /// Reports an admitted download to its server, retrying once.
+    ///
+    /// The server reclaims an unreported ticket when it expires, so a report that fails twice is
+    /// dropped instead of failing the update.
+    async fn report_download(&self, update: &H::Release, ticket: &str, report: &DownloadReport) {
+        for attempt in 1..=2u8 {
+            match update.report_ticket(ticket, report).await {
+                Ok(()) => return,
+                Err(error) => ora_warn!(
+                    message = "failed to report a Desktop update download",
+                    attempt = attempt,
+                    error = %error_chain(&error),
+                ),
+            }
+        }
     }
 
     /// Downloads the signed package while publishing throttled progress to the webview.
-    async fn download(&self, update: &H::Release) -> Result<Vec<u8>, UpdateError> {
+    ///
+    /// `received` keeps the byte count, so a failed download can still be reported with it.
+    async fn download(
+        &self,
+        update: &H::Release,
+        received: &AtomicU64,
+    ) -> Result<Vec<u8>, UpdateError> {
         let version = update.version().to_owned();
         let mut downloaded = 0u64;
         let mut published = 0u64;
         update
             .download(move |chunk_length, content_length| {
                 downloaded += chunk_length as u64;
+                received.store(downloaded, Ordering::Relaxed);
                 let complete = content_length == Some(downloaded);
                 if !complete && downloaded - published < PROGRESS_EVENT_INTERVAL {
                     return;

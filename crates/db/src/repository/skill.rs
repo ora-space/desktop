@@ -270,6 +270,11 @@ impl SkillImportRepository for SqliteSkillRepository {
                     SkillImportWrite::Restore => {
                         update_skill_row(connection, &skill, /*reject_plugin_claim*/ true)
                     }
+                    SkillImportWrite::RestoreRetired => {
+                        update_retired_skill_row(
+                            connection, &skill, /*reject_plugin_claim*/ true,
+                        )
+                    }
                 }
                 .map_err(Into::into)
             })
@@ -281,6 +286,46 @@ impl SkillImportRepository for SqliteSkillRepository {
             }));
         }
         Ok(skill)
+    }
+
+    fn find_retired_local_skill_by_name(
+        &self,
+        namespace: &Namespace,
+        name: &str,
+    ) -> Result<Option<Skill>, RepositoryError> {
+        self.pool
+            .with_connection(|connection| {
+                let mut statement = connection.prepare(
+                    "SELECT id, namespace, name, description, package_root, created_at, updated_at, is_deleted
+                     FROM skills
+                     WHERE namespace = ?1 COLLATE NOCASE AND name = ?2 COLLATE NOCASE
+                       AND is_deleted = 1 AND package_root IS NULL
+                     ORDER BY updated_at DESC, id DESC
+                     LIMIT 1",
+                )?;
+                let mut rows = statement.query(params![namespace.as_ref(), name])?;
+                rows.next()?.map(map_skill_row).transpose()
+            })
+            .map_err(skill_repository_error_from_database)
+    }
+
+    fn restore_retired_local_skill(&self, skill: Skill) -> Result<Skill, RepositoryError> {
+        let claimed_name = (skill.namespace.as_ref().to_string(), skill.name.clone());
+        let restored = self
+            .pool
+            .with_connection(|connection| {
+                Ok(update_retired_skill_row(
+                    connection, &skill, /*reject_plugin_claim*/ false,
+                )? > 0)
+            })
+            .map_err(|error| skill_create_error_from_database(error, claimed_name))?;
+        if restored {
+            Ok(skill)
+        } else {
+            Err(RepositoryError::new(std::io::Error::other(
+                "retired skill not found during restore",
+            )))
+        }
     }
 }
 
@@ -307,6 +352,20 @@ fn update_skill_row(
     connection.execute(
         "UPDATE skills SET namespace = ?2, name = ?3, description = ?4, package_root = ?5, updated_at = ?6
          WHERE id = ?1 AND is_deleted = 0 AND (NOT ?7 OR NOT EXISTS (SELECT 1 FROM skills WHERE name = ?3 COLLATE NOCASE AND is_deleted = 0 AND package_root IS NOT NULL))",
+        params![skill.id.to_string(), skill.namespace.as_ref(), &skill.name, &skill.description, origin_package_root(&skill.origin), skill.audit_fields.updated_at, reject_plugin_claim],
+    )
+}
+
+/// Re-activates one deleted local row, optionally under the same cross-source name check.
+fn update_retired_skill_row(
+    connection: &rusqlite::Connection,
+    skill: &Skill,
+    reject_plugin_claim: bool,
+) -> rusqlite::Result<usize> {
+    connection.execute(
+        "UPDATE skills SET namespace = ?2, name = ?3, description = ?4, package_root = ?5, updated_at = ?6, is_deleted = 0
+         WHERE id = ?1 AND is_deleted = 1 AND package_root IS NULL
+           AND (NOT ?7 OR NOT EXISTS (SELECT 1 FROM skills WHERE name = ?3 COLLATE NOCASE AND is_deleted = 0 AND package_root IS NOT NULL))",
         params![skill.id.to_string(), skill.namespace.as_ref(), &skill.name, &skill.description, origin_package_root(&skill.origin), skill.audit_fields.updated_at, reject_plugin_claim],
     )
 }

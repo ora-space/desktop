@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type {
   Edge,
   Node,
@@ -37,6 +38,7 @@ export interface WorkflowCanvasProps {
   initialViewport: Viewport;
   /** Presentation-only expansions requested when locating nodes; never authored graph data. */
   temporarilyExpandedIterationIds?: ReadonlySet<string>;
+  onViewportEdit?: () => void;
   onNodesChange: OnNodesChange<WorkflowCanvasNode>;
   onEdgesChange: OnEdgesChange<Edge>;
   onAddNode: (kind: WorkflowNodeKind, position: XYPosition) => void;
@@ -89,5 +91,7 @@ export interface WorkflowCanvasProps {
   /** Opens the same publish flow as the header, freezing the current draft. */
   onPublishDraft: () => void;
   onDeleteVersion: (version: MockWorkflowVersion) => void;
+  /** Optional compact floating control stacked above the bottom dock. */
+  scrollSelectedNode?: ReactNode;
   readOnly: boolean;
 }

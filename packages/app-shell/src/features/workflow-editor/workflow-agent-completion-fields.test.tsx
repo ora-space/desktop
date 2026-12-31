@@ -356,7 +356,9 @@ describe("Agent completion files", () => {
   it("auto-switches completionSignal to agent when enabling failureBlock inside foreach and while and preserves handoff and files", async () => {
     await appI18n.changeLanguage("en-US");
     const user = userEvent.setup();
-    const completion = { files: [{ path: "reports/summary.md", mustChange: true }] };
+    const completion = {
+      files: [{ path: "reports/summary.md", mustChange: true }],
+    };
 
     for (const scope of [
       { parentId: "iter-1", containerId: undefined },
@@ -458,7 +460,9 @@ describe("Agent completion files", () => {
     await user.click(signalTrigger);
     await user.click(await screen.findByRole("option", { name: /agent/i }));
     await user.click(
-      document.getElementById("workflow-agent-auto-accept-completion") as HTMLElement,
+      document.getElementById(
+        "workflow-agent-auto-accept-completion",
+      ) as HTMLElement,
     );
     expect(persistedConfig().autoAcceptAgentCompletion).toBe(true);
 
@@ -518,5 +522,295 @@ describe("Agent completion files", () => {
       handoff: true,
       schemaVersion: 6,
     });
+  });
+});
+
+describe("Agent runtime deliverable checklist editor", () => {
+  /** Reads the checklist switch rendered inside the completion section. */
+  function checklistSwitch(): HTMLElement {
+    const element = document.getElementById(
+      "workflow-agent-completion-checklist",
+    );
+    if (element === null) {
+      throw new Error("checklist switch is rendered");
+    }
+    return element;
+  }
+
+  it("writes schemaVersion 10 when enabled and falls back to the lowest remaining version", async () => {
+    await appI18n.changeLanguage("en-US");
+    const user = userEvent.setup();
+    render(
+      <Harness
+        node={agentNode({
+          interactive: true,
+          schemaVersion: 4,
+          completionSignal: "agent",
+          completion: { files: [{ path: "out.md" }] },
+        })}
+      />,
+    );
+
+    await user.click(checklistSwitch());
+    expect(persistedConfig()).toMatchObject({
+      schemaVersion: 10,
+      completionSignal: "agent",
+      completion: { files: [{ path: "out.md" }], checklist: true },
+    });
+
+    // Closing the checklist removes the key and falls back to the files-only version 4.
+    await user.click(checklistSwitch());
+    expect(persistedConfig().schemaVersion).toBe(4);
+    expect(persistedConfig().completion).toEqual({
+      files: [{ path: "out.md" }],
+    });
+    expect(persistedConfig().completion).not.toHaveProperty("checklist");
+  });
+
+  it("enables a checklist-only declaration and clears it when disabled", async () => {
+    await appI18n.changeLanguage("en-US");
+    const user = userEvent.setup();
+    render(
+      <Harness
+        node={agentNode({
+          interactive: true,
+          schemaVersion: 3,
+          completionSignal: "agent",
+        })}
+      />,
+    );
+
+    await user.click(checklistSwitch());
+    expect(persistedConfig()).toMatchObject({
+      schemaVersion: 10,
+      completionSignal: "agent",
+      completion: { checklist: true },
+    });
+    expect(persistedConfig().completion).not.toHaveProperty("files");
+
+    await user.click(checklistSwitch());
+    expect(persistedConfig()).not.toHaveProperty("completion");
+    // The explicit agent policy remains, so the node keeps the v4 completion field version.
+    expect(persistedConfig().schemaVersion).toBe(4);
+  });
+
+  it("keeps completion.checklist when the last static file is removed", async () => {
+    await appI18n.changeLanguage("en-US");
+    const user = userEvent.setup();
+    render(
+      <Harness
+        node={agentNode({
+          interactive: true,
+          schemaVersion: 10,
+          completionSignal: "agent",
+          completion: { files: [{ path: "out.md" }], checklist: true },
+        })}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Remove file 1" }));
+
+    expect(persistedConfig()).toMatchObject({
+      schemaVersion: 10,
+      completion: { checklist: true },
+    });
+    expect(persistedConfig().completion).not.toHaveProperty("files");
+
+    // Adding a file back keeps the checklist beside the new files array.
+    await user.click(screen.getByRole("button", { name: "Add file" }));
+    expect(persistedConfig()).toMatchObject({
+      schemaVersion: 10,
+      completion: { checklist: true, files: [{ path: "" }] },
+    });
+  });
+
+  it("removes the checklist and a checklist-only completion when interactive is turned off", async () => {
+    await appI18n.changeLanguage("en-US");
+    const user = userEvent.setup();
+    const withFiles = render(
+      <Harness
+        node={agentNode({
+          interactive: true,
+          schemaVersion: 10,
+          completionSignal: "agent",
+          completion: { files: [{ path: "out.md" }], checklist: true },
+        })}
+      />,
+    );
+
+    await user.click(screen.getByRole("switch", { name: "Interactive mode" }));
+    expect(persistedConfig()).toMatchObject({
+      interactive: false,
+      schemaVersion: 4,
+      completion: { files: [{ path: "out.md" }] },
+    });
+    expect(persistedConfig().completion).not.toHaveProperty("checklist");
+    withFiles.unmount();
+
+    render(
+      <Harness
+        node={agentNode({
+          interactive: true,
+          schemaVersion: 10,
+          completionSignal: "agent",
+          completion: { checklist: true },
+        })}
+      />,
+    );
+    await user.click(screen.getByRole("switch", { name: "Interactive mode" }));
+    expect(persistedConfig()).not.toHaveProperty("completion");
+    expect(persistedConfig()).toMatchObject({
+      interactive: false,
+      schemaVersion: 3,
+    });
+  });
+
+  it("disables the checklist with a hint for end_turn, containers and non-interactive nodes", async () => {
+    await appI18n.changeLanguage("en-US");
+    const endTurn = render(
+      <Harness
+        node={agentNode({
+          interactive: true,
+          schemaVersion: 4,
+          completionSignal: "end_turn",
+          completion: { files: [{ path: "out.md" }] },
+        })}
+      />,
+    );
+    expect(checklistSwitch()).toBeDisabled();
+    expect(
+      screen.getByText(
+        'The deliverable checklist requires the completion rule "agent explicit signal".',
+      ),
+    ).toBeInTheDocument();
+    endTurn.unmount();
+
+    const containerNode = agentNode({
+      interactive: true,
+      schemaVersion: 9,
+      completionSignal: "agent",
+      completion: { files: [{ path: "out.md" }] },
+    });
+    const container = render(
+      <Harness
+        node={{
+          ...containerNode,
+          parentId: "iter-1",
+          data: { ...containerNode.data, containerId: "loop-1" },
+        }}
+      />,
+    );
+    expect(checklistSwitch()).toBeDisabled();
+    expect(
+      screen.getByText(
+        "The deliverable checklist is only supported on root-level Agent nodes; container members are not supported yet.",
+      ),
+    ).toBeInTheDocument();
+    container.unmount();
+
+    render(
+      <Harness
+        node={agentNode({
+          interactive: false,
+          schemaVersion: 4,
+          completionSignal: "agent",
+          completion: { files: [{ path: "out.md" }] },
+        })}
+      />,
+    );
+    expect(checklistSwitch()).toBeDisabled();
+    expect(
+      screen.getByText(
+        "The deliverable checklist is only supported on interactive Agent nodes.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("localizes the disabled checklist hint in Chinese", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    render(
+      <Harness
+        node={agentNode({
+          interactive: false,
+          schemaVersion: 4,
+          completionSignal: "agent",
+          completion: { files: [{ path: "out.md" }] },
+        })}
+      />,
+    );
+    expect(checklistSwitch()).toBeDisabled();
+    expect(
+      screen.getByText("交付物清单仅支持交互式 Agent 节点。"),
+    ).toBeInTheDocument();
+  });
+
+  it("refuses to switch completionSignal to end_turn while the checklist is enabled", async () => {
+    await appI18n.changeLanguage("en-US");
+    const user = userEvent.setup();
+    render(
+      <Harness
+        node={agentNode({
+          interactive: true,
+          schemaVersion: 10,
+          completionSignal: "agent",
+          completion: { checklist: true },
+        })}
+      />,
+    );
+
+    expect(
+      screen.getByText(
+        'The runtime deliverable checklist is enabled, so the completion rule must stay "agent explicit signal"; turn off the checklist first to switch it.',
+      ),
+    ).toBeInTheDocument();
+    await user.click(
+      document.getElementById(
+        "workflow-agent-completion-signal",
+      ) as HTMLElement,
+    );
+    const endTurnOption = await screen.findByRole("option", { name: /end/i });
+    expect(endTurnOption).toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Escape}");
+    expect(persistedConfig().completionSignal).toBe("agent");
+    expect(persistedConfig().schemaVersion).toBe(10);
+  });
+
+  it("explains invalid imported checklist configurations inline", async () => {
+    await appI18n.changeLanguage("en-US");
+    const invalidValue = render(
+      <Harness
+        node={agentNode({
+          interactive: false,
+          schemaVersion: 4,
+          completion: JSON.parse('{"checklist":false}'),
+        })}
+      />,
+    );
+    expect(checklistSwitch()).not.toBeChecked();
+    expect(
+      screen.getByText(
+        "completion.checklist must be explicitly true; false, null or other values are rejected by graph validation.",
+      ),
+    ).toBeInTheDocument();
+    invalidValue.unmount();
+
+    render(
+      <Harness
+        node={agentNode({
+          interactive: true,
+          schemaVersion: 4,
+          completionSignal: "agent",
+          completion: { checklist: true },
+        })}
+      />,
+    );
+    // The switch stays usable so an invalid configuration can be turned off.
+    expect(checklistSwitch()).toBeChecked();
+    expect(checklistSwitch()).toBeEnabled();
+    expect(
+      screen.getByText(
+        "This configuration cannot keep the deliverable checklist (it needs a root interactive Agent, completionSignal: agent and schemaVersion 10).",
+      ),
+    ).toBeInTheDocument();
   });
 });

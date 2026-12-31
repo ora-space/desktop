@@ -48,19 +48,20 @@ export const WorkflowFlowEdgeView = memo(function WorkflowFlowEdgeView({
     targetY,
     targetPosition,
   });
+  const hovered = hoveredEdgeId === id;
+  const emphasized = selected || hovered || menuOpen;
   const edgeColor = selected
-    ? "var(--ring)"
-    : "color-mix(in oklch, var(--foreground) 46%, transparent)";
+    ? "var(--wf-accent)"
+    : hovered || menuOpen
+      ? "color-mix(in oklab, var(--foreground) 64%, transparent)"
+      : "color-mix(in oklab, var(--foreground) 44%, transparent)";
   const insertLabel =
     insertion?.type === "canvas-edge"
       ? t("settings.workflow.insertOnEdge")
       : t("settings.workflow.iteration.insertOnEdge");
   const showInsert =
     insertion !== null &&
-    (insertion.type !== "canvas-edge" ||
-      hoveredEdgeId === id ||
-      selected ||
-      menuOpen);
+    (insertion.type !== "canvas-edge" || hovered || selected || menuOpen);
 
   return (
     <>
@@ -71,7 +72,7 @@ export const WorkflowFlowEdgeView = memo(function WorkflowFlowEdgeView({
         interactionWidth={interactionWidth}
         style={{
           ...style,
-          strokeWidth: selected ? 3 : 2,
+          strokeWidth: emphasized ? 2.25 : 1.75,
           stroke: edgeColor,
         }}
       />
@@ -85,16 +86,16 @@ export const WorkflowFlowEdgeView = memo(function WorkflowFlowEdgeView({
               <circle
                 cx={endpoint.x}
                 cy={endpoint.y}
-                r={8}
-                fill="var(--background)"
-                stroke="var(--ring)"
+                r={4.5}
+                fill="var(--wf-surface-card)"
+                stroke="var(--wf-accent)"
                 strokeWidth={2}
               />
               <circle
                 cx={endpoint.x}
                 cy={endpoint.y}
-                r={4.5}
-                fill="var(--foreground)"
+                r={2}
+                fill="var(--wf-accent)"
               />
             </g>
           ))}
@@ -127,12 +128,12 @@ export const WorkflowFlowEdgeView = memo(function WorkflowFlowEdgeView({
         {label !== undefined && label !== null && label !== "" && (
           <div
             className={cn(
-              "nodrag nopan pointer-events-none absolute text-[10px] text-muted-foreground",
-              selected && "text-foreground",
+              "nodrag nopan pointer-events-none absolute rounded-[var(--wf-radius-chip)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-floating)] px-1.5 py-0.5 text-[11px] font-medium leading-tight text-muted-foreground shadow-xs",
+              selected && "border-[color:var(--wf-accent)]/50 text-foreground",
             )}
             style={{
               transform: `translate(-50%, -50%) translate(${labelX}px, ${
-                labelY - 14
+                labelY - 16
               }px)`,
             }}
           >

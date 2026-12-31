@@ -1,4 +1,6 @@
 import * as picker from "./model-selector";
+import { PlatformProvider, type PlatformAdapter } from "../../platform";
+import { createStubPlatform } from "../../test/stub-platform";
 import { testedProvider, visionTarget } from "./pdf-vision";
 import { useLayoutEffect } from "react";
 import { DocumentList } from "./document-attachments";
@@ -54,6 +56,8 @@ import { createPluginMemory, pluginHandlers } from "../../test/memory/plugins";
 import { formatClock } from "../../lib/format";
 import { ChatView } from "./chat-view";
 import { Composer } from "./composer";
+import { WorkspaceFilesView } from "../files/workspace-files-view";
+import { TaskChangesNavigationProvider } from "../diff/task-changes-navigation";
 import { ConversationNavigator } from "./conversation-navigator";
 import { MessageList } from "./message-list";
 import { ToolCallBlock } from "./tool-call-block";
@@ -140,9 +144,10 @@ function createTestQueryClient() {
 }
 
 /** Renders chat components wrapped in all providers required by the app shell. */
-function renderWithI18n(element: ReactNode) {
+function renderWithI18n(element: ReactNode, overrides?: Partial<TestHandlers>) {
   const clientHandlers: TestHandlers =
     createFixtureHandlers(createFixtureState());
+  Object.assign(clientHandlers, overrides);
   const client = createTestClient(clientHandlers);
   const queryClient = createTestQueryClient();
   const chatStore = createChatStore(client.session);
@@ -1118,10 +1123,151 @@ describe("Composer", () => {
 
     expect(screen.getByText("Skills")).toBeVisible();
     expect(screen.getByText("Agent 命令")).toBeVisible();
+    await user.keyboard("$code-rev");
+    expect(screen.getByRole("option", { name: "code-review" })).toBeVisible();
+    await user.clear(screen.getByRole("combobox", { name: "搜索快捷操作" }));
+    await user.keyboard("DIFF");
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "搜索快捷操作" }), {
+      key: "Enter",
+      isComposing: true,
+    });
+    const composing = screen.getByRole("combobox", { name: "搜索快捷操作" });
+    fireEvent.keyDown(composing, { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(composing, { key: "Escape", isComposing: true });
+    expect(composing).toHaveFocus();
+    await user.click(screen.getByText("Skills"));
+    expect(composing).toHaveFocus();
+    expect(screen.queryByText("Agent 命令")).not.toBeInTheDocument();
     await user.click(screen.getByRole("option", { name: "code-review" }));
 
     expect(composerText(screen.getByRole("textbox"))).toBe("$code-review ");
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  });
+
+  it("filters plus actions independently of the draft and resets when dismissed", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn();
+    renderWithI18n(
+      <Composer
+        onSend={onSend}
+        isResponding={false}
+        availableCommands={[
+          { name: "review", description: "Inspect changes" },
+          { name: "test", description: "Run checks" },
+        ]}
+      />,
+    );
+    const editor = screen.getByRole("textbox");
+    await user.type(editor, "draft ");
+    const open = screen.getByRole("button", { name: "打开快捷操作" });
+    await user.click(open);
+    const search = screen.getByRole("combobox", { name: "搜索快捷操作" });
+    expect(search).toHaveFocus();
+    await user.keyboard("missing{Enter}");
+    expect(screen.getByText("没有匹配的快捷操作")).toBeVisible();
+    expect(screen.queryByRole("option")).not.toBeInTheDocument();
+    expect(composerText(editor)).toBe("draft ");
+    await user.clear(search);
+    expect(screen.getByRole("option", { name: /review/ })).toBeVisible();
+    await user.keyboard("test");
+    // Reopen before the next animation frame. A delayed editor focus would steal the query.
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) =>
+      frames.push(fn),
+    );
+    await user.keyboard("{Escape}");
+    expect(editor).toHaveFocus();
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    await user.click(open);
+    expect(screen.getByRole("combobox", { name: "搜索快捷操作" })).toHaveValue(
+      "",
+    );
+    vi.unstubAllGlobals();
+    act(() => {
+      for (const frame of frames) frame(performance.now());
+    });
+    expect(
+      screen.getByRole("combobox", { name: "搜索快捷操作" }),
+    ).toHaveFocus();
+    await user.keyboard("{ArrowDown}REV{Enter}");
+    expect(composerText(editor)).toContain("/review");
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("searches collapsed commands by Chinese description and navigates only the matches", async () => {
+    const user = userEvent.setup();
+    renderWithI18n(
+      <Composer
+        isResponding={false}
+        onSend={vi.fn()}
+        availableCommands={[
+          ...Array.from({ length: 6 }, (_, i) => ({
+            name: "check" + i,
+            description: "Check",
+          })),
+          { name: "summary", description: "生成摘要" },
+          { name: "translate", description: "生成译文" },
+        ]}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "打开快捷操作" }));
+    expect(screen.queryByRole("option", { name: /translate/ })).toBeNull();
+    await user.keyboard(" 生成 ");
+    expect(screen.getByRole("status")).toHaveTextContent("2 项");
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    await user.keyboard("{ArrowDown}");
+    expect(
+      screen.getByRole("option", { name: /translate/, selected: true }),
+    ).toBeVisible();
+    await user.keyboard("{Enter}");
+    expect(composerText(screen.getByRole("textbox"))).toContain("/translate");
+  });
+
+  it("keeps a pending search when commands arrive and discards it on focus changes", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn();
+    const view = renderWithI18n(
+      <Composer
+        onSend={onSend}
+        isResponding={false}
+        availableCommands={null}
+      />,
+    );
+    const open = screen.getByRole("button", { name: "打开快捷操作" });
+    const editor = screen.getByRole("textbox");
+    await user.click(open);
+    const search = screen.getByRole("combobox", { name: "搜索快捷操作" });
+    await user.keyboard("/review");
+    expect(search).not.toHaveAttribute("aria-activedescendant");
+    expect(screen.getByText("没有匹配的快捷操作")).toBeVisible();
+    view.rerender(
+      <Composer
+        onSend={onSend}
+        isResponding={false}
+        availableCommands={[
+          { name: "test", description: "Test" },
+          { name: "review", description: "检查" },
+        ]}
+      />,
+    );
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue("/review");
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(search).toHaveAttribute(
+      "aria-activedescendant",
+      screen.getByRole("option", { name: "review" }).id,
+    );
+    await user.click(editor);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await user.click(open);
+    await user.keyboard("test");
+    await user.tab();
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(composerText(editor)).toBe("");
+    await user.click(open);
+    await user.click(open);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(onSend).not.toHaveBeenCalled();
   });
 
   it("hides unavailable skills from the composer palette", async () => {
@@ -1221,6 +1367,83 @@ describe("Composer", () => {
     expect(onSend.mock.calls[0][3].payload).not.toContain("private");
     expect(onSend.mock.calls[0][3].payload).not.toContain("$test");
   });
+  it.each([
+    { leftWidth: 100, rightWidth: 200, fitWidth: 308 },
+    // Both controls round up, but their combined width fits in 308.25px.
+    { leftWidth: 100.59, rightWidth: 199.59, fitWidth: 308.25 },
+  ])(
+    "settles the session picker at $fitWidth px during stage scaling",
+    ({ leftWidth, rightWidth, fitWidth }) => {
+      const selector = vi
+        .spyOn(picker, "ModelSelector")
+        .mockImplementation(() => <span>Session picker</span>);
+      let resize = () => {};
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(private callback: () => void) {}
+          observe(node: Element) {
+            if (node === footer || node.textContent?.includes("Session picker"))
+              resize = this.callback;
+          }
+          disconnect() {}
+          unobserve() {}
+        },
+      );
+      let footer: HTMLElement | null = null;
+      try {
+        renderWithI18n(
+          <Composer
+            modelSelectorDisabled
+            onSend={vi.fn()}
+            isResponding={false}
+          />,
+        );
+        const right = screen.getByText("Session picker").parentElement!;
+        footer = right.parentElement!;
+        const left = footer.firstElementChild!;
+        let width = 300;
+        const visible = () => right.textContent?.includes("Session picker");
+        const required = () => (visible() ? rightWidth : 40);
+        const available = () => Math.min(leftWidth, width - required() - 8);
+        footer.style.columnGap = "8px";
+        Object.defineProperty(footer, "clientWidth", {
+          get: () => Math.round(width),
+        });
+        Object.defineProperty(left, "scrollWidth", {
+          value: Math.round(leftWidth),
+        });
+        Object.defineProperty(left, "clientWidth", {
+          get: () => Math.round(available()),
+        });
+        Object.defineProperty(right, "offsetWidth", {
+          get: () => Math.round(required()),
+        });
+        left.getBoundingClientRect = () =>
+          new DOMRect(0, 0, available() * 0.95, 30);
+        right.getBoundingClientRect = () =>
+          new DOMRect((width - required()) * 0.95, 0, required() * 0.95, 30);
+        const checkStable = (nextWidth: number, expected: boolean) => {
+          width = nextWidth;
+          act(() => resize());
+          expect(visible()).toBe(expected);
+          const renders = selector.mock.calls.length;
+          for (let i = 0; i < 3; i++) act(() => resize());
+          expect(selector).toHaveBeenCalledTimes(renders);
+          expect(visible()).toBe(expected);
+        };
+        checkStable(300, false);
+        checkStable(fitWidth, true);
+        const roundedTotal = Math.round(leftWidth) + 8 + Math.round(rightWidth);
+        checkStable(roundedTotal - 1, true);
+        checkStable(roundedTotal - 2, false);
+        checkStable(roundedTotal - 1, true);
+      } finally {
+        selector.mockRestore();
+      }
+    },
+  );
+
   it("sends the same automatic PDF page image after the footer hides the picker", async () => {
     const target = visionTarget(
       testedProvider,
@@ -1283,7 +1506,7 @@ describe("Composer", () => {
       Object.defineProperty(right.parentElement!, "clientWidth", {
         value: 100,
       });
-      right.getBoundingClientRect = () => new DOMRect(0, 0, 200, 30);
+      Object.defineProperty(right, "offsetWidth", { value: 200 });
       act(() => resize());
       expect(screen.queryByText("Visible picker")).toBeNull();
       await userEvent.click(send);
@@ -1382,18 +1605,601 @@ describe("Composer", () => {
     expect(onSend.mock.calls[0][3].payload).toContain("Page 2: two");
     expect(onSend.mock.calls[0][3].payload).not.toMatch(/private|Page 1:/);
   });
+  it.each(["plus", "slash"])(
+    "pins a single attachment picker outside the scrolling %s results",
+    async (trigger) => {
+      const user = userEvent.setup();
+      const view = renderWithI18n(
+        <Composer
+          allowDocuments
+          onSend={vi.fn()}
+          isResponding={false}
+          availableCommands={Array.from({ length: 15 }, (_, i) => ({
+            name: "command-" + i,
+            description: "Check",
+          }))}
+        />,
+      );
+      const editor = screen.getByRole("textbox");
+      if (trigger === "plus")
+        await user.click(screen.getByRole("button", { name: "打开快捷操作" }));
+      else await user.type(editor, "/");
+      const menu = screen.getByRole("listbox");
+      const picker = within(menu).getByRole("option", { name: "添加附件" });
+      const results = within(menu).getByRole("group", {
+        name: "Agent 命令",
+      }).parentElement!;
+      expect(results).not.toContainElement(picker);
+      await user.click(screen.getByRole("button", { name: /显示另外/ }));
+      expect(screen.getByRole("option", { name: "command-14" })).toBeVisible();
+      const input =
+        view.container.querySelector<HTMLInputElement>('input[type="file"]')!;
+      const opened = vi.fn();
+      input.addEventListener("click", opened);
+      await user.keyboard("{ArrowUp}");
+      expect(picker).toHaveAttribute("aria-selected", "true");
+      await user.keyboard("{Enter}");
+      expect(opened).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("listbox")).toBeNull();
+      expect(editor).toHaveFocus();
+      expect(composerText(editor)).toBe(trigger === "plus" ? "" : "/");
+      await user.upload(input, new File(["memo"], "memo.txt"));
+      await screen.findByText("1: memo");
+      expect(composerText(editor)).toBe("");
+    },
+  );
+
+  it("keeps the picker available without selecting it for an unrelated query", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn();
+    const view = renderWithI18n(
+      <Composer
+        allowDocuments
+        onSend={onSend}
+        isResponding={false}
+        availableCommands={[]}
+      />,
+    );
+    const editor = screen.getByRole("textbox");
+    await user.type(editor, "kept");
+    await user.click(screen.getByRole("button", { name: "打开快捷操作" }));
+    const search = screen.getByRole("combobox", { name: "搜索快捷操作" });
+    await user.paste("zzunknown");
+    expect(search).toHaveValue("zzunknown");
+    const input =
+      view.container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const opened = vi.fn();
+    input.addEventListener("click", opened);
+    await user.keyboard("{Enter}");
+    expect(opened).not.toHaveBeenCalled();
+    await user.tab({ shift: true });
+    expect(screen.getByRole("button", { name: "添加附件" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(editor).toHaveFocus();
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(onSend).not.toHaveBeenCalled();
+    expect(composerText(editor)).toBe("kept");
+  });
+
+  it.each(["editor", "search"])(
+    "accepts pasted documents in the %s without copying query text into the draft",
+    async (target) => {
+      const user = userEvent.setup();
+      const onSend = vi.fn();
+      renderWithI18n(
+        <Composer
+          allowDocuments
+          onSend={onSend}
+          isResponding={false}
+          availableCommands={[]}
+        />,
+      );
+      const editor = screen.getByRole("textbox");
+      await user.type(editor, "original");
+      if (target === "search") {
+        await user.click(screen.getByRole("button", { name: "打开快捷操作" }));
+        await user.keyboard("unrelated");
+      }
+      const field =
+        target === "editor"
+          ? editor
+          : screen.getByRole("combobox", { name: "搜索快捷操作" });
+      fireEvent.paste(field, {
+        clipboardData: {
+          files: [
+            new File(["one"], "first.txt"),
+            new File(["two"], "second.md"),
+          ],
+          getData: () => "",
+        },
+      });
+      await screen.findByText("1: one");
+      await screen.findByText("1: two");
+      expect(screen.queryByRole("listbox")).toBeNull();
+      expect(composerText(editor)).toBe("original");
+      expect(onSend).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps a typed command when its name also matches the attachment description", async () => {
+    const user = userEvent.setup();
+    const view = renderWithI18n(
+      <Composer
+        allowDocuments
+        isResponding={false}
+        onSend={vi.fn()}
+        availableCommands={[{ name: "pdf", description: "Review" }]}
+      />,
+    );
+    const editor = screen.getByRole("textbox");
+    await user.type(editor, "/pdf");
+    await user.click(screen.getByRole("option", { name: "添加附件" }));
+    await user.upload(
+      view.container.querySelector<HTMLInputElement>('input[type="file"]')!,
+      new File(["body"], "notes.txt"),
+    );
+    await screen.findByText("1: body");
+    expect(composerText(editor)).toBe("/pdf");
+  });
+
+  it("fits the whole menu above a raised composer on resize", async () => {
+    const user = userEvent.setup();
+    renderWithI18n(
+      <Composer allowDocuments isResponding={false} onSend={vi.fn()} />,
+    );
+    await user.click(screen.getByRole("button", { name: "打开快捷操作" }));
+    const menu = screen.getByRole("listbox").parentElement!;
+    vi.spyOn(menu, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 320, 249),
+    );
+    fireEvent(window, new Event("resize"));
+    expect(menu.style.maxHeight).toContain("249px");
+    expect(menu).toContainElement(
+      screen.getByRole("combobox", { name: "搜索快捷操作" }),
+    );
+    expect(menu).toContainElement(
+      screen.getByRole("option", { name: "添加附件" }),
+    );
+  });
+
+  it("returns focus when toggling plus and escaping from the pinned action", async () => {
+    const user = userEvent.setup();
+    renderWithI18n(
+      <Composer allowDocuments isResponding={false} onSend={vi.fn()} />,
+    );
+    const editor = screen.getByRole("textbox");
+    const plus = screen.getByRole("button", { name: "打开快捷操作" });
+    await user.click(plus);
+    await user.click(plus);
+    expect(editor).toHaveFocus();
+    await user.click(plus);
+    await user.keyboard("nohits");
+    await user.tab({ shift: true });
+    await user.keyboard("{Escape}");
+    expect(editor).toHaveFocus();
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("keeps a document pasted into the next draft during an agent response", async () => {
+    const user = userEvent.setup();
+    const send = vi.fn();
+    renderWithI18n(<Composer allowDocuments isResponding onSend={send} />);
+    const editor = screen.getByRole("textbox");
+    await user.type(editor, "next");
+    fireEvent.paste(editor, {
+      clipboardData: {
+        files: [new File(["body"], "next.txt")],
+        getData: () => "",
+      },
+    });
+    await screen.findByText("1: body");
+    expect(composerText(editor)).toBe("next");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("preserves a cancelled slash query and ignores a picker result after switching conversations", async () => {
+    const user = userEvent.setup();
+    const view = renderWithI18n(
+      <Composer allowDocuments isResponding={false} onSend={vi.fn()} />,
+    );
+    const editor = screen.getByRole("textbox");
+    const input =
+      view.container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    await user.type(editor, "draft /");
+    await user.click(screen.getByRole("option", { name: "添加附件" }));
+    fireEvent(input, new Event("cancel", { bubbles: true }));
+    expect(composerText(editor)).toBe("draft /");
+    await user.click(screen.getByRole("button", { name: "打开快捷操作" }));
+    await user.click(screen.getByRole("option", { name: "添加附件" }));
+    act(() =>
+      useWorkspaceSelectionStore
+        .getState()
+        .selectSession("picker-next", "task-1", "project-1"),
+    );
+    await flushComposerEffects();
+    await user.upload(input, new File(["private"], "previous.txt"));
+    expect(screen.queryByText("previous.txt")).toBeNull();
+    expect(input.value).toBe("");
+    expect(composerText(editor)).toBe("");
+  });
+
+  it.each(["file", "directory"] as const)(
+    "references a tree %s, jumps to it, and preserves the path on retry",
+    async (kind) => {
+      const user = userEvent.setup();
+      const send = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValueOnce(undefined);
+      const file = vi.fn();
+      const folder = vi.fn();
+      const path = "图表 2026";
+      useWorkspaceSelectionStore
+        .getState()
+        .selectSession("tree", "task-1", "project-1");
+      renderWithI18n(
+        <PlatformProvider adapter={createStubPlatform()}>
+          <TaskChangesNavigationProvider
+            onOpenDiff={vi.fn()}
+            onOpenWorkspaceFile={file}
+            onOpenWorkspaceDirectory={folder}
+          >
+            <Composer taskId="task-1" onSend={send} isResponding={false} />
+            <WorkspaceFilesView
+              projectId="project-1"
+              taskId="task-1"
+              hideHeader
+            />
+          </TaskChangesNavigationProvider>
+        </PlatformProvider>,
+        {
+          listWorkspaceDirectory: async () => ({
+            path: "",
+            entries: [{ name: path, path, kind, isSymbolicLink: false }],
+          }),
+        },
+      );
+      const row = await screen.findByRole("button", { name: /图表 2026/ });
+      const editor = screen.getByRole("textbox", {
+        name: /给 Ora 的消息|Message Ora/,
+      });
+      // JSDOM puts the file panel resize handle at every zero-coordinate mouse click.
+      act(() => editor.focus());
+      expect(editor).toHaveFocus();
+      await user.keyboard("inspect this ");
+      expect(composerText(editor)).toContain("inspect this");
+      await user.pointer({ keys: "[MouseRight>]", target: row });
+      await user.click(
+        await screen.findByRole("menuitem", {
+          name: /引用到对话|Reference in Chat/,
+        }),
+      );
+      await waitFor(() =>
+        expect(editor.querySelectorAll("[data-composer-file]")).toHaveLength(1),
+      );
+      expect(composerText(editor)).toContain("inspect");
+      const chip = editor.querySelector<HTMLElement>("[data-composer-file]")!;
+      expect(chip).toHaveAttribute("data-kind", kind);
+      await user.click(chip);
+      expect((kind === "file" ? file : folder).mock.calls[0][0]).toBe(path);
+      expect(kind === "file" ? folder : file).not.toHaveBeenCalled();
+      const submit = screen.getByRole("button", {
+        name: /发送消息|Send message/,
+      });
+      await user.click(submit);
+      await waitFor(() =>
+        expect(editor.querySelectorAll("[data-composer-file]")).toHaveLength(1),
+      );
+      expect(send.mock.calls[0][0]).toBe("inspect this `图表 2026`");
+      await user.click(submit);
+      expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+      expect(editor.querySelector("[data-composer-file]")).toBeNull();
+    },
+  );
+
+  it.each([
+    "keep my draft",
+    "keep my draft\n\n---",
+    "keep my draft\n\n```ts\nconst x = 1;\n```",
+  ])(
+    "preserves selected draft %s when referencing a sidebar path and sends it once",
+    async (draft) => {
+      const user = userEvent.setup();
+      const send = vi.fn();
+      useWorkspaceSelectionStore
+        .getState()
+        .selectSession("sidebar", "task-1", "project-1");
+      renderWithI18n(
+        <Composer taskId="task-1" onSend={send} isResponding={false} />,
+      );
+      await flushComposerEffects();
+      const editor = screen.getByRole("textbox");
+      await user.click(editor);
+      await user.paste(draft);
+      const before = composerText(editor);
+      if (draft.endsWith("---"))
+        expect(editor.querySelector("hr")).not.toBeNull();
+      await user.keyboard("{Control>}a{/Control}");
+      expect(window.getSelection()?.toString()).toContain("keep my draft");
+      act(() => {
+        useComposerFileContextStore
+          .getState()
+          .addSelection("sidebar", { path: "docs/使用 说明.md", kind: "file" });
+      });
+      await flushComposerEffects();
+      await waitFor(() =>
+        expect(editor.querySelectorAll("[data-composer-file]")).toHaveLength(1),
+      );
+      expect(composerText(editor)).toContain(before);
+      if (draft.endsWith("---"))
+        expect(
+          editor.querySelector(
+            '[data-type="horizontalRule"] + p [data-composer-file]',
+          ),
+        ).not.toBeNull();
+      if (draft.endsWith("```"))
+        expect(
+          editor.querySelector("pre + p [data-composer-file]"),
+        ).not.toBeNull();
+      await user.click(
+        screen.getByRole("button", { name: /发送消息|Send message/ }),
+      );
+      expect(send).toHaveBeenCalledOnce();
+      expect(send.mock.calls[0][0]).toContain("keep my draft");
+      expect(send.mock.calls[0][0].split("docs/使用 说明.md")).toHaveLength(2);
+    },
+  );
+
+  it("keeps extensionless drops as paths and discards a delayed reference after a conversation switch", async () => {
+    const platform = createStubPlatform();
+    let deliver!: Parameters<
+      NonNullable<PlatformAdapter["subscribeChatDrop"]>
+    >[0];
+    platform.subscribeChatDrop = (listener) => {
+      deliver = listener;
+      return () => {};
+    };
+    const send = vi.fn();
+    useWorkspaceSelectionStore
+      .getState()
+      .selectSession("drop-origin", "task-1", "project-1");
+    renderWithI18n(
+      <PlatformProvider adapter={platform}>
+        <Composer allowDocuments isResponding={false} onSend={send} />
+      </PlatformProvider>,
+    );
+    await flushComposerEffects();
+    const editor = screen.getByRole("textbox");
+    const previous = Object.getOwnPropertyDescriptor(
+      document,
+      "elementFromPoint",
+    );
+    Object.defineProperty(document, "elementFromPoint", {
+      value: () => editor,
+      configurable: true,
+    });
+    try {
+      const read = vi.fn(async (index: number, referenceOnly?: boolean) => {
+        if (!referenceOnly) throw new Error("unexpected byte read");
+        return {
+          kind: "file" as const,
+          path: "C:/outside/" + (index ? "txt" : "png"),
+        };
+      });
+      act(() =>
+        deliver({ x: 1, y: 1, names: ["png", "txt"], overflow: false, read }),
+      );
+      await flushComposerEffects();
+      expect(read.mock.calls).toEqual([
+        [0, true],
+        [1, true],
+      ]);
+      expect(editor.querySelectorAll("[data-composer-file]")).toHaveLength(2);
+      let finish!: (value: { path: string; kind: "file" }) => void;
+      const delayed = new Promise<{ path: string; kind: "file" }>((resolve) => {
+        finish = resolve;
+      });
+      act(() =>
+        deliver({
+          x: 1,
+          y: 1,
+          names: ["private.xyz"],
+          overflow: false,
+          read: () => delayed,
+        }),
+      );
+      act(() =>
+        useWorkspaceSelectionStore
+          .getState()
+          .selectSession("drop-target", "task-2", "project-2"),
+      );
+      await flushComposerEffects();
+      finish({ path: "C:/outside/private.xyz", kind: "file" });
+      await flushComposerEffects();
+      expect(composerText(screen.getByRole("textbox"))).toBe("");
+      expect(screen.queryByText("private.xyz")).toBeNull();
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      if (previous)
+        Object.defineProperty(document, "elementFromPoint", previous);
+      else Reflect.deleteProperty(document, "elementFromPoint");
+    }
+  });
+
+  it("only reads native file drops inside the enabled composer and releases the subscription", async () => {
+    const user = userEvent.setup();
+    const platform = createStubPlatform();
+    const unsubscribe = vi.fn();
+    type Listener = Parameters<
+      NonNullable<PlatformAdapter["subscribeChatDrop"]>
+    >[0];
+    let deliver!: Listener;
+    let hover!: (point: { x: number; y: number } | null) => void;
+    platform.locationActions.resolveWorkspaceCwd = vi.fn(async () => "C:/work");
+    platform.subscribeChatDrop = (listener, onHover) => {
+      hover = onHover!;
+      deliver = listener;
+      return unsubscribe;
+    };
+    const onSend = vi.fn();
+    const renderComposer = (disabled: boolean) => (
+      <PlatformProvider adapter={platform}>
+        <Composer
+          allowDocuments
+          disabled={disabled}
+          workspaceId="drop-workspace"
+          isResponding={false}
+          onSend={onSend}
+        />
+      </PlatformProvider>
+    );
+    const view = renderWithI18n(renderComposer(true));
+    const hit = vi.fn(() => document.body as Element);
+    const previous = Object.getOwnPropertyDescriptor(
+      document,
+      "elementFromPoint",
+    );
+    Object.defineProperty(document, "elementFromPoint", {
+      value: hit,
+      configurable: true,
+    });
+    try {
+      const read = vi.fn(async (index: number) => {
+        if (index === 2)
+          return { path: "C:/work/unsupported.exe", kind: "file" as const };
+        if (index === 3)
+          return { path: "C:/work/资料.pdf", kind: "directory" as const };
+        if (index === 1) throw new Error("Unavailable");
+        return new TextEncoder().encode("native text").buffer;
+      });
+      const drop = {
+        x: 10,
+        y: 20,
+        names: ["native.txt", "failed.txt", "unsupported.exe", "资料.pdf"],
+        overflow: false,
+        read,
+      };
+      act(() => deliver(drop));
+      expect(hit).not.toHaveBeenCalled();
+      view.rerender(renderComposer(false));
+      act(() => deliver(drop));
+      expect(hit).toHaveBeenCalledWith(10, 20);
+      expect(read).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: "打开快捷操作" }));
+      const composer = view.container.querySelector('[data-slot="composer"]');
+      act(() => hover(drop));
+      expect(composer).not.toHaveAttribute("data-drag-over");
+      hit.mockReturnValue(screen.getByRole("textbox"));
+      act(() => hover(drop));
+      expect(composer).toHaveAttribute("data-drag-over");
+      expect(read).not.toHaveBeenCalled();
+      act(() => hover(null));
+      expect(composer).not.toHaveAttribute("data-drag-over");
+      act(() => hover(drop));
+      act(() => deliver(drop));
+      expect(composer).not.toHaveAttribute("data-drag-over");
+      await screen.findByText("1: native text");
+      expect(read.mock.calls).toEqual([
+        [0, false],
+        [1, false],
+        [2, true],
+        [3, false],
+      ]);
+      expect(composerText(screen.getByRole("textbox"))).toContain(
+        "unsupported.exe",
+      );
+      expect(composerText(screen.getByRole("textbox"))).toContain("资料.pdf");
+      expect(
+        screen.getByRole("textbox").querySelectorAll("[data-composer-file]"),
+      ).toHaveLength(2);
+      expect(screen.queryByRole("listbox")).toBeNull();
+      expect(screen.getByText("failed.txt")).toBeVisible();
+      expect(screen.getByText("unsupported.exe")).toBeVisible();
+      expect(
+        screen
+          .getByRole("textbox")
+          .querySelector('[data-composer-file="资料.pdf"]'),
+      ).toHaveAttribute("data-kind", "directory");
+      expect(composerText(screen.getByRole("textbox"))).not.toContain(
+        "C:/work/",
+      );
+      expect(onSend).not.toHaveBeenCalled();
+      view.unmount();
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+    } finally {
+      if (previous)
+        Object.defineProperty(document, "elementFromPoint", previous);
+      else Reflect.deleteProperty(document, "elementFromPoint");
+    }
+  });
+
+  it.each(["disabled", "responding"])(
+    "does not accept file drops while %s",
+    async (state) => {
+      const view = renderWithI18n(
+        <Composer
+          allowDocuments
+          disabled={state === "disabled"}
+          isResponding={state === "responding"}
+          onSend={vi.fn()}
+        />,
+      );
+      const file = new File(["unused"], "ignored.txt");
+      fireEvent.drop(view.container.querySelector('[data-slot="composer"]')!, {
+        dataTransfer: { files: [file] },
+      });
+      expect(screen.queryByText("ignored.txt")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "打开快捷操作" }),
+      ).toBeDisabled();
+    },
+  );
+
+  it("enforces the same ten-file limit across paste and drop without losing existing attachments", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn();
+    const view = renderWithI18n(
+      <Composer allowDocuments isResponding={false} onSend={onSend} />,
+    );
+    const editor = screen.getByRole("textbox");
+    const files = Array.from(
+      { length: 10 },
+      (_, index) => new File(["fixture " + index], "note-" + index + ".txt"),
+    );
+    fireEvent.paste(editor, { clipboardData: { files, getData: () => "" } });
+    await screen.findByText("1: fixture 9");
+    fireEvent.drop(view.container.querySelector('[data-slot="composer"]')!, {
+      dataTransfer: { files: [new File(["overflow"], "extra.txt")] },
+    });
+    expect(
+      await screen.findByText(/每条消息最多 10 份附件/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getAllByRole("button", { name: /移除附件 note-/ }),
+    ).toHaveLength(10);
+    await user.type(editor, "check{Enter}");
+    expect(onSend).not.toHaveBeenCalled();
+    await user.click(
+      screen.getByRole("button", { name: "移除附件 extra.txt" }),
+    );
+    await user.click(screen.getByRole("button", { name: "发送消息" }));
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend.mock.calls[0][3].payload).not.toContain("overflow");
+  });
   it("blocks failed drops without discarding valid siblings", async () => {
     const user = userEvent.setup();
     const onSend = vi.fn();
     const view = renderWithI18n(
       <Composer allowDocuments onSend={onSend} isResponding={false} />,
     );
+    await user.click(screen.getByRole("button", { name: "打开快捷操作" }));
     fireEvent.drop(view.container.querySelector('[data-slot="composer"]')!, {
       dataTransfer: {
         files: [new File(["ok"], "good.txt"), new File(["x"], "bad.xls")],
       },
     });
     await screen.findByText("1: ok");
+    expect(screen.queryByRole("listbox")).toBeNull();
     await user.type(screen.getByRole("textbox"), "check{Enter}");
     expect(onSend).not.toHaveBeenCalled();
     await user.click(
@@ -2423,7 +3229,7 @@ describe("Composer", () => {
 
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "打开快捷操作" }));
-    expect(screen.getByText("Actions")).toBeVisible();
+    expect(screen.getByRole("option", { name: "添加图片" })).toBeVisible();
   });
 
   it("mentions a project file with @ when no task is selected yet", async () => {
@@ -3013,6 +3819,94 @@ describe("Structured ACP content", () => {
 });
 
 describe("ChatView", () => {
+  it("fits a multiline node editor beside a wrapping step bar and resets for ordinary chat", async () => {
+    const callbacks = new Map<Element, () => void>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly notify: ResizeObserverCallback) {}
+        observe(target: Element) {
+          callbacks.set(target, () => this.notify([], this));
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const props = {
+      turns: [turn("t1", "working", 1)],
+      userName: "Eric",
+      isResponding: false,
+      error: null,
+      onSend: vi.fn(),
+    };
+    const view = renderWithI18n(
+      <ChatView
+        {...props}
+        conversationNavigation={{ placement: "container" }}
+      />,
+    );
+    const pane = screen.getByRole("main");
+    const editor = pane.querySelector<HTMLElement>(
+      '[data-slot="composer-editor"] .tiptap',
+    )!;
+    const slot = Array.from(pane.children).find((el) =>
+      el.contains(editor),
+    ) as HTMLElement;
+    const paneHeight = vi.spyOn(pane, "clientHeight", "get");
+    const slotRect = vi.spyOn(slot, "getBoundingClientRect");
+    const editorRect = vi.spyOn(editor, "getBoundingClientRect");
+    const layout = (panePx: number, slotPx: number, editorPx: number) => {
+      paneHeight.mockReturnValue(panePx);
+      slotRect.mockReturnValue(new DOMRect(0, 0, 300, slotPx));
+      editorRect.mockReturnValue(new DOMRect(0, 0, 266, editorPx));
+    };
+    const resize = async (target: Element) => {
+      const previous = slot.style.getPropertyValue("--node-editor-limit");
+      await act(async () => {
+        callbacks.get(target)!();
+        expect(slot.style.getPropertyValue("--node-editor-limit")).toBe(
+          previous,
+        );
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => resolve()),
+        );
+      });
+    };
+    layout(360, 352, 200);
+    await resize(pane);
+    expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("96px");
+    layout(360, 280, 96);
+    await resize(slot);
+    expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("64px");
+    // A five-line draft crosses the slot's rounding boundary when capped.
+    layout(486, 373.53125, 137.28125);
+    await resize(pane);
+    expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("137px");
+    layout(486, 373.25, 137);
+    await resize(slot);
+    expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("137px");
+    // A full checklist plus rejection notes can exceed even the minimum.
+    layout(335, 466, 32);
+    let scrollbarWidthDuringMeasure: string | undefined;
+    slotRect.mockImplementationOnce(() => {
+      scrollbarWidthDuringMeasure = pane.style.scrollbarWidth;
+      return new DOMRect(0, 0, 300, 466);
+    });
+    await resize(slot);
+    expect(scrollbarWidthDuringMeasure).toBe("none");
+    expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("32px");
+    expect(pane).toHaveClass("overflow-y-auto");
+    expect(pane).not.toHaveClass("scrollbar-hide");
+    expect(pane.style.scrollbarWidth).not.toBe("none");
+    layout(335, 373.25, 137);
+    await resize(pane);
+    expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("32px");
+    layout(600, 268.25, 32);
+    await resize(pane);
+    expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("200px");
+    view.rerender(<ChatView {...props} />);
+    expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("");
+  });
   it("shows session setup separately before starting the response timer", () => {
     const liveTurn = turn("turn-1", "hello", Date.now(), [], "streaming");
     const view = renderWithI18n(
@@ -3074,6 +3968,21 @@ describe("ChatView", () => {
     expect(
       screen.getByRole("status", { name: /助手正在运行|Assistant is working/ }),
     ).toBeInTheDocument();
+  });
+
+  it("keeps ordinary chat spacing outside the embedded node session", () => {
+    renderWithI18n(
+      <ChatView
+        turns={[turn("t1", "hello", 1)]}
+        userName="Eric"
+        isResponding={false}
+        error={null}
+        onSend={() => {}}
+      />,
+    );
+    const list = screen.getByTestId("message-list");
+    expect(list.firstElementChild).toHaveClass("pt-5", "pb-6", "sm:pt-8");
+    expect(list.firstElementChild).not.toHaveClass("pb-1");
   });
 
   it("disables composition and shows the unavailable Agent session error", () => {
@@ -4123,28 +5032,39 @@ describe("MessageList", () => {
     expect(screen.getByText("Use literal *")).toBeInTheDocument();
   });
 
-  it("keeps following when deferred content changes the rendered height", () => {
-    let resizeCallback: ResizeObserverCallback | undefined;
+  it("keeps following when the content or the viewport changes size", () => {
+    // Notifications reach only the observers that actually watch the resized target, so a
+    // viewport-only resize still proves the transcript itself is observed for tail following.
+    const observers = new Map<Element, ResizeObserverCallback[]>();
     class TestResizeObserver implements ResizeObserver {
-      constructor(callback: ResizeObserverCallback) {
-        resizeCallback = callback;
+      constructor(private readonly callback: ResizeObserverCallback) {}
+
+      observe(target: Element) {
+        observers.set(target, [
+          ...(observers.get(target) ?? []),
+          this.callback,
+        ]);
       }
 
-      /** The observed target is irrelevant to this layout-focused regression test. */
-      observe() {}
-
-      /** The component only observes one content root for its full lifetime. */
+      /** Every observer in this test lives for the whole render. */
       unobserve() {}
 
       /** Testing Library owns unmount cleanup after the assertion. */
       disconnect() {}
 
-      /** This test drives the callback directly, so no queued records exist. */
+      /** This test drives the callbacks directly, so no queued records exist. */
       takeRecords() {
         return [];
       }
     }
     vi.stubGlobal("ResizeObserver", TestResizeObserver);
+    /** Delivers one resize notification to every observer watching `target`. */
+    const resize = (target: Element) =>
+      act(() => {
+        for (const callback of observers.get(target) ?? []) {
+          callback([], {} as ResizeObserver);
+        }
+      });
 
     const view = renderWithI18n(
       <MessageList
@@ -4162,13 +5082,14 @@ describe("MessageList", () => {
       />,
     );
     const list = screen.getByTestId("message-list");
+    const content = list.firstElementChild as HTMLElement;
     Object.defineProperty(list, "scrollHeight", {
       configurable: true,
       value: 480,
     });
     list.scrollTop = 0;
 
-    act(() => resizeCallback?.([], {} as ResizeObserver));
+    resize(content);
 
     expect(list.scrollTop).toBe(480);
 
@@ -4191,7 +5112,7 @@ describe("MessageList", () => {
         isResponding={false}
       />,
     );
-    act(() => resizeCallback?.([], {} as ResizeObserver));
+    resize(content);
 
     expect(list.style.scrollBehavior).toBe("auto");
     expect(list.scrollTop).toBe(560);
@@ -4208,7 +5129,7 @@ describe("MessageList", () => {
     });
     list.scrollTop = 460;
     fireEvent.scroll(list);
-    act(() => resizeCallback?.([], {} as ResizeObserver));
+    resize(content);
 
     expect(list.scrollTop).toBe(720);
 
@@ -4219,9 +5140,136 @@ describe("MessageList", () => {
     list.scrollTop = 0;
     fireEvent.wheel(list, { deltaY: -120 });
     fireEvent.scroll(list);
-    act(() => resizeCallback?.([], {} as ResizeObserver));
+    resize(content);
 
     expect(list.scrollTop).toBe(0);
+
+    // A surface pinned above the composer — the workflow step card — takes height away from the
+    // transcript viewport without touching the rendered content. A reader parked on the tail must
+    // keep the newest lines in view instead of losing them below the fold and behind that surface.
+    Object.defineProperty(list, "scrollHeight", {
+      configurable: true,
+      value: 900,
+    });
+    Object.defineProperty(list, "clientHeight", {
+      configurable: true,
+      value: 400,
+    });
+    list.scrollTop = 500;
+    fireEvent.scroll(list);
+
+    Object.defineProperty(list, "clientHeight", {
+      configurable: true,
+      value: 250,
+    });
+    resize(list);
+
+    expect(list.scrollTop).toBe(900);
+
+    // The same shrink must not yank a reader who scrolled up away from their place.
+    fireEvent.wheel(list, { deltaY: -120 });
+    list.scrollTop = 120;
+    fireEvent.scroll(list);
+    resize(list);
+
+    expect(list.scrollTop).toBe(120);
+  });
+
+  it("pauses following after a keyboard page up and resumes after returning to the tail", () => {
+    const observers = new Map<Element, ResizeObserverCallback[]>();
+    class TestResizeObserver implements ResizeObserver {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+
+      observe(target: Element) {
+        observers.set(target, [
+          ...(observers.get(target) ?? []),
+          this.callback,
+        ]);
+      }
+
+      /** Every observer in this test lives for the whole render. */
+      unobserve() {}
+
+      /** Testing Library owns unmount cleanup after the assertion. */
+      disconnect() {}
+
+      /** This test drives the callbacks directly, so no queued records exist. */
+      takeRecords() {
+        return [];
+      }
+    }
+    vi.stubGlobal("ResizeObserver", TestResizeObserver);
+    const resize = (target: Element) =>
+      act(() => {
+        for (const callback of observers.get(target) ?? []) {
+          callback([], {} as ResizeObserver);
+        }
+      });
+
+    renderWithI18n(
+      <MessageList
+        turns={[
+          turn(
+            "turn-1",
+            "hello",
+            100,
+            [assistantItem("assistant-1", "Mock", 200)],
+            "completed",
+          ),
+        ]}
+        userName="Eric"
+        isResponding={false}
+      />,
+    );
+    const list = screen.getByTestId("message-list");
+    const content = list.firstElementChild as HTMLElement;
+    Object.defineProperty(list, "scrollHeight", {
+      configurable: true,
+      value: 900,
+    });
+    Object.defineProperty(list, "clientHeight", {
+      configurable: true,
+      value: 400,
+    });
+    // The reader starts parked on the live tail.
+    list.scrollTop = 500;
+    fireEvent.scroll(list);
+
+    // No pointer or wheel gesture: the keyboard alone scrolls up. Browsers animate the page up,
+    // and an early frame can still sit inside the tail tolerance before the next ones leave it.
+    fireEvent.keyDown(list, { key: "PageUp" });
+    list.scrollTop = 490;
+    fireEvent.scroll(list);
+    list.scrollTop = 325;
+    fireEvent.scroll(list);
+
+    // The step bar then takes 30px from the viewport. A keyboard reader must stay where they
+    // are, exactly like the wheel/pointer reader covered above.
+    Object.defineProperty(list, "clientHeight", {
+      configurable: true,
+      value: 370,
+    });
+    resize(list);
+    expect(list.scrollTop).toBe(325);
+
+    // Returning to the bottom brings the live tail back into view and resumes following.
+    fireEvent.keyDown(list, { key: "End" });
+    list.scrollTop = 530;
+    fireEvent.scroll(list);
+    Object.defineProperty(list, "clientHeight", {
+      configurable: true,
+      value: 340,
+    });
+    resize(list);
+    expect(list.scrollTop).toBe(900);
+
+    // A reader still parked on the tail also keeps following when the viewport shrinks again.
+    Object.defineProperty(list, "scrollHeight", {
+      configurable: true,
+      value: 960,
+    });
+    resize(content);
+    expect(list.scrollTop).toBe(960);
   });
 
   it("stops chasing the tail once the reader scrolls up mid-stream", () => {
@@ -4337,6 +5385,58 @@ describe("ConversationNavigator", () => {
       />
     );
   }
+
+  it("keeps the active tick visible when the embedded rail shrinks without navigating", () => {
+    const callbacks = new Map<Element, () => void>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly notify: ResizeObserverCallback) {}
+        observe(target: Element) {
+          callbacks.set(target, () => this.notify([], this));
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const navigate = vi.fn();
+    renderWithI18n(
+      <TooltipProvider>
+        <ConversationNavigator
+          placement="container"
+          turns={turns}
+          activeAnchorId="turn-2:user"
+          isAtTail={false}
+          onNavigate={navigate}
+          onNavigateToTail={navigate}
+        />
+      </TooltipProvider>,
+    );
+    const list = screen.getByTestId("conversation-anchor-list");
+    const active = list.querySelector<HTMLElement>(
+      '[aria-current="location"]',
+    )!;
+    Object.defineProperties(active, {
+      offsetTop: { value: 33 },
+      offsetHeight: { value: 16 },
+    });
+    const resize = (height: number) => {
+      Object.defineProperty(list, "clientHeight", {
+        configurable: true,
+        value: height,
+      });
+      callbacks.get(list)!();
+    };
+    resize(96);
+    resize(18);
+    expect(list.scrollTop).toBe(31);
+    list.scrollTop = 60;
+    resize(18);
+    expect(list.scrollTop).toBe(60);
+    resize(14);
+    expect(list.scrollTop).toBe(33);
+    expect(navigate).not.toHaveBeenCalled();
+  });
 
   it("moves one anchor at a time and keeps disabled boundary controls visible", async () => {
     const user = userEvent.setup();

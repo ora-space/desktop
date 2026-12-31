@@ -358,6 +358,8 @@ fn unrun_actor(
         sessions_root: inner.sessions_root.clone(),
         connections: inner.connections.clone(),
         handoff: crate::HandoffDebt::Settled,
+        branch_handoff_in_turn: false,
+        prompt_accepted: false,
         rebuilt_binding: None,
         load_restoration: Default::default(),
         reported_config_options: Vec::new(),

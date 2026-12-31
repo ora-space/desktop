@@ -129,21 +129,18 @@ export const pluginTranslations = {
     "settings.plugins.title": "插件",
     "settings.plugins.description": "在常用工具中使用 Ora Agent。",
     "settings.plugins.search": "搜索插件",
-    "settings.plugins.clearSearch": "清除搜索",
     "settings.plugins.installed": "已安装",
     "settings.plugins.noneInstalled": "尚未安装任何插件。",
-    "settings.plugins.manageInstalled": "管理插件",
     "settings.plugins.sourcePluginNotFound":
       "未找到来源插件，可能已被卸载或移除。",
-    "settings.plugins.manageActions": "插件管理操作",
-    "settings.plugins.manageDescription": "配置或卸载已安装的插件。",
     "settings.plugins.configuration.configure": "配置",
-    "settings.plugins.configuration.back": "返回插件管理",
+    "settings.plugins.configuration.back": "返回已安装",
     "settings.plugins.configuration.description":
       "此界面由插件声明生成。保存后配置会在所有工作区共享。",
     "settings.plugins.configuration.needsConfiguration": "需要配置",
     "settings.plugins.configuration.unavailableBadge": "配置不可用",
     "settings.plugins.invalidDeclaration": "配置声明无效",
+    "settings.plugins.mcpOnDemand": "按需连接",
     "settings.plugins.mcpHealth.healthy": "Host 已完成握手",
     "settings.plugins.mcpHealth.healthyHint":
       "检测成功只说明 Host 当前能完成握手与工具列表读取，不代表该 MCP 已在会话内生效。",
@@ -193,12 +190,21 @@ export const pluginTranslations = {
     "settings.plugins.configuration.recoverTitle": "备份损坏配置并恢复？",
     "settings.plugins.configuration.storedValueInvalid":
       "已保存的值与当前声明不兼容。保存新值或重置此项以修复。",
+    "settings.plugins.scan": "扫描",
     "settings.plugins.scanInstalled": "扫描已安装插件",
+    "settings.plugins.scanFailed": "扫描已安装插件失败。",
+    "settings.plugins.marketLoadFailed": "无法加载插件市场。",
+    "settings.plugins.marketLoading": "正在加载插件市场…",
+    "settings.plugins.retryPackList": "重试加载集合包",
+    "settings.plugins.retryStatus": "重试",
+    "settings.plugins.packLoadFailed": "无法加载已安装集合包。",
     "settings.plugins.syncMarketplace": "同步插件市场",
     "settings.plugins.syncingMarketplace": "正在同步…",
     "settings.plugins.syncFailed": "同步插件市场失败。",
     "settings.plugins.back": "返回",
-    "settings.plugins.manageSources": "管理市场",
+    "settings.plugins.sources": "市场源",
+    "settings.plugins.sourcesDescription":
+      "不同来源的同名插件会分别列出。安装和更新使用所选条目的来源。",
     "settings.plugins.sourceUrl": "Git URL",
     "settings.plugins.sourceUseProxy": "使用代理",
     "settings.plugins.sourceBranch": "分支",
@@ -267,6 +273,12 @@ export const pluginTranslations = {
     "settings.plugins.sourceMarketplaceCopied": "已复制来源市场地址",
     "settings.plugins.sourceMarketplaceCopyFailed": "复制来源市场地址失败",
     "settings.plugins.install": "安装",
+    "settings.plugins.checkingInstall": "正在检查安装状态",
+    "settings.plugins.installUnknown": "无法获取安装状态",
+    "settings.plugins.packAttention": "集合包成员需要检查",
+    "settings.plugins.packUpdateAvailable": "有更新",
+    "settings.plugins.packUpdateHint": "补齐适用于本机的新成员",
+    "settings.plugins.reinstallPack": "重新安装集合包",
     "settings.plugins.update": "更新",
     "settings.plugins.updating": "更新中",
     "settings.plugins.updateFailed": "更新失败",
@@ -283,6 +295,13 @@ export const pluginTranslations = {
     "settings.plugins.logLevel.error": "Error",
     "settings.plugins.logLevelUpdateFailed": "插件日志级别未能保存。",
     "settings.plugins.downloadLog": "下载日志",
+    "settings.plugins.noLogs": "该插件暂无日志。使用插件后再试。",
+    "settings.plugins.readFailed":
+      "无法读取插件日志，请确认插件仍已安装且日志可读。",
+    "settings.plugins.destinationBusy":
+      "正在写入该文件，请稍后重试或选择其他文件名。",
+    "settings.plugins.saveFailed":
+      "无法保存插件日志，请选择其他位置或检查写入权限和剩余空间。",
     "settings.plugins.logDownloaded": "插件日志已下载。",
     "settings.plugins.logDownloadFailed": "插件日志下载失败，请稍后重试。",
     "settings.plugins.uninstall": "卸载",
@@ -331,6 +350,7 @@ export const pluginTranslations = {
     "settings.plugins.downloadProgress": "插件下载进度",
     "settings.plugins.cancel": "取消",
     "settings.plugins.installFailed": "安装失败",
+    "settings.plugins.defaultInstalled": "已自动安装 {{identifier}}。",
     "settings.plugins.installSuccess": "插件已安装。",
     "settings.plugins.installSuccessDocumentsNotImported":
       "插件已安装，但工作流未导入。",
@@ -372,6 +392,8 @@ export const pluginTranslations = {
     "settings.plugins.importReportOpenInstalledCardFor":
       "查看 {{pluginId}} 的已安装卡片",
     "settings.plugins.importReportClose": "关闭",
+    "settings.plugins.localNewer":
+      "已安装版本（{{installed}}）高于市场版本（{{market}}）",
     "settings.plugins.updateSuccess": "插件已升级。",
     "settings.plugins.updateSuccessDocumentsNotImported":
       "插件已升级，但工作流未导入。",
@@ -667,23 +689,19 @@ export const pluginTranslations = {
     "settings.plugins.description":
       "Use Ora agents inside your everyday tools.",
     "settings.plugins.search": "Search plugins",
-    "settings.plugins.clearSearch": "Clear search",
     "settings.plugins.installed": "Installed",
     "settings.plugins.noneInstalled": "No plugins installed yet.",
-    "settings.plugins.manageInstalled": "Manage plugins",
     "settings.plugins.sourcePluginNotFound":
       "Source plugin not found; it may have been uninstalled or removed.",
-    "settings.plugins.manageActions": "Plugin management actions",
-    "settings.plugins.manageDescription":
-      "Configure or uninstall the plugins you have installed.",
     "settings.plugins.configuration.configure": "Configure",
-    "settings.plugins.configuration.back": "Back to plugin manager",
+    "settings.plugins.configuration.back": "Back to Installed",
     "settings.plugins.configuration.description":
       "This host-rendered configuration is shared across workspaces after saving.",
     "settings.plugins.configuration.needsConfiguration": "Needs Configuration",
     "settings.plugins.configuration.unavailableBadge":
       "Configuration unavailable",
     "settings.plugins.invalidDeclaration": "Invalid configuration declaration",
+    "settings.plugins.mcpOnDemand": "Connects on demand",
     "settings.plugins.mcpHealth.healthy": "Host completed the handshake",
     "settings.plugins.mcpHealth.healthyHint":
       "A successful probe only means the Host can handshake and list tools right now; it does not mean this MCP is in effect inside a session.",
@@ -744,12 +762,22 @@ export const pluginTranslations = {
       "Back up damaged configuration and recover?",
     "settings.plugins.configuration.storedValueInvalid":
       "The saved value is incompatible with the current declaration. Save a replacement or reset this field.",
+    "settings.plugins.scan": "Scan",
     "settings.plugins.scanInstalled": "Scan installed plugins",
+    "settings.plugins.scanFailed": "Failed to scan installed plugins.",
+    "settings.plugins.marketLoadFailed":
+      "Failed to load the plugin marketplace.",
+    "settings.plugins.marketLoading": "Loading plugin marketplace…",
+    "settings.plugins.retryPackList": "Retry loading packs",
+    "settings.plugins.retryStatus": "Retry",
+    "settings.plugins.packLoadFailed": "Failed to load installed packs.",
     "settings.plugins.syncMarketplace": "Sync plugin marketplace",
     "settings.plugins.syncingMarketplace": "Syncing…",
     "settings.plugins.syncFailed": "Failed to sync the plugin marketplace.",
     "settings.plugins.back": "Back",
-    "settings.plugins.manageSources": "Manage marketplace",
+    "settings.plugins.sources": "Sources",
+    "settings.plugins.sourcesDescription":
+      "Plugins with the same name from different sources are listed separately. Installs and updates use the source of the selected entry.",
     "settings.plugins.sourceUrl": "Git URL",
     "settings.plugins.sourceUseProxy": "Use proxy",
     "settings.plugins.sourceBranch": "Branch",
@@ -824,6 +852,13 @@ export const pluginTranslations = {
     "settings.plugins.sourceMarketplaceCopyFailed":
       "Failed to copy the source marketplace URL",
     "settings.plugins.install": "Install",
+    "settings.plugins.checkingInstall": "Checking installation status",
+    "settings.plugins.installUnknown": "Installation status unavailable",
+    "settings.plugins.packAttention": "Check pack members",
+    "settings.plugins.packUpdateAvailable": "Update available",
+    "settings.plugins.packUpdateHint":
+      "Install new members available for this device",
+    "settings.plugins.reinstallPack": "Reinstall pack",
     "settings.plugins.update": "Update",
     "settings.plugins.updating": "Updating",
     "settings.plugins.updateFailed": "Update failed",
@@ -841,6 +876,13 @@ export const pluginTranslations = {
     "settings.plugins.logLevelUpdateFailed":
       "The plugin log level could not be saved.",
     "settings.plugins.downloadLog": "Download log",
+    "settings.plugins.noLogs": "No logs yet. Try again after using the plugin.",
+    "settings.plugins.readFailed":
+      "Could not read the log. Check that the plugin is installed and its log is readable.",
+    "settings.plugins.destinationBusy":
+      "This file is being written. Try again later or choose another name.",
+    "settings.plugins.saveFailed":
+      "Could not save the log. Choose another location or check write permissions and free space.",
     "settings.plugins.logDownloaded": "The plugin log was downloaded.",
     "settings.plugins.logDownloadFailed":
       "Could not download the plugin log. Try again later.",
@@ -900,6 +942,8 @@ export const pluginTranslations = {
     "settings.plugins.downloadProgress": "Plugin download progress",
     "settings.plugins.cancel": "Cancel",
     "settings.plugins.installFailed": "Install failed",
+    "settings.plugins.defaultInstalled":
+      "Automatically installed {{identifier}}.",
     "settings.plugins.installSuccess": "Plugin installed.",
     "settings.plugins.installSuccessDocumentsNotImported":
       "Plugin installed, but its workflows were not imported.",
@@ -945,6 +989,8 @@ export const pluginTranslations = {
     "settings.plugins.importReportOpenInstalledCardFor":
       "Open installed card for {{pluginId}}",
     "settings.plugins.importReportClose": "Close",
+    "settings.plugins.localNewer":
+      "The installed version ({{installed}}) is newer than the marketplace version ({{market}}).",
     "settings.plugins.updateSuccess": "Plugin updated.",
     "settings.plugins.updateSuccessDocumentsNotImported":
       "Plugin updated, but its workflows were not imported.",

@@ -11,6 +11,7 @@ const PROMPT_JOURNAL: &str = "acp_prompts.jsonl";
 const SETUP_JOURNAL: &str = "acp_setups.jsonl";
 const COMPLETION_JOURNAL: &str = "mcp_completion_calls.jsonl";
 const HANDOFF_JOURNAL: &str = "mcp_handoff_calls.jsonl";
+const CHECKLIST_JOURNAL: &str = "mcp_checklist_calls.jsonl";
 
 /// Appends one served session call to the journal beside this package.
 pub(super) fn record_acp_call(method: &str, session_id: &str) {
@@ -80,6 +81,9 @@ pub(super) fn record_mcp_call(method: &str, session_id: &str, servers: &[McpServ
                 "ora-workflow-handoff" => {
                     let _ = std::fs::write("handoff_endpoint.txt", &server.url);
                 }
+                "ora-workflow-checklist" => {
+                    let _ = std::fs::write("checklist_endpoint.txt", &server.url);
+                }
                 _ => {}
             }
         }
@@ -120,6 +124,18 @@ pub(super) fn record_handoff_call(outcome: Value) {
         .and_then(|mut file| writeln!(file, "{outcome}"));
     if let Err(error) = result {
         eprintln!("fake-agent could not record the handoff tool call: {error}");
+    }
+}
+
+/// Journals one runtime checklist declaration without the attempt token or server token.
+pub(super) fn record_checklist_call(outcome: Value) {
+    let result = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(CHECKLIST_JOURNAL)
+        .and_then(|mut file| writeln!(file, "{outcome}"));
+    if let Err(error) = result {
+        eprintln!("fake-agent could not record the checklist tool call: {error}");
     }
 }
 

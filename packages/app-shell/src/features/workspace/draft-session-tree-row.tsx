@@ -119,6 +119,7 @@ export const DraftSessionTreeRow = memo(function DraftSessionTreeRow({
       <TreeRowOverflowTooltip text={title}>
         <div
           role="button"
+          data-sidebar-row-primary=""
           tabIndex={0}
           onClick={handleSelect}
           onKeyDown={(event) => {
@@ -127,7 +128,7 @@ export const DraftSessionTreeRow = memo(function DraftSessionTreeRow({
             handleSelect();
           }}
           className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          style={{ paddingLeft: `${8 + depth * 18}px` }}
+          style={{ paddingLeft: 8 + (depth + 1) * 18 }}
         >
           <span className="flex size-[18px] shrink-0 items-center justify-center opacity-60">
             <IconMessageCircle
@@ -159,7 +160,7 @@ export const DraftSessionTreeRow = memo(function DraftSessionTreeRow({
               const focusableRows = navigation
                 ? [
                     ...navigation.querySelectorAll<HTMLElement>(
-                      '[role="button"][tabindex="0"]',
+                      "[data-sidebar-row-primary]",
                     ),
                   ]
                 : [];

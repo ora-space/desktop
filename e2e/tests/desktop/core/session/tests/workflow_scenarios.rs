@@ -306,6 +306,8 @@ impl WorkflowHarness {
             .backend
             .workflow_runs()
             .create(CreateWorkflowRunRequest {
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
                 workspace_id: self.workspace_id.clone(),
                 workflow_id,
@@ -1371,7 +1373,7 @@ fn combined_condition_iteration_loop_pipeline() -> TestResult {
     ora_logging::with_trace_logging(|| {
         current_thread_runtime()?.block_on(async {
             let mut harness = WorkflowHarness::open()?;
-            let graph = json!({
+            let mut graph = json!({
                 "schemaVersion": 2,
                 "nodes": [
                     {"id":"start","type":"workflow","position":{"x":0,"y":0},"data":{"kind":"start","inputVariables":[
@@ -1429,6 +1431,15 @@ fn combined_condition_iteration_loop_pipeline() -> TestResult {
                 ]
             });
 
+            // Both container types must resolve the runner's model independently in each round.
+            for node in graph["nodes"].as_array_mut().ok_or("missing pipeline nodes")? {
+                let preference = match node["id"].as_str() {
+                    Some("body") => json!({"agentCli":"foreign/author","modelId":"retired"}),
+                    Some("writer") => json!({"agentCli":AGENT_CLI,"modelId":"delisted"}),
+                    _ => continue,
+                };
+                node["data"]["agentConfig"]["executor"] = preference;
+            }
             let run = harness.run(graph.clone(), BTreeMap::from([
                 ("mode".into(), json!("run")),
                 ("threshold".into(), json!(2)),
@@ -1438,6 +1449,17 @@ fn combined_condition_iteration_loop_pipeline() -> TestResult {
             assert_eq!(run.status(), WorkflowRunStatus::Succeeded, "{}", run.failure_summary());
             // Two iteration rounds reach the body (beta is gated away) plus two loop rounds.
             assert_eq!(run.sessions(), 4, "{}", run.failure_summary());
+            let mut routed = Vec::new();
+            for node in run.detail.nodes.iter().filter(|node| matches!(node.node_id.as_str(), "body" | "writer") && node.session_id.is_some()) {
+                let payload: Value = serde_json::from_str(node.payload.as_deref().ok_or("missing route")?)?;
+                let (expected, model) = if node.node_id == "body" { ("foreign/author", "retired") } else { (AGENT_CLI, "delisted") };
+                assert_eq!(payload["executorRoute"]["requested"]["agentCli"], expected);
+                assert_eq!(payload["executorRoute"]["requested"]["modelId"], model);
+                assert_eq!(payload["effectiveExecutor"], json!({"agentCli":AGENT_CLI,"modelId":"anthropic/claude-sonnet-4"}));
+                routed.push(node.node_id.as_str());
+            }
+            routed.sort_unstable();
+            assert_eq!(routed, vec!["body","body","writer","writer"]);
             let body_outputs = run.node_outputs("body").join("\n");
             assert!(body_outputs.contains("item=〔from node (iter)"), "{body_outputs:?}");
             assert!(body_outputs.contains(": alpha〕"), "{body_outputs:?}");
@@ -1680,6 +1702,7 @@ fn skill_plugins_bound_to_agent_nodes_reach_the_prompt() -> TestResult {
                     node_id: "reviewer".to_string(),
                     node_title: "reviewer".to_string(),
                     skill_id: "nonexistent_skill".to_string(),
+                    local_skill_name: None,
                 })),
                 "missing skill must fail run creation with the node and skill named"
             );

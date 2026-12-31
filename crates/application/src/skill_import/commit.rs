@@ -24,6 +24,34 @@ pub(crate) struct SnapshotHandle {
     root: std::path::PathBuf,
 }
 
+/// The catalog target an unambiguous import would write to.
+enum ImportTarget {
+    New,
+    RestoreActive(Skill),
+    RestoreRetired(Skill),
+}
+
+impl ImportTarget {
+    /// Returns the existing catalog row, if any, whose identity is reused.
+    fn existing(&self) -> Option<&Skill> {
+        match self {
+            Self::New => None,
+            Self::RestoreActive(skill) | Self::RestoreRetired(skill) => Some(skill),
+        }
+    }
+
+    /// Returns the row that still owns the package directory.
+    ///
+    /// A deleted row owns nothing, so a directory under its name is an untracked package. Startup
+    /// recovery cannot see deleted rows and restores the directory only if it was journaled as one.
+    fn package_owner(&self) -> Option<&Skill> {
+        match self {
+            Self::New | Self::RestoreRetired(_) => None,
+            Self::RestoreActive(skill) => Some(skill),
+        }
+    }
+}
+
 /// The outcome of processing one candidate during the background commit.
 #[derive(Debug, Clone)]
 pub(crate) enum CandidateOutcome {
@@ -309,35 +337,45 @@ where
     } else {
         None
     };
-    let existing = match repository.find_skill_by_name(&namespace, name) {
+    let target = match repository.find_skill_by_name(&namespace, name) {
         Ok(Some(_)) if new_name.is_some() => return CandidateOutcome::StaleConflict,
         Ok(Some(existing)) => match has_usable_package(storage, &existing.name) {
             Ok(true) => return CandidateOutcome::StaleConflict,
-            Ok(false) => Some(existing),
+            Ok(false) => ImportTarget::RestoreActive(existing),
             Err(_) => {
                 return CandidateOutcome::Failed {
                     error_code: "skill_storage_error".to_string(),
                 };
             }
         },
-        Ok(None) => None,
+        Ok(None) if new_name.is_some() => ImportTarget::New,
+        Ok(None) => match repository.find_retired_local_skill_by_name(&namespace, name) {
+            Ok(Some(existing)) => ImportTarget::RestoreRetired(existing),
+            Ok(None) => ImportTarget::New,
+            Err(_) => {
+                return CandidateOutcome::Failed {
+                    error_code: "skill_repository_error".to_string(),
+                };
+            }
+        },
         Err(_) => {
             return CandidateOutcome::Failed {
                 error_code: "skill_repository_error".to_string(),
             };
         }
     };
+    let existing = target.existing();
+    let package_owner = target.package_owner();
 
-    let had_untracked_package = existing.is_none() && storage.formal_exists(name);
+    let had_untracked_package = package_owner.is_none() && storage.formal_exists(name);
     if new_name.is_some() && had_untracked_package {
         return CandidateOutcome::StaleConflict;
     }
-    let updated_at = existing.as_ref().map_or(now, |skill| {
+    let updated_at = existing.map_or(now, |skill| {
         next_updated_at(skill.audit_fields.updated_at, now)
     });
     let skill = match Skill::new(
         existing
-            .as_ref()
             .map(|skill| skill.id.clone())
             .unwrap_or_else(|| SkillId::new(id_generator.generate_import_id())),
         namespace,
@@ -345,7 +383,6 @@ where
         candidate.description.clone(),
         AuditFields::new(
             existing
-                .as_ref()
                 .map(|skill| skill.audit_fields.created_at)
                 .unwrap_or(now),
             updated_at,
@@ -368,7 +405,7 @@ where
             };
         }
     };
-    if let Some(existing) = &existing
+    if let Some(existing) = package_owner
         && storage.formal_exists(&existing.name)
         && storage.stage_existing(&existing.name, &staging).is_err()
     {
@@ -390,7 +427,7 @@ where
             error_code: "skill_storage_error".to_string(),
         };
     }
-    let promoted = if let Some(existing) = &existing {
+    let promoted = if let Some(existing) = package_owner {
         match commit_restored_package(
             storage,
             &skill.namespace,
@@ -417,20 +454,23 @@ where
     };
     let prevents_ambiguity =
         new_name.is_some() || candidate.status == super::ports::CandidateStatus::Ready;
-    let persisted = persist_promoted_package(storage, &promoted, || {
-        if prevents_ambiguity {
-            let write = if existing.is_some() {
-                SkillImportWrite::Restore
-            } else {
-                SkillImportWrite::Create
-            };
-            repository.persist_unambiguous_skill(skill, write)
-        } else if existing.is_some() {
-            repository.update_skill(skill)
-        } else {
-            repository.create_skill(skill)
-        }
-    });
+    let persisted =
+        persist_promoted_package(storage, &promoted, || match (&target, prevents_ambiguity) {
+            (ImportTarget::New, true) => {
+                repository.persist_unambiguous_skill(skill, SkillImportWrite::Create)
+            }
+            (ImportTarget::New, false) => repository.create_skill(skill),
+            (ImportTarget::RestoreActive(_), true) => {
+                repository.persist_unambiguous_skill(skill, SkillImportWrite::Restore)
+            }
+            (ImportTarget::RestoreActive(_), false) => repository.update_skill(skill),
+            (ImportTarget::RestoreRetired(_), true) => {
+                repository.persist_unambiguous_skill(skill, SkillImportWrite::RestoreRetired)
+            }
+            (ImportTarget::RestoreRetired(_), false) => {
+                repository.restore_retired_local_skill(skill)
+            }
+        });
     match persisted {
         Ok(_) => CandidateOutcome::Imported,
         // The catalog write rejected a concurrent local or plugin name claim. The package

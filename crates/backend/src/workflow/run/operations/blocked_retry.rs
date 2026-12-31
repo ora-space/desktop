@@ -45,8 +45,39 @@ impl WorkflowRuns {
                 }
                 .into());
             }
+            // A deleted workflow takes precedence over stale attempt or executor errors.
+            // The write transaction checks again in case deletion races admission.
+            ora_db::SqliteWorkflowRunRepository::new(pool.clone())
+                .ensure_workflow_live(run_id.as_ref())
+                .map_err(BackendError::from_debug_store)?;
+            let repository = SqliteWorkflowRunEngineRepository::new(pool);
+            let store_error = |source| ApplicationError::WorkflowRunRepository { source };
+            let rejected = || ApplicationError::WorkflowNodeNotAwaitingInput {
+                node_id: request.node_run_id.clone(),
+            };
+            let parked = repository
+                .find_node_run_by_id(&previous)
+                .map_err(store_error)?
+                .filter(|row| {
+                    row.run_id == run_id
+                        && row.node_type == "agent"
+                        && row.status == ora_domain::WorkflowNodeStatus::Pending
+                })
+                .ok_or_else(rejected)?;
+            let context = repository
+                .find_execution_context(&run_id)
+                .map_err(store_error)?
+                .ok_or_else(rejected)?;
+            let graph = super::super::interactive::effective_graph_for_attempt(
+                &repository,
+                &run_id,
+                &previous,
+                &context.graph_json,
+            )?;
+            let node = graph.execution_node(&parked.node_id).ok_or_else(rejected)?;
+            super::super::precheck::validate_executors(std::iter::once(node))?;
             let next = WorkflowNodeRunId::new(uuid::Uuid::new_v4().to_string());
-            let row = SqliteWorkflowRunEngineRepository::new(pool)
+            let row = repository
                 .retry_blocked_agent(
                     &run_id,
                     &previous,
@@ -55,9 +86,7 @@ impl WorkflowRuns {
                     SystemClock.now_timestamp_millis(),
                 )
                 .map_err(super::super::debug::store_error)?
-                .ok_or_else(|| ApplicationError::WorkflowNodeNotAwaitingInput {
-                    node_id: request.node_run_id,
-                })?;
+                .ok_or_else(rejected)?;
             engine.dispatch_blocked_retry(&row)?;
             Ok(RetryBlockedWorkflowNodeResponse {
                 node_run_id: next.to_string(),

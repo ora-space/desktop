@@ -69,6 +69,7 @@ export type WorkspaceReviewContext =
 
 interface WorkspaceReviewLayoutProps {
   context: WorkspaceReviewContext;
+  workspaceCwd?: string;
   children: ReactNode;
   /** The files are on a server, where changes cannot be shown. */
   onServer?: boolean;
@@ -83,6 +84,7 @@ type ReviewPanel = "changes" | "files" | "surface";
 /** Hosts every workspace review surface while preserving Ora's established panel interaction. */
 export function WorkspaceReviewLayout({
   context,
+  workspaceCwd,
   children,
   onServer = false,
   onOpenChange,
@@ -731,6 +733,8 @@ export function WorkspaceReviewLayout({
 
   return (
     <TaskChangesNavigationProvider
+      workspaceCwd={workspaceCwd}
+      onServer={onServer}
       onOpenDiff={openDiff}
       onOpenWorkspaceFile={openWorkspaceFile}
       onOpenWorkspaceDirectory={openWorkspaceDirectory}

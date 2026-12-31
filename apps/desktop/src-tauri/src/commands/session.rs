@@ -10,7 +10,7 @@ pub(super) async fn start_load(
     request: LoadSessionRequest,
     context: super::stream::StreamStart,
 ) -> Result<(), CommandError> {
-    context.events(state.backend.sessions().load(request)).await
+    context.load(&state.backend.sessions(), request).await
 }
 
 /// Starts a prompt using the session-owned backend while the context owns stream cancellation.
@@ -19,9 +19,7 @@ pub(super) async fn start_prompt(
     request: PromptSessionRequest,
     context: super::stream::StreamStart,
 ) -> Result<(), CommandError> {
-    context
-        .events(state.backend.sessions().prompt(request))
-        .await
+    context.prompt(&state.backend.sessions(), request).await
 }
 
 async_backend_command!(
@@ -115,4 +113,25 @@ async_backend_command!(
     GetSessionBindingsResponse,
     sessions.bindings,
     "Reads bounded binding projections without starting a provider."
+);
+async_backend_command!(
+    branch_session,
+    BranchSessionRequest,
+    BranchSessionResponse,
+    sessions.branch,
+    "Creates an independent branch session from an existing standalone chat."
+);
+async_backend_command!(
+    check_session_branch_risk,
+    CheckSessionBranchRiskRequest,
+    CheckSessionBranchRiskResponse,
+    sessions.check_branch_risk,
+    "Reports whether branching needs workspace non-rollback confirmation."
+);
+async_backend_command!(
+    discard_unaccepted_branch,
+    DiscardUnacceptedBranchRequest,
+    DiscardUnacceptedBranchResponse,
+    sessions.discard_unaccepted_branch,
+    "Discards a newly created branch only when no prompt was accepted."
 );

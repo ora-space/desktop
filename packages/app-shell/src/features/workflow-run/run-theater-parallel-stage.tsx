@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -12,6 +13,7 @@ import { cn } from "@ora/ui";
 import { resolveParallelDragSwitch } from "./parallel-drag";
 import { retryWaitAttemptText } from "./retry-countdown";
 import { RunRetryWaitLabel } from "./run-retry-wait-label";
+import { RunStatusMark } from "./run-status-mark";
 import { RunTheaterActCard } from "./run-theater-act-card";
 import { isNodeWorking } from "./run-status-style";
 import type {
@@ -97,6 +99,12 @@ export function RunTheaterParallelStage({
   const [dragging, setDragging] = useState(false);
   /** Visual index while a programmed slide is in flight (chevron / chip). */
   const [slideIndex, setSlideIndex] = useState<number | null>(null);
+  /** Each act card keeps its own natural height; the viewport shows only the active one. */
+  const actElementsRef = useRef(new Map<string, HTMLDivElement>());
+  const [actHeights, setActHeights] = useState<ReadonlyMap<string, number>>(
+    () => new Map(),
+  );
+  const actIds = acts.map((act) => act.nodeId).join("\u0000");
 
   const committedIndex = Math.max(
     0,
@@ -133,6 +141,50 @@ export function RunTheaterParallelStage({
     },
     [],
   );
+
+  // Cards differ in height once instructions and outputs are unbounded. Tracking each
+  // card's layout height lets the viewport follow the active card instead of the tallest
+  // peer, which would leave blank space under a short card and push controls off-screen.
+  useLayoutEffect(() => {
+    if (typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const record = (measured: ReadonlyArray<readonly [string, number]>) => {
+      setActHeights((previous) => {
+        let changed = false;
+        const next = new Map(previous);
+        for (const [nodeId, height] of measured) {
+          if (height > 0 && next.get(nodeId) !== height) {
+            next.set(nodeId, height);
+            changed = true;
+          }
+        }
+        return changed ? next : previous;
+      });
+    };
+    const elements = [...actElementsRef.current];
+    // Seed before the first paint so a short card never starts at its tallest peer's height.
+    record(
+      elements.map(([nodeId, element]) => [
+        nodeId,
+        element.getBoundingClientRect().height,
+      ]),
+    );
+    const observer = new ResizeObserver((entries) => {
+      record(
+        entries.flatMap((entry) => {
+          const nodeId = (entry.target as HTMLElement).dataset.parallelActId;
+          return nodeId === undefined
+            ? []
+            : [[nodeId, entry.contentRect.height] as const];
+        }),
+      );
+    });
+    for (const [, element] of elements) {
+      observer.observe(element);
+    }
+    return () => observer.disconnect();
+  }, [actIds]);
 
   function focusAt(nextIndex: number): void {
     const next = acts[nextIndex];
@@ -279,18 +331,40 @@ export function RunTheaterParallelStage({
     ? "none"
     : `transform ${SLIDE_MS}ms ${SNAP_EASE}`;
 
+  // The viewport height follows whatever card the reader currently sees. While dragging,
+  // it interpolates toward the peer being revealed so the edges move together with the track.
+  const activeActId = acts[index]?.nodeId;
+  const activeHeight =
+    activeActId !== undefined ? actHeights.get(activeActId) : undefined;
+  let viewportHeight = activeHeight;
+  if (dragging && activeHeight !== undefined && dragProgress !== 0) {
+    const neighbourId =
+      dragProgress < 0
+        ? acts[committedIndex + 1]?.nodeId
+        : acts[committedIndex - 1]?.nodeId;
+    const neighbourHeight =
+      neighbourId !== undefined ? actHeights.get(neighbourId) : undefined;
+    if (neighbourHeight !== undefined) {
+      viewportHeight =
+        activeHeight +
+        (neighbourHeight - activeHeight) * Math.min(1, Math.abs(dragProgress));
+    }
+  }
+  const viewportStyle =
+    viewportHeight !== undefined ? { height: viewportHeight } : undefined;
+
   return (
     <div className="w-full">
-      <div className="relative">
+      <div className="relative sm:px-11">
         <button
           type="button"
           tabIndex={-1}
           disabled={!canGoPrev}
           aria-label={t("workflowRun.theater.parallelPrev")}
           className={cn(
-            "absolute left-0 top-1/2 z-20 hidden size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border/80 bg-background/90 shadow-sm backdrop-blur-sm transition-[opacity,transform] duration-200 sm:flex",
+            "absolute left-0 top-8 z-20 hidden size-8 cursor-pointer items-center justify-center rounded-full border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-floating)] shadow-xs transition-[opacity,transform,border-color] duration-150 sm:flex",
             canGoPrev
-              ? "opacity-70 hover:scale-105 hover:opacity-100"
+              ? "opacity-80 hover:scale-105 hover:border-[color:var(--wf-border-hover)] hover:opacity-100"
               : "pointer-events-none opacity-0",
             dragging && dragProgress > 0.15 && "scale-110 opacity-100",
           )}
@@ -304,9 +378,9 @@ export function RunTheaterParallelStage({
           disabled={!canGoNext}
           aria-label={t("workflowRun.theater.parallelNext")}
           className={cn(
-            "absolute right-0 top-1/2 z-20 hidden size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border/80 bg-background/90 shadow-sm backdrop-blur-sm transition-[opacity,transform] duration-200 sm:flex",
+            "absolute right-0 top-8 z-20 hidden size-8 cursor-pointer items-center justify-center rounded-full border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-floating)] shadow-xs transition-[opacity,transform,border-color] duration-150 sm:flex",
             canGoNext
-              ? "opacity-70 hover:scale-105 hover:opacity-100"
+              ? "opacity-80 hover:scale-105 hover:border-[color:var(--wf-border-hover)] hover:opacity-100"
               : "pointer-events-none opacity-0",
             dragging && dragProgress < -0.15 && "scale-110 opacity-100",
           )}
@@ -322,7 +396,10 @@ export function RunTheaterParallelStage({
           aria-roledescription="carousel"
           aria-label={t("workflowRun.theater.parallelSwitch")}
           className={cn(
-            "relative touch-pan-y overflow-hidden rounded-2xl px-1 outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            "relative touch-pan-y overflow-hidden rounded-[var(--wf-radius-container)] outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            // Height tweens in step with the slide so both edges settle together.
+            !dragging &&
+              "transition-[height] duration-[480ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
             acts.length > 1 && "cursor-grab active:cursor-grabbing",
           )}
           onPointerDown={onPointerDown}
@@ -330,19 +407,11 @@ export function RunTheaterParallelStage({
           onPointerUp={finishPointer}
           onPointerCancel={finishPointer}
           onKeyDown={onKeyDown}
+          style={viewportStyle}
         >
           <div
-            className="pointer-events-none absolute inset-y-0 left-0 z-10 w-10 bg-gradient-to-r from-background via-background/70 to-transparent"
-            aria-hidden
-          />
-          <div
-            className="pointer-events-none absolute inset-y-0 right-0 z-10 w-10 bg-gradient-to-l from-background via-background/70 to-transparent"
-            aria-hidden
-          />
-
-          <div
             className={cn(
-              "flex w-full will-change-transform",
+              "flex w-full items-start will-change-transform",
               !dragging && "motion-reduce:transition-none",
             )}
             style={{
@@ -354,7 +423,7 @@ export function RunTheaterParallelStage({
               const live = isNodeWorking(act.state.status);
               const distance = Math.abs(actIndex - index - dragProgress);
               const inactive = distance > 0.08;
-              // Soft neighbor peek —avoid harsh scale jumps on programmed slides.
+              // Soft neighbor peek — avoid harsh scale jumps on programmed slides.
               const scale = inactive
                 ? Math.max(0.94, 1 - distance * 0.04)
                 : 1 - Math.min(0.02, Math.abs(dragProgress) * 0.02);
@@ -366,7 +435,15 @@ export function RunTheaterParallelStage({
               return (
                 <div
                   key={act.nodeId}
-                  className="w-full shrink-0 px-2"
+                  ref={(element) => {
+                    if (element === null) {
+                      actElementsRef.current.delete(act.nodeId);
+                    } else {
+                      actElementsRef.current.set(act.nodeId, element);
+                    }
+                  }}
+                  data-parallel-act-id={act.nodeId}
+                  className="w-full shrink-0 px-1 py-0.5"
                   aria-hidden={act.nodeId !== primaryId}
                   // Peers stay mounted for the slide; inert keeps Tab and copy actions
                   // on the act the reader can see.
@@ -430,80 +507,69 @@ export function RunTheaterParallelStage({
         </div>
       </div>
 
-      <div className="mt-5 flex flex-col items-center gap-3">
-        <p className="text-center text-[11px] text-muted-foreground">
-          {t("workflowRun.theater.parallelHint", {
-            count: acts.length,
-            index: committedIndex + 1,
-          })}
-        </p>
+      <div className="mt-3.5 sm:px-11">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[var(--wf-radius-card)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-card)] px-3 py-2 shadow-xs">
+          <p className="text-[11.5px] font-medium tabular-nums text-muted-foreground">
+            {t("workflowRun.theater.parallelHint", {
+              count: acts.length,
+              index: committedIndex + 1,
+            })}
+          </p>
 
-        <div className="flex items-center gap-1.5" aria-hidden>
-          {acts.map((act, actIndex) => (
-            <span
-              key={act.nodeId}
-              className={cn(
-                "h-1.5 rounded-full transition-[width,background-color,transform] duration-300 ease-out",
-                actIndex === committedIndex
-                  ? "w-5 scale-100 bg-foreground"
-                  : "w-1.5 bg-muted-foreground/35",
-              )}
-            />
-          ))}
-        </div>
-
-        <div className="flex min-w-0 flex-wrap justify-center gap-1.5">
-          {acts.map((act, actIndex) => {
-            const selected = act.nodeId === primaryId;
-            const waiting = act.state.status === "awaiting_input";
-            const retryWait =
-              act.state.status === "retry_waiting"
-                ? act.state.retryWait
-                : undefined;
-            const retryWaiting = act.state.status === "retry_waiting";
-            const focusLabel = t("workflowRun.theater.focusAct", {
-              name: act.data.title,
-            });
-            return (
-              <button
-                key={act.nodeId}
-                type="button"
-                onClick={() => slideTo(actIndex)}
-                className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 font-sans text-[11px] font-medium transition-[colors,box-shadow] duration-200",
-                  retryWait !== undefined ? "max-w-[13rem]" : "max-w-[9rem]",
-                  selected && waiting
-                    ? "border-amber-500/55 bg-amber-500/15 text-amber-950 shadow-sm dark:text-amber-50"
-                    : selected && retryWaiting
-                      ? "border-orange-500/55 bg-orange-500/15 text-orange-950 shadow-sm dark:text-orange-50"
-                      : selected
-                        ? "border-foreground/35 bg-background shadow-sm"
-                        : waiting
-                          ? "border-amber-500/40 bg-amber-500/10 text-amber-950 dark:text-amber-100"
-                          : retryWaiting
-                            ? "border-orange-500/40 bg-orange-500/10 text-orange-950 dark:text-orange-100"
-                            : "border-border/70 bg-muted/40 text-muted-foreground hover:border-border hover:bg-background hover:text-foreground",
-                )}
-                aria-pressed={selected}
-                data-retry-waiting={retryWaiting ? "" : undefined}
-                // The countdown is not part of the name: it would change every second.
-                aria-label={
-                  retryWait !== undefined
-                    ? `${focusLabel}: ${retryWaitAttemptText(t, retryWait)}`
-                    : focusLabel
-                }
-              >
-                <span className="truncate">{act.data.title}</span>
-                {retryWait !== undefined && (
-                  <RunRetryWaitLabel
-                    wait={retryWait}
-                    variant="compact"
-                    className="shrink-0 text-[9px] tabular-nums text-orange-800 dark:text-orange-200"
-                  />
-                )}
-              </button>
-            );
-          })}
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            {acts.map((act, actIndex) => {
+              const selected = act.nodeId === primaryId;
+              const waiting = act.state.status === "awaiting_input";
+              const retryWait =
+                act.state.status === "retry_waiting"
+                  ? act.state.retryWait
+                  : undefined;
+              const retryWaiting = act.state.status === "retry_waiting";
+              const focusLabel = t("workflowRun.theater.focusAct", {
+                name: act.data.title,
+              });
+              return (
+                <button
+                  key={act.nodeId}
+                  type="button"
+                  onClick={() => slideTo(actIndex)}
+                  className={cn(
+                    "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 font-sans text-[11.5px] font-medium transition-[color,background-color,border-color,box-shadow] duration-150",
+                    retryWait !== undefined ? "max-w-[14rem]" : "max-w-[10rem]",
+                    selected && waiting
+                      ? "border-amber-500/55 bg-amber-500/15 text-amber-950 shadow-xs dark:text-amber-50"
+                      : selected && retryWaiting
+                        ? "border-orange-500/55 bg-orange-500/15 text-orange-950 shadow-xs dark:text-orange-50"
+                        : selected
+                          ? "border-foreground/35 bg-[var(--wf-surface-card)] text-foreground shadow-xs"
+                          : waiting
+                            ? "border-amber-500/40 bg-amber-500/10 text-amber-950 dark:text-amber-100"
+                            : retryWaiting
+                              ? "border-orange-500/40 bg-orange-500/10 text-orange-950 dark:text-orange-100"
+                              : "border-border/70 bg-muted/40 text-muted-foreground hover:border-border hover:bg-background hover:text-foreground",
+                  )}
+                  aria-pressed={selected}
+                  data-retry-waiting={retryWaiting ? "" : undefined}
+                  // The countdown is not part of the name: it would change every second.
+                  aria-label={
+                    retryWait !== undefined
+                      ? `${focusLabel}: ${retryWaitAttemptText(t, retryWait)}`
+                      : focusLabel
+                  }
+                >
+                  <RunStatusMark status={act.state.status} quiet />
+                  <span className="truncate">{act.data.title}</span>
+                  {retryWait !== undefined && (
+                    <RunRetryWaitLabel
+                      wait={retryWait}
+                      variant="compact"
+                      className="shrink-0 text-[10px] tabular-nums text-orange-800 dark:text-orange-200"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
     </div>

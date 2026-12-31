@@ -1,5 +1,5 @@
 use crate::{RepositoryError, SkillRepository};
-use ora_domain::{Skill, SkillId};
+use ora_domain::{Namespace, Skill, SkillId};
 use ora_skill_package::{Limits, SkillBoundary};
 use ora_utils::path::StrictRelativePath;
 use std::path::PathBuf;
@@ -41,6 +41,9 @@ impl Default for SkillImportConfig {
 pub enum SkillImportWrite {
     Create,
     Restore,
+    /// Re-activates the most recently deleted local row with the same name so existing
+    /// workflow Catalog-ID bindings keep their identity across delete and re-import.
+    RestoreRetired,
 }
 
 /// Catalog persistence for imports that must not introduce a new cross-source ambiguity.
@@ -53,6 +56,17 @@ pub trait SkillImportRepository: SkillRepository {
         skill: Skill,
         write: SkillImportWrite,
     ) -> Result<Skill, RepositoryError>;
+
+    /// Returns the most recently deleted local Skill row with this case-insensitive name.
+    fn find_retired_local_skill_by_name(
+        &self,
+        namespace: &Namespace,
+        name: &str,
+    ) -> Result<Option<Skill>, RepositoryError>;
+
+    /// Re-activates a deleted local row without the plugin-name guard, for a user-confirmed
+    /// `import_local` decision that intentionally replaces a plugin name conflict.
+    fn restore_retired_local_skill(&self, skill: Skill) -> Result<Skill, RepositoryError>;
 }
 
 /// Supplies unpredictable identifiers for import sessions and candidates.

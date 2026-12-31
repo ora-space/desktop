@@ -11,7 +11,7 @@ mod events;
 mod frame;
 mod peer;
 mod pending;
-pub use pending::ResponseObservation;
+pub use pending::{AbandonedResponses, ResponseObservation};
 mod trace;
 mod transport;
 
@@ -21,9 +21,9 @@ mod tests;
 pub use client::{AcpClient, PendingSessionRequest};
 pub use error::{AcpError, AcpRequestError};
 pub use events::{
-    AcpInboundEvent, ExtensionNotification, PermissionRequest, ReadEvent, ReadOrder,
-    SessionResponse,
+    AcpInboundEvent, ExtensionNotification, FrameCredit, Incoming, PermissionRequest, ReadEvent,
+    ReadOrder, SessionResponse,
 };
 pub use peer::AcpPeer;
 pub use trace::SessionTraceRegistration;
-pub use transport::{AcpMessages, AcpTransport};
+pub use transport::{AcpMessageSource, AcpMessages, AcpTransport};

@@ -130,3 +130,52 @@ Without `--tag`, the package keeps the version in the source and skips the notes
 To try a package before the tag exists, build the candidate commit with a prerelease version such as
 `--tag v<version>-rc.1`. It uses the notes of the stable version, so they must be on `main` first. If they
 are not, go back to step 2 instead of adding a local file.
+
+### Internal packages
+
+An internal distribution updates from its own Ora Cloud server instead of GitHub. Build it with the
+server's update endpoint, and with any data a new installation should start with:
+
+```sh
+ORA_DEFAULT_CLOUD_SERVER=https://ora.example.com \
+task package:desktop -- --tag v0.9.1 \
+  --update-endpoint "https://ora.example.com/api/v2/desktop-updates/latest?target={{target}}&arch={{arch}}&current={{current_version}}&install={{install_id}}" \
+  --first-install-sql first-install.sql
+```
+
+- `--update-endpoint` replaces the updater endpoints in `tauri.conf.json` with exactly this one URL. A
+  second, public endpoint would let a computer with Internet access install the public package over the
+  internal one. The address is fixed at build time and does not follow the Cloud server chosen in
+  Settings, so an installation can still update after that setting is cleared; moving the server to
+  another domain therefore needs one release from the old domain that carries the new endpoint. The
+  updater fills in `{{target}}`, `{{arch}}` and `{{current_version}}`; Ora replaces `{{install_id}}`
+  with the installation id before each check (see [Desktop updates](../desktop/desktop-host.md#desktop-updates)).
+- `--first-install-sql` embeds the file into `FIRST_INSTALL_SQL` in `crates/db/src/migration/schema.rs`
+  for this build. Only a newly created database runs it, once.
+- `ORA_DEFAULT_CLOUD_SERVER` is the Cloud address a new installation starts with.
+- The update server's object-storage endpoint must use https. When downloads need a ticket, the
+  package URL redirects to a presigned object-storage link; Desktop refuses an https→http redirect,
+  and the Cloud server rejects a storage endpoint that is not https unless it is a loopback address.
+
+Both flags edit the working copy temporarily and are restored afterwards, also when the build fails,
+like the version. An installation built before it had `--update-endpoint` still asks GitHub; install
+one internal package by hand to move it to the server.
+
+### Default agents by marketplace source
+
+Standard and customized builds share the [read-only distribution rules](../../crates/backend/src/plugin/defaults/distribution.rs). Review new grants as release changes. Publishers on the selected branch can cause agents to start automatically on matching machines. Verify ownership and publishing permissions first. Keep internal addresses, credentials and signatures out of the repository. Replace each placeholder below with the lowercase SHA-256 hex digest of the normalized HTTPS URL encoded as UTF-8 without a newline. Lowercase the host, omit the default port, strip trailing slashes and one final `.git`, and preserve path case. A digest does not conceal a guessable address.
+
+```rust
+Rule {
+    repository_sha256: "<sha256 of https://git.example.org/team/agents>",
+    branch: "main",
+    identifiers: &["team.assistant", "team.reviewer"],
+},
+Rule {
+    repository_sha256: "<sha256 of https://git.example.org/labs/tools>",
+    branch: "stable",
+    identifiers: &["labs.helper"],
+},
+```
+
+Rules take effect after the next successful refresh of that source. New and upgraded profiles install missing agents, skipping existing marketplace versions and local imports with the same identifier. Explicit uninstall choices survive removing and adding the source in the same profile. An older release without an uninstall record may install the agent once again. Automatic installation leaves broken packages for manual repair. A checksum mismatch retries after the next sync. For invalid content with a matching checksum, install manually or wait for the version or digest to change.

@@ -183,6 +183,14 @@ pub struct CreateWorkflowRunRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub name: Option<String>,
+    /// False confines the run to each explicit Agent or the runner's personal default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub allow_agent_switch: Option<bool>,
+    /// Local runner preference, never part of a shared workflow definition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub preferred_agent: Option<String>,
     /// `None` means inject last-failure context (the same as `Some(true)`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -623,6 +631,29 @@ pub struct CompleteWorkflowNodeResponse {
     pub run: WorkflowRun,
 }
 
+/// Confirms the current runtime deliverable checklist revision of one awaiting node.
+///
+/// The confirmation binds to the exact revision and digest the client saw, so a stale page cannot
+/// confirm a newer declaration and a concurrent completion is serialized by the per-run gate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub struct ConfirmWorkflowNodeChecklistRequest {
+    pub run_id: String,
+    pub node_id: String,
+    pub node_run_id: String,
+    pub revision: u32,
+    pub digest: String,
+}
+
+/// Returns the run after the checklist confirmation committed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub struct ConfirmWorkflowNodeChecklistResponse {
+    pub run: WorkflowRun,
+}
+
 /// Identifies the failed agent node whose one-off AI diagnosis should be generated.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -696,6 +727,21 @@ pub struct WorkflowSkillAmbiguityGroup {
     pub candidates: Vec<WorkflowSkillAmbiguityCandidate>,
 }
 
+/// One retired local Skill catalog ID still referenced by a workflow snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub struct WorkflowStaleLocalSkillGroup {
+    /// The retired local catalog ID still stored on bindings (including disabled bindings).
+    pub old_reference: String,
+    /// Name the retired local Skill had, so surfaces can avoid showing the raw catalog ID.
+    pub local_skill_name: String,
+    /// Every node binding this exact retired ID, enabled or disabled.
+    pub affected_nodes: Vec<WorkflowSkillAmbiguityNode>,
+    /// Current active local Skill with the same name, when one exists.
+    pub candidate: Option<WorkflowSkillAmbiguityCandidate>,
+}
+
 /// Whole-graph bare-name skill ambiguity summary for a target snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -707,6 +753,9 @@ pub struct InspectWorkflowSkillAmbiguitiesResponse {
     pub groups: Vec<WorkflowSkillAmbiguityGroup>,
     /// Enabled plugin namespace references that cannot be resolved by bare-name rewriting.
     pub blocking_nodes: Vec<WorkflowSkillAmbiguityNode>,
+    /// Retired local Skill IDs still referenced anywhere in the graph (enabled or disabled).
+    #[serde(default)]
+    pub stale_local_skills: Vec<WorkflowStaleLocalSkillGroup>,
 }
 
 /// Exports every TypeScript binding declared in this module into the target directory.
@@ -775,6 +824,8 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     RetryBlockedWorkflowNodeResponse::export(config)?;
     CompleteWorkflowNodeRequest::export(config)?;
     CompleteWorkflowNodeResponse::export(config)?;
+    ConfirmWorkflowNodeChecklistRequest::export(config)?;
+    ConfirmWorkflowNodeChecklistResponse::export(config)?;
     DiagnoseWorkflowNodeFailureRequest::export(config)?;
     WorkflowNodeAiDiagnosis::export(config)?;
     DiagnoseWorkflowNodeFailureResponse::export(config)?;
@@ -782,6 +833,7 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     WorkflowSkillAmbiguityNode::export(config)?;
     WorkflowSkillAmbiguityCandidate::export(config)?;
     WorkflowSkillAmbiguityGroup::export(config)?;
+    WorkflowStaleLocalSkillGroup::export(config)?;
     InspectWorkflowSkillAmbiguitiesResponse::export(config)?;
     script_dry_run::export(config)
 }
@@ -899,6 +951,8 @@ mod tests {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             },
             json!({
@@ -944,6 +998,10 @@ mod tests {
                 workspace_id: "workspace-1".to_string(),
                 project_id: "project-1".to_string(),
                 nodes: vec![node.clone()],
+                iteration_condition_decisions: Some(BTreeMap::from([(
+                    "gate-run".into(),
+                    "yes".into(),
+                )])),
                 iteration_total_items: Some(BTreeMap::from([("iter".to_string(), 2)])),
                 scopes: Some(vec![scope]),
                 variables: vec![WorkflowRunVariable {
@@ -1016,6 +1074,7 @@ mod tests {
                 }],
                 "conditionDecisions": { "condition-1": "case-1" },
                 "iterationTotalItems": { "iter": 2 },
+                "iterationConditionDecisions": { "gate-run": "yes" },
             }),
         );
         // Region rows serialize their round so run views can group by (nodeId, iteration).

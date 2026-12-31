@@ -72,16 +72,23 @@ export interface WorkflowAgentCompletionFile {
 
 /** Optional `agentConfig.completion` declaration checked when the node completes. */
 export interface WorkflowAgentCompletion {
-  /** Between 1 and 32 declarations. */
-  files: WorkflowAgentCompletionFile[];
+  /** Between 1 and 32 declarations; may be omitted when `checklist` is enabled. */
+  files?: WorkflowAgentCompletionFile[];
+  /**
+   * Opt into a runtime deliverable checklist declared by the Agent and confirmed by a human.
+   * Only an explicit `true` enables it, and only on a root interactive Agent with
+   * `completionSignal: "agent"` and schemaVersion 10.
+   */
+  checklist?: boolean;
 }
 
 /** Stores the execution contract for an Agent node without relying on display labels. */
 export interface WorkflowAgentConfig {
-  /** Shape version; 4 completion, 5 failureBlock, 6 handoff, 7 root interactive failureBlock, 8 scoped auto failureBlock, 9 scoped interactive. */
-  schemaVersion: 3 | 4 | 5 | 6 | 7 | 8 | 9;
+  /** Shape version; 4 completion, 5 failureBlock, 6 handoff, 7 root interactive failureBlock, 8 scoped auto failureBlock, 9 scoped interactive, 10 runtime deliverable checklist. */
+  schemaVersion: 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
   failureBlock?: { criteria: string } | null;
   executor: {
+    onlyAgent?: boolean;
     agentCli: string;
     modelId: string;
   };

@@ -113,6 +113,7 @@ function DeleteEntityDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const [needsConfirmation, setNeedsConfirmation] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const deleteProject = useDeleteProject();
@@ -161,7 +162,10 @@ function DeleteEntityDialog({
         await deleteTask.mutateAsync({ taskId: target.id });
       }
       if (target.kind === "session")
-        await deleteSession.mutateAsync({ sessionId: target.id });
+        await deleteSession.mutateAsync({
+          sessionId: target.id,
+          expectedVersions: target.versions,
+        });
       if (target.kind === "workflowRun") {
         await deleteWorkflowRun.mutateAsync({
           runId: target.id,
@@ -170,6 +174,15 @@ function DeleteEntityDialog({
       }
       onOpenChange(false);
     } catch (error) {
+      if (
+        target.kind === "session" &&
+        error instanceof RemoteContractError &&
+        error.code === "session_busy"
+      ) {
+        setNeedsConfirmation(true);
+        setDeleteError(t("delete.versionsChanged"));
+        return;
+      }
       setDeleteError(
         error instanceof RemoteContractError && error.code === "resource_in_use"
           ? t("delete.failed")
@@ -191,11 +204,16 @@ function DeleteEntityDialog({
             {t("delete.title", { name: target?.name ?? "" })}
           </AlertDialogTitle>
           <AlertDialogDescription className="max-w-full break-words">
-            {target === null
-              ? ""
-              : target.kind === "project" && remote !== null
-                ? t("delete.remoteProjectDescription", { path: remote.path })
-                : t(`delete.${target.kind}Description`)}
+            {target?.kind === "session" && target.versions
+              ? t("delete.entryDescription", {
+                  total: target.versions.length - (target.pending ?? 0),
+                  pending: target.pending ?? 0,
+                })
+              : target === null
+                ? ""
+                : target.kind === "project" && remote !== null
+                  ? t("delete.remoteProjectDescription", { path: remote.path })
+                  : t(`delete.${target.kind}Description`)}
           </AlertDialogDescription>
           {deleteError && (
             <p
@@ -213,7 +231,7 @@ function DeleteEntityDialog({
           </AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
-            disabled={deleting}
+            disabled={deleting || needsConfirmation}
             onClick={() => void confirmDelete()}
           >
             <IconTrash />

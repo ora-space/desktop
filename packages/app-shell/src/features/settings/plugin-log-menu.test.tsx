@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { expect, it, vi } from "vitest";
@@ -52,7 +52,6 @@ function renderManager(
               plugins={plugins}
               filter={{ kind: "search", text: "" }}
               onFilterChange={() => undefined}
-              onBack={() => undefined}
               onConfigure={() => undefined}
               onImport={() => undefined}
               importing={false}
@@ -208,6 +207,42 @@ it("downloads the plugin log through the platform save flow when the host offers
       plugin.displayName,
     ),
   );
+});
+
+it("blocks a second download across menu reopen and allows retry after cancellation", async () => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
+  const { client, state, plugin } = fixture(true);
+  let cancel!: () => void;
+  const dialog = new Promise<boolean>((resolve) => {
+    cancel = () => resolve(false);
+  });
+  const downloadPluginLog = vi.fn(async () => true).mockReturnValueOnce(dialog);
+  renderManager(client, state.installedPlugins, {
+    ...createStubPlatform(),
+    diagnosticLogs: {
+      exportLogs: async () => null,
+      exportSessionDiagnostics: async () => null,
+      downloadPluginLog,
+    },
+  });
+
+  const item = () =>
+    screen.findByRole("menuitem", { name: /下载日志|Download log/ });
+  await openRowMenu(user, plugin.displayName);
+  await user.click(await item());
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  await openRowMenu(user, plugin.displayName);
+  const reopened = await item();
+  await user.click(reopened);
+  expect(downloadPluginLog).toHaveBeenCalledOnce();
+  expect(reopened).toHaveAttribute("aria-disabled", "true");
+
+  await act(async () => {
+    cancel();
+    await dialog;
+  });
+  await user.click(await item());
+  expect(downloadPluginLog).toHaveBeenCalledTimes(2);
 });
 
 it("omits the download item when the host cannot export logs", async () => {

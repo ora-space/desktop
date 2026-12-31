@@ -2,12 +2,14 @@ import type { InstalledPlugin, Skill } from "@ora/contracts";
 import {
   serializeWorkflowGraph,
   workflowGraphRecord,
+  workflowGraphExtensions,
 } from "@ora/workflow-runtime";
 import {
+  localSkillNameForReference,
   localSkillReference,
-  localSkillReferenceName,
   rebindWorkflowSkills,
   resolveWorkflowSkill,
+  retiredLocalSkillName,
   workflowSkillReferenceKey,
 } from "./workflow-skill-reference";
 import { localSkillReplacementCandidates } from "./workflow-skill-replacement";
@@ -19,9 +21,12 @@ import {
 import {
   WORKFLOW_NODE_KINDS,
   isWorkflowPromptInactivity,
+  workflowAgentChecklistIssue,
   workflowAgentCompletionIssues,
   workflowAgentConfigHasHandoffKey,
+  workflowAgentConfigVersionAtLeast,
   workflowAgentFailureBlockIssue,
+  isWorkflowAgentConfigVersionSupported,
   type DemoWorkflow,
 } from "@ora/workflow-mock";
 
@@ -139,18 +144,12 @@ function agentConfigImportIssue(
   const version = config.schemaVersion;
   if (
     version !== undefined &&
-    version !== 3 &&
-    version !== 4 &&
-    version !== 5 &&
-    version !== 6 &&
-    version !== 7 &&
-    version !== 8 &&
-    version !== 9
+    !isWorkflowAgentConfigVersionSupported(version)
   ) {
-    return `unsupported agentConfig.schemaVersion ${String(version)}; supported versions are 3 through 9`;
+    return `unsupported agentConfig.schemaVersion ${String(version)}; supported versions are 3 through 10`;
   }
   if (workflowAgentConfigHasHandoffKey(config)) {
-    if (version !== 6 && version !== 7 && version !== 8 && version !== 9) {
+    if (!workflowAgentConfigVersionAtLeast(version, 6)) {
       return "agentConfig.handoff requires agentConfig.schemaVersion 6";
     }
     if (typeof config.handoff !== "boolean") {
@@ -161,14 +160,13 @@ function agentConfigImportIssue(
   if (completionIssues.length > 0) {
     return completionIssues[0]!;
   }
+  const checklistIssue = workflowAgentChecklistIssue(config, scope);
+  if (checklistIssue !== null) {
+    return checklistIssue;
+  }
   if (
     config.completion != null &&
-    version !== 4 &&
-    version !== 5 &&
-    version !== 6 &&
-    version !== 7 &&
-    version !== 8 &&
-    version !== 9
+    !workflowAgentConfigVersionAtLeast(version, 4)
   ) {
     return "agentConfig.completion requires agentConfig.schemaVersion 4";
   }
@@ -181,12 +179,7 @@ function agentConfigImportIssue(
   if (
     (config.completionSignal != null ||
       config.autoAcceptAgentCompletion != null) &&
-    version !== 4 &&
-    version !== 5 &&
-    version !== 6 &&
-    version !== 7 &&
-    version !== 8 &&
-    version !== 9
+    !workflowAgentConfigVersionAtLeast(version, 4)
   ) {
     return "agentConfig completion fields require agentConfig.schemaVersion 4";
   }
@@ -291,6 +284,7 @@ export function parseWorkflowImportFile(
     skillDigests: workflowSkillDigests(value),
     workflow: {
       ...(graph as unknown as DemoWorkflow),
+      graphExtensions: workflowGraphExtensions(value, graph, true),
       name: value.name,
       id: typeof value.id === "string" ? value.id : "",
       description:
@@ -315,8 +309,12 @@ export function serializeWorkflowExport(
   skillDigests: Readonly<Record<string, string>>,
 ): string {
   const graphDocument: unknown = JSON.parse(serializeWorkflowGraph(workflow));
+  // Keep the graph codec's envelope: Loop containers carry top-level `schemaVersion: 2`, and
+  // `failBranch` graphs carry a v3 wrapper with that version inside `graph`. Rebuilding from
+  // `workflow` instead would drop the version the import parser requires.
   const document =
-    isRecord(graphDocument) && graphDocument.schemaVersion === 3
+    isRecord(graphDocument) &&
+    (graphDocument.schemaVersion === 3 || Array.isArray(graphDocument.nodes))
       ? {
           ...graphDocument,
           name: workflow.name,
@@ -324,9 +322,7 @@ export function serializeWorkflowExport(
           description: workflow.description,
           updatedAt: workflow.updatedAt,
         }
-      : isRecord(graphDocument) && Array.isArray(graphDocument.nodes)
-        ? { ...workflow, nodes: graphDocument.nodes }
-        : workflow;
+      : workflow;
   const write = (value: object) => `${JSON.stringify(value, null, 2)}\n`;
   const complete = write(withSkillDigests(document, skillDigests));
   return new TextEncoder().encode(complete).length > MAX_WORKFLOW_IMPORT_BYTES
@@ -386,6 +382,7 @@ export function collectWorkflowDependencies(
   plugins: readonly InstalledPlugin[],
   skills: readonly Skill[],
   retiredSkillIds: readonly string[] = [],
+  localSkillNames: Readonly<Record<string, string>> = {},
 ): WorkflowDependency[] {
   const pluginsById = new Map(
     plugins
@@ -452,16 +449,27 @@ export function collectWorkflowDependencies(
         );
         if (
           resolved.status === "missing" &&
-          binding.skillId.startsWith("local:")
+          (binding.skillId.startsWith("local:") ||
+            retiredLocalSkillName(
+              binding.skillId,
+              retiredSkillIds,
+              localSkillNames,
+            ) !== null)
         ) {
           const replacements = localSkillReplacementCandidates(
             binding.skillId,
             skills,
             retiredSkillIds,
+            localSkillNames,
           );
           // The author used a local Skill, so a same-named marketplace result may be unrelated.
           return {
-            label: localSkillReferenceName(binding.skillId) ?? binding.skillId,
+            label:
+              localSkillNameForReference(
+                binding.skillId,
+                retiredSkillIds,
+                localSkillNames,
+              ) ?? binding.skillId,
             status: "missing",
             ...(replacements.length === 0
               ? { fix: "importSkill" }
@@ -559,6 +567,8 @@ export function importPublishVersion(
 
 /** Graph envelope fields a published snapshot contributes to an export document. */
 interface WorkflowExportEnvelope {
+  stageLayout?: unknown;
+  graphExtensions?: DemoWorkflow["graphExtensions"];
   nodes: readonly unknown[];
   edges: readonly unknown[];
   viewport: DemoWorkflow["viewport"];
@@ -602,6 +612,8 @@ export function workflowExportDocument(
           name: workflow.name,
           description: snapshot.description ?? workflow.description,
           updatedAt: workflow.updatedAt,
+          stageLayout: snapshot.stageLayout,
+          graphExtensions: snapshot.graphExtensions,
           viewport: snapshot.viewport,
           nodes: snapshot.nodes as DemoWorkflow["nodes"],
           edges: snapshot.edges as DemoWorkflow["edges"],

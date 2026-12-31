@@ -9,8 +9,8 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use crate::outbound::OrderedSender;
 use serde_json::{Map, Value, json};
-use tokio::sync::mpsc;
 
 use ora_plugin_protocol::JSON_RPC_VERSION;
 
@@ -110,7 +110,7 @@ impl HostRequestHandler for NoHostRequests {
 /// dropped silently: the plugin that asked is gone too.
 pub(crate) async fn serve_request<H: HostRequestHandler>(
     handler: Arc<H>,
-    writer_tx: mpsc::Sender<Value>,
+    writer_tx: OrderedSender<Value>,
     request_id: Value,
     method: String,
     params: Value,

@@ -20,6 +20,7 @@ describe("useAvailablePlugins", () => {
       version: "1.2.0",
       description: "Weather plugin",
       logo: null,
+      updateStatus: "not_installed",
       compatibility: "compatible",
     });
     const { result, queryClient } = renderHookWithClient(

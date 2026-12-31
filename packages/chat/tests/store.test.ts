@@ -998,6 +998,7 @@ test("marks the turn as retrying and interrupts the stalled attempt's tools", as
   };
   assert.deepEqual(observedDuringRetry, {
     id: "local",
+    sentLocally: true,
     userMessage: {
       kind: "message",
       id: "local",
@@ -1017,6 +1018,7 @@ test("marks the turn as retrying and interrupts the stalled attempt's tools", as
   const [turn] = store.getState().conversations["ora-1"]!.turns;
   assert.deepEqual(turn, {
     id: "local",
+    sentLocally: true,
     userMessage: {
       kind: "message",
       id: "local",
@@ -1074,6 +1076,7 @@ test("marks the retry exhausted when the backend times out after re-sending", as
   const [turn] = store.getState().conversations["ora-1"]!.turns;
   assert.deepEqual(turn, {
     id: "local",
+    sentLocally: true,
     userMessage: {
       kind: "message",
       id: "local",
@@ -1969,6 +1972,7 @@ test("aborting a prompt retains the partial response and marks the turn cancelle
   assert.deepEqual(conversation?.turns, [
     {
       id: "id-1",
+      sentLocally: true,
       userMessage: {
         kind: "message",
         id: "id-1",
@@ -2086,6 +2090,7 @@ test("settles active tools when the provider completes with a cancelled stop rea
 
   assert.deepEqual(store.getState().conversations["ora-1"]?.turns[0], {
     id: "id-1",
+    sentLocally: true,
     userMessage: {
       kind: "message",
       id: "id-1",
@@ -2216,6 +2221,7 @@ test("omits response duration when session preparation fails", async () => {
 
   assert.deepEqual(store.getState().conversations["ora-1"]?.turns[0], {
     id: "turn",
+    sentLocally: true,
     userMessage: {
       kind: "message",
       id: "turn",
@@ -2269,6 +2275,7 @@ test("omits response duration when startup is stopped during preparation", async
   assert.equal(prompted, false);
   assert.deepEqual(store.getState().conversations["ora-1"]?.turns[0], {
     id: "turn",
+    sentLocally: true,
     userMessage: {
       kind: "message",
       id: "turn",
@@ -2492,6 +2499,7 @@ test("rolls back staged load updates when replay fails before completion", async
       lastTurnTokens: { status: "none" },
     },
     error: "load failed",
+    errorSource: "load",
   });
 });
 
@@ -2546,6 +2554,7 @@ test("adopts the agent's answer to a model selection over the requested value", 
       lastTurnTokens: { status: "none" },
     },
     error: null,
+    errorSource: undefined,
   });
 });
 
@@ -2588,6 +2597,7 @@ test("reports an unreachable model selection instead of silently keeping the old
       lastTurnTokens: { status: "none" },
     },
     error: "session is gone",
+    errorSource: "action",
   });
 });
 
@@ -2722,6 +2732,42 @@ function sessionStoppedError(): RemoteContractError {
     null,
   );
 }
+
+test("a cancelled admission ends the pending turn without reattaching or resending", async () => {
+  let loads = 0;
+  let prompts = 0;
+  const client: ChatSessionClient = {
+    load: () => {
+      loads += 1;
+      return events<LoadSessionEvent>([{ type: "completed" }]);
+    },
+    prompt: () => {
+      prompts += 1;
+      throw new RemoteContractError(
+        {
+          code: "prompt_cancelled",
+          params: {},
+          requestId: "00000000-0000-4000-8000-000000000000",
+        },
+        null,
+      );
+    },
+    respondToPermission: async () => ({}),
+    getOptions: async () => ({ configOptions: null }),
+    setConfig: async () => ({ configOptions: [] }),
+  };
+  let nextId = 0;
+  const store = createChatStore(client, {
+    createId: () => `local-${++nextId}`,
+    now: () => 42,
+  });
+  await store.getState().loadSession("ora-1");
+  await store.getState().sendMessage({ oraSessionId: "ora-1", text: "hello" });
+  const conversation = store.getState().conversations["ora-1"]!;
+  assert.deepEqual({ loads, prompts }, { loads: 1, prompts: 1 });
+  assert.equal(conversation.error, null);
+  assert.equal(conversation.turns[0]?.status, "cancelled");
+});
 
 test("re-attaches and retries once when the route died before the prompt was accepted", async () => {
   let loads = 0;
@@ -2980,7 +3026,10 @@ test("tracks activeTurnId across live prompt and load follow streams and clears 
   );
   releaseLoad();
   await loading;
-  assert.equal(store.getState().conversations["ora-1"]?.activeTurnId, undefined);
+  assert.equal(
+    store.getState().conversations["ora-1"]?.activeTurnId,
+    undefined,
+  );
 
   const sending = store
     .getState()
@@ -2992,7 +3041,10 @@ test("tracks activeTurnId across live prompt and load follow streams and clears 
   );
   releasePrompt();
   await sending;
-  assert.equal(store.getState().conversations["ora-1"]?.activeTurnId, undefined);
+  assert.equal(
+    store.getState().conversations["ora-1"]?.activeTurnId,
+    undefined,
+  );
 });
 
 test("loadSessionConversation treats turn_started as a live boundary, not completion", async () => {
@@ -3011,4 +3063,114 @@ test("loadSessionConversation treats turn_started as a live boundary, not comple
     () => loadSessionConversation(truncatedClient, "ora-1"),
     /agent session load ended before completion/,
   );
+});
+
+test("only a successful or expired permission reply retires its request before the turn ends", async () => {
+  const ready = gate();
+  const finish = gate();
+  const store = createChatStore({
+    load: () => events<LoadSessionEvent>([{ type: "completed" }]),
+    prompt: () => ({
+      async *[Symbol.asyncIterator]() {
+        for (const id of ["answered", "expired", "retry"]) {
+          yield {
+            type: "permission_request",
+            permissionRequestId: id,
+            toolCall: { toolCallId: id, title: "Run" },
+            options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+          } satisfies PromptSessionEvent;
+        }
+        ready.resolve();
+        await finish.promise;
+        yield {
+          type: "completed",
+          stopReason: "end_turn",
+        } satisfies PromptSessionEvent;
+      },
+    }),
+    respondToPermission: async ({ permissionRequestId }) => {
+      if (permissionRequestId === "retry") throw new Error("offline");
+      if (permissionRequestId === "expired")
+        throw new RemoteContractError(
+          {
+            code: "permission_request_not_pending",
+            params: {},
+            requestId: "00000000-0000-4000-8000-000000000000",
+          },
+          null,
+        );
+      return {};
+    },
+    getOptions: async () => ({ configOptions: null }),
+    setConfig: async () => ({ configOptions: [] }),
+  });
+  const sending = store
+    .getState()
+    .sendMessage({ oraSessionId: "session", text: "hello" });
+  await ready.promise;
+  const respond = (id: string) =>
+    store.getState().respondToPermission("session", id, "allow");
+  const ids = () =>
+    store
+      .getState()
+      .conversations.session?.pendingPermissions.map(
+        (item) => item.permissionRequestId,
+      );
+  await respond("answered");
+  assert.deepEqual(ids(), ["expired", "retry"]);
+  await assert.rejects(respond("expired"), RemoteContractError);
+  await assert.rejects(respond("retry"), /offline/);
+  assert.deepEqual(ids(), ["retry"]);
+  finish.resolve();
+  await sending;
+  assert.deepEqual(ids(), []);
+});
+
+test("loading a live turn never restores answered requests or retains them past turn_ended", async () => {
+  const next = gate();
+  const end = gate();
+  const finish = gate();
+  const permission = (permissionRequestId: string) =>
+    ({
+      type: "permission_request",
+      permissionRequestId,
+      toolCall: { toolCallId: permissionRequestId },
+      options: [],
+    }) satisfies LoadSessionEvent;
+  const store = createChatStore({
+    load: async function* () {
+      yield textEvent("user_message_chunk", "hello", "user");
+      yield permission("first");
+      await next.promise;
+      yield textEvent("agent_message_chunk", "working", "agent");
+      yield permission("second");
+      await end.promise;
+      yield { type: "turn_ended", stopReason: "end_turn" } as const;
+      await finish.promise;
+      yield { type: "completed" } as const;
+    },
+    prompt: () => events<PromptSessionEvent>([]),
+    respondToPermission: async () => ({}),
+    getOptions: async () => ({ configOptions: null }),
+    setConfig: async () => ({ configOptions: [] }),
+  });
+  const loading = store.getState().loadSession("ora-1");
+  await conversationReaches(
+    store,
+    (c) => c.pendingPermissions.length === 1 && c.isResponding,
+  );
+  await store.getState().respondToPermission("ora-1", "first", "allow");
+  next.resolve();
+  await conversationReaches(store, (c) =>
+    c.pendingPermissions.some((item) => item.permissionRequestId === "second"),
+  );
+  const pending = () =>
+    store.getState().conversations["ora-1"]!.pendingPermissions;
+  assert.deepEqual(pending(), [permission("second")]);
+  end.resolve();
+  await conversationReaches(store, (c) => !c.isResponding);
+  assert.deepEqual(pending(), []);
+  finish.resolve();
+  await loading;
+  assert.deepEqual(pending(), []);
 });

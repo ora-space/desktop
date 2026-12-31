@@ -340,6 +340,24 @@ describe("RunActInspector failure kinds that are never retried", () => {
     };
   }
 
+  it("warns that a bound prompt may already have run", async () => {
+    renderInspector(
+      {
+        ...failedWith(false),
+        effectiveExecutor: {
+          agentCli: AGENT_REF.opencode,
+          modelId: "deepseek/deepseek-v4-pro",
+        },
+      },
+      { runStatus: "failed" },
+    );
+    await settled();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "指令可能已发送，不再自动重试",
+    );
+    expect(screen.queryByText(NOT_RETRIED)).toBeNull();
+  });
+
   it("explains the immediate failure when the node's retry policy is on", async () => {
     const { unmount } = renderInspector(failedWith(false), {
       runStatus: "failed",
