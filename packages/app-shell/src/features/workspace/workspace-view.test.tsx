@@ -669,7 +669,17 @@ describe("WorkspaceView", () => {
     },
   );
 
-  it.each(["matching", "mismatch", "restart", "stopped"])(
+  it.each([
+    "matching",
+    "mismatch",
+    "restart",
+    "stopped",
+    "default",
+    "mode only",
+    "load failed",
+    "reconnect",
+    "config pending",
+  ])(
     "requires an explicit real model after a managed model mismatch (%s)",
     async (scenario) => {
       const user = userEvent.setup();
@@ -681,10 +691,40 @@ describe("WorkspaceView", () => {
           category: "model",
           type: "select",
           currentValue: "B",
-          options: [{ value: "B", name: "Real model B" }],
+          options: [
+            { value: "B", name: "Real model B" },
+            ...(scenario === "config pending"
+              ? [{ value: "C", name: "Real model C" }]
+              : []),
+          ],
         },
       ];
       const initial = scenario === "matching" ? "B" : "A";
+      const noModels = ["default", "mode only", "load failed"].includes(
+        scenario,
+      );
+      if (noModels)
+        state.configOptions =
+          scenario === "mode only"
+            ? [
+                {
+                  id: "mode",
+                  name: "Mode",
+                  category: "mode",
+                  type: "select",
+                  currentValue: "chat",
+                  options: [{ value: "chat", name: "Chat" }],
+                },
+              ]
+            : [];
+      let finishLoad!: () => void;
+      const loading = new Promise<void>((resolve) => {
+        finishLoad = resolve;
+      });
+      const setConfig = vi.fn(async () => {
+        if (scenario === "config pending") await loading;
+        return {};
+      });
       useAgentModelPreferenceStore
         .getState()
         .rememberModel(AGENT_REF.opencode, initial);
@@ -695,6 +735,7 @@ describe("WorkspaceView", () => {
       const starts: (string | null)[] = [];
       const client = createTestClient({
         ...base,
+        setSessionConfig: setConfig,
         listManaged: async () => ({
           chats: [...chats],
           permissions: [],
@@ -723,6 +764,11 @@ describe("WorkspaceView", () => {
           return response;
         },
         loadSession: async function* () {
+          if (noModels) {
+            await loading;
+            if (scenario === "load failed")
+              throw new Error("failed to load real options");
+          }
           if (state.sessions[0]?.status === "stopped") {
             yield { type: "completed" as const };
             return;
@@ -738,6 +784,33 @@ describe("WorkspaceView", () => {
         },
         promptSession: async function* (request) {
           prompts.push(request);
+          if (scenario === "reconnect" && prompts.length === 1) {
+            state.configOptions = [
+              {
+                id: "model",
+                name: "Model",
+                category: "model",
+                type: "select",
+                currentValue: "C",
+                options: [{ value: "C", name: "Real model C" }],
+              },
+            ];
+            yield {
+              type: "session_update" as const,
+              update: {
+                sessionUpdate: "config_option_update" as const,
+                configOptions: state.configOptions,
+              },
+            };
+            throw new RemoteContractError(
+              {
+                code: "agent_model_discovery_failed",
+                params: {},
+                requestId: "00000000-0000-4000-8000-000000000001",
+              },
+              null,
+            );
+          }
           chats[0] = { ...chats[0]!, delivery: "accepted" };
           yield* real.session.prompt(request);
         },
@@ -788,9 +861,13 @@ describe("WorkspaceView", () => {
           );
         };
         await verifyGate();
-        if (scenario === "restart" || scenario === "stopped") {
+        if (
+          scenario === "restart" ||
+          scenario === "stopped" ||
+          scenario === "reconnect"
+        ) {
           view.unmount();
-          if (scenario === "stopped") state.sessions[0]!.status = "stopped";
+          if (scenario !== "restart") state.sessions[0]!.status = "stopped";
           useWorkspaceSelectionStore.getState().clearSelection();
           usePendingAgentStore.setState({
             selections: {},
@@ -802,22 +879,89 @@ describe("WorkspaceView", () => {
           mount();
           await verifyGate();
         }
-        await user.click(
-          await screen.findByRole("button", { name: /选择模型|Select model/ }),
-        );
-        await user.click(
-          await screen.findByRole("menuitem", { name: "Real model B" }),
-        );
+        const choose = async (name: string) => {
+          await user.click(
+            await screen.findByRole("button", {
+              name: /选择模型|Select model/,
+            }),
+          );
+          await user.click(await screen.findByRole("menuitem", { name }));
+          expect(setConfig).toHaveBeenCalledTimes(
+            scenario === "config pending" ? 1 : 0,
+          );
+        };
+        if (scenario === "config pending") {
+          await choose("Real model C");
+          await user.click(
+            await screen.findByRole("button", {
+              name: /选择模型|Select model/,
+            }),
+          );
+          const current = await screen.findByRole("menuitem", {
+            name: "Real model B",
+          });
+          expect(current).toHaveAttribute("aria-disabled", "true");
+          await user.keyboard("{Escape}");
+          await verifyGate();
+          await act(async () => finishLoad());
+        }
+        if (noModels) {
+          const name = /使用 Agent 默认模型|Use Agent default model/;
+          expect(
+            screen.queryByRole("button", { name }),
+          ).not.toBeInTheDocument();
+          await act(async () => finishLoad());
+          if (scenario === "load failed") {
+            expect(
+              screen.queryByRole("button", { name }),
+            ).not.toBeInTheDocument();
+            await verifyGate();
+            return;
+          }
+          await user.click(await screen.findByRole("button", { name }));
+          expect(prompts).toHaveLength(0);
+        } else await choose("Real model B");
         await waitFor(() => expect(send()).toBeEnabled());
         await user.click(send());
+        if (scenario === "reconnect") {
+          await waitFor(() =>
+            expect(composerText(screen.getByRole("textbox"))).toBe(
+              "keep this draft",
+            ),
+          );
+          expect(
+            Object.values(usePendingAgentStore.getState().models),
+          ).not.toContain("B");
+          await user.type(screen.getByRole("textbox"), "{Enter}");
+          expect(prompts).toHaveLength(1);
+          expect(prompts[0]).toMatchObject({
+            model: "B",
+            sessionId: "s1",
+            managedIntentId: id,
+          });
+          expect(useDraftSessionsStore.getState().drafts[0]?.text).toBe(
+            "keep this draft",
+          );
+          await choose("Real model C");
+          await user.click(send());
+        }
       }
-      await waitFor(() => expect(prompts).toHaveLength(1));
-      expect(prompts[0]).toMatchObject({
+      await waitFor(() =>
+        expect(prompts).toHaveLength(scenario === "reconnect" ? 2 : 1),
+      );
+      expect(prompts.at(-1)).toMatchObject({
         sessionId: "s1",
         managedIntentId: id,
       });
-      expect(JSON.stringify(prompts[0]?.prompt)).toContain("keep this draft");
-      if (scenario !== "matching") expect(prompts[0]?.model).toBe("B");
+      expect(JSON.stringify(prompts.at(-1)?.prompt)).toContain(
+        "keep this draft",
+      );
+      expect(prompts.at(-1)?.model).toBe(
+        noModels ? undefined : scenario === "reconnect" ? "C" : "B",
+      );
+      expect(setConfig).toHaveBeenCalledTimes(
+        scenario === "config pending" ? 1 : 0,
+      );
       expect(starts).toEqual([initial]);
       await waitFor(() =>
         expect(useDraftSessionsStore.getState().drafts).toHaveLength(0),

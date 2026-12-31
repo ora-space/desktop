@@ -1736,6 +1736,7 @@ export function Composer({
           >
             {(allowDocuments || showModelSelector) && (
               <ModelSelector
+                managed={managed}
                 hidden={!showModelSelector}
                 onVisionTarget={allowDocuments ? setVisionTarget : undefined}
                 disabled={modelSelectorDisabled}
