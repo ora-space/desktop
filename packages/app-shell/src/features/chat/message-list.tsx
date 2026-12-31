@@ -23,10 +23,7 @@ import { useConversationNavigation } from "./conversation-navigation";
 import type { ChatModelChange, ChatTurn } from "@ora/chat";
 import { useTaskWorkspace } from "../../state/hooks/use-task-workspace";
 import { useWorkspaceCwd } from "../../state/hooks/use-workspace-cwd";
-import {
-  collectCumulativeArtifactIndices,
-  type TurnArtifactCacheEntry,
-} from "./chat-link/artifact-index";
+import { useArtifactIndices } from "./chat-link/use-artifact-indices";
 import {
   ChatLinkContext,
   type ChatLinkContextValue,
@@ -96,18 +93,15 @@ export function MessageList({
   /** Select All must survive menu close: Base UI restores focus and drops the range. */
   const restoreSelectAllRef = useRef(false);
   const [menuHasSelection, setMenuHasSelection] = useState(false);
-  const [artifactCache] = useState(
-    () => new Map<string, TurnArtifactCacheEntry>(),
+  const embedded = conversationNavigation?.placement === "container";
+  const artifactIndices = useArtifactIndices(
+    turns,
+    taskId !== undefined || projectId !== undefined,
+    embedded,
   );
-  const artifactIndices = useMemo(
-    () => collectCumulativeArtifactIndices(turns, artifactCache),
-    [artifactCache, turns],
-  );
-  const artifactIndex = useMemo(
-    () => artifactIndices.at(-1) ?? { edited: [], referenced: [] },
-    [artifactIndices],
-  );
+  const artifactIndex = artifactIndices?.at(-1);
   const chatLinkValue = useMemo(() => {
+    if (!artifactIndex) return null;
     if (taskId !== undefined) {
       return { index: artifactIndex, taskId, cwd };
     }
@@ -142,7 +136,6 @@ export function MessageList({
     (sessionSetups.every((setup) => setup.turnIndex !== turns.length - 1) ||
       lastTurn?.responseStartedAt !== undefined) &&
     (!streamingBody || retrying);
-  const embedded = conversationNavigation?.placement === "container";
   const rows = useMemo(() => {
     const list = buildMessageListRows(
       turns,
@@ -248,10 +241,8 @@ export function MessageList({
 
   const chatLinkForTurn = useCallback(
     (turnIndex: number): ChatLinkContextValue | null => {
-      const turnIndexValue = artifactIndices[turnIndex] ?? {
-        edited: [],
-        referenced: [],
-      };
+      const turnIndexValue = artifactIndices?.[turnIndex];
+      if (!turnIndexValue) return null;
       if (taskId !== undefined) {
         return { index: turnIndexValue, taskId, cwd };
       }

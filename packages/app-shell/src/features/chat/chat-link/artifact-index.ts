@@ -125,6 +125,39 @@ function addUnknownPath(
   if (!edited.has(key) && !referenced.has(key)) unknown.set(key, path);
 }
 
+// The chat store replaces tool objects on updates. A weak key allows reopening
+// the same transcript without retaining discarded sessions or sharing by id.
+const outputs = new WeakMap<
+  ChatToolCall,
+  ReturnType<typeof collectToolOutputArtifacts>
+>();
+
+export function toolArtifacts(tool: ChatToolCall) {
+  let result = outputs.get(tool);
+  if (!result) {
+    result = collectToolOutputArtifacts(tool);
+    outputs.set(tool, result);
+  }
+  return result;
+}
+
+export function pendingToolOutputs(turns: ChatTurn[]): ChatToolCall[] {
+  const pending: ChatToolCall[] = [];
+  for (const turn of turns) {
+    for (const item of turn.items) {
+      if (
+        item.kind === "toolCall" &&
+        item.status !== "failed" &&
+        item.status !== "cancelled" &&
+        !outputs.has(item) &&
+        (item.content.length > 0 || item.rawOutput !== undefined)
+      )
+        pending.push(item);
+    }
+  }
+  return pending;
+}
+
 /** Collects edited and referenced paths for one turn without reading diff text. */
 export function collectTurnArtifactPaths(turn: ChatTurn): {
   edited: string[];
@@ -185,7 +218,7 @@ export function collectTurnArtifactPaths(turn: ChatTurn): {
         addUnknownPath(fallback, edited, referenced, unknown);
       }
     }
-    const outputArtifacts = collectToolOutputArtifacts(item);
+    const outputArtifacts = toolArtifacts(item);
     for (const outputPath of outputArtifacts.files) {
       const path = storedArtifactPath(outputPath);
       const key = path.toLowerCase();
