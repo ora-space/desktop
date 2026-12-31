@@ -138,6 +138,12 @@ describe("run overview canvas", () => {
     await user.click(screen.getByTitle("Review"));
     expect(await screen.findByTitle("1 · Review")).toHaveFocus();
     expect(onFocusNode).not.toHaveBeenCalled();
+    await user.click(screen.getByTitle("1 · Review"));
+    screen.getByTitle("Release").focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTitle("Release")).toHaveFocus();
+    await user.keyboard(" ");
+    expect(await screen.findByTitle("2 · Release")).toHaveFocus();
     await user.click(screen.getByTitle("2 · Release"));
     await user.click(screen.getByTitle("Agent B"));
     expect(onFocusNode).toHaveBeenCalledWith("body-b");
@@ -678,6 +684,15 @@ describe("stage details before dispatch", () => {
           </div>
         </AppI18nProvider>,
       );
+      const card = (await screen.findByTitle("1 · Build")).parentElement!;
+      if (selected) expect(card).toHaveTextContent("Not started 1");
+      else expect(card).not.toHaveTextContent("Not started");
+      if (scenario === "running")
+        expect(card).toHaveTextContent("Undetermined");
+      if (status === "cancelled" || status === "failed")
+        expect(card).toHaveTextContent(
+          appI18n.t("workflowRun.status." + status),
+        );
       await user.click(
         within(
           await screen.findByRole("navigation", { name: "Stage navigation" }),

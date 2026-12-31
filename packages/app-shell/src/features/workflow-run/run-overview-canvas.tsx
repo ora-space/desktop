@@ -4,7 +4,7 @@ import {
   useStageFold,
   type StageFold,
 } from "../workflow-editor/use-stage-fold";
-import { stageProgress } from "./stage-progress";
+import { showStageStatus, stageProgress } from "./stage-progress";
 import { runStatusTone } from "./run-status-style";
 import { StageProvider } from "../workflow-editor/workflow-stage-navigation";
 import { RunStageNavigation } from "./run-stage-navigation";
@@ -371,58 +371,80 @@ export function RunOverviewCanvas({
                   ) : null;
                 });
               const members = new Set(ids);
+              const notices = new Set<string>();
               const entries = (groups?.get(stage) ?? []).flatMap((g) =>
                 g.members
-                  .filter((m) => members.has(m.id))
+                  .filter((m) => {
+                    if (!members.has(m.id)) return false;
+                    if (g.uncertain)
+                      notices.add(t("workflowRun.stage.unknown"));
+                    if (showStageStatus(g, m.status)) return true;
+                    if (g.position.terminal)
+                      notices.add(
+                        t(runStatusTone(g.position.terminal).labelKey),
+                      );
+                    return false;
+                  })
                   .map((m) => ({ m, p: g.position })),
               );
               const statuses = [...new Set(entries.map((e) => e.m.status))];
-              return statuses.map((status) => {
-                const tone = runStatusTone(
-                  status === "skipped" ? "inactive" : status,
-                );
-                const label = t(
-                  status === "skipped"
-                    ? "workflowRun.stage.skipped"
-                    : status === "idle"
-                      ? "workflowRun.stage.unstarted"
-                      : tone.labelKey,
-                );
-                const positions = entries.filter((e) => e.m.status === status);
-                return (
-                  <details key={status} className="max-w-full">
-                    <summary
-                      className={"cursor-pointer rounded px-1 " + tone.badge}
-                    >
-                      {label} {positions.length}
-                    </summary>
-                    {positions.map(({ m, p }) => (
-                      <button
-                        type="button"
-                        key={JSON.stringify([m.id, p.owner, p.key])}
-                        className="block truncate underline"
-                        onClick={() =>
-                          onFocusNode(
-                            m.id,
-                            p.kind === "round" && p.established
-                              ? { kind: "loop", roundId: p.key }
-                              : p.kind === "item" && p.index !== undefined
-                                ? { kind: "iteration", iteration: p.index }
-                                : undefined,
-                          )
-                        }
-                      >
-                        {m.title}{" "}
-                        {p.owner
-                          ? t("workflowRun.stage." + p.kind) +
-                            " " +
-                            (p.index ?? "–")
-                          : ""}
-                      </button>
-                    ))}
-                  </details>
-                );
-              });
+              return (
+                <>
+                  {[...notices].map((label) => (
+                    <span key={label}>{label}</span>
+                  ))}
+                  {statuses.map((status) => {
+                    const tone = runStatusTone(
+                      status === "skipped" ? "inactive" : status,
+                    );
+                    const label = t(
+                      status === "skipped"
+                        ? "workflowRun.stage.skipped"
+                        : status === "idle"
+                          ? "workflowRun.stage.unstarted"
+                          : tone.labelKey,
+                    );
+                    const positions = entries.filter(
+                      (e) => e.m.status === status,
+                    );
+                    return (
+                      <details key={status} className="max-w-full">
+                        <summary
+                          className={
+                            "cursor-pointer rounded px-1 " + tone.badge
+                          }
+                        >
+                          {label} {positions.length}
+                        </summary>
+                        {positions.map(({ m, p }) => (
+                          <button
+                            type="button"
+                            key={JSON.stringify([m.id, p.owner, p.key])}
+                            className="block truncate underline"
+                            onClick={() =>
+                              onFocusNode(
+                                m.id,
+                                p.kind === "round" && p.established
+                                  ? { kind: "loop", roundId: p.key }
+                                  : p.kind === "item" && p.index !== undefined
+                                    ? { kind: "iteration", iteration: p.index }
+                                    : undefined,
+                              )
+                            }
+                          >
+                            {m.title}{" "}
+                            {p.owner
+                              ? t("workflowRun.stage." + p.kind) +
+                                " " +
+                                (p.index ?? "–")
+                              : ""}
+                          </button>
+                        ))}
+                      </details>
+                    );
+                  })}
+                </>
+              );
             }}
           >
             <RunStageNavigation
