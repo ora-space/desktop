@@ -1116,20 +1116,14 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
           ? original.intentId
           : null;
       if (intentId) {
-        const fresh = await managed.refetch();
+        // A failed read retains stale "created" data. Retry only the status
+        // lookup before restoring potentially delivered text to the composer.
+        const status = await managed.refetch();
+        const fresh = status.isError ? await managed.refetch() : status;
         const delivery = fresh.data?.chats.find(
           (chat) => chat.intentId === intentId,
         )?.delivery;
-        if (delivery === "unknown" || delivery === "acknowledged") {
-          // Acknowledgement unlocks a new message, never a retry of this pick.
-          if (session && modelReview && pickedModel) {
-            const key = pendingModelKey(selection, session.agentRef);
-            const pending = usePendingAgentStore.getState();
-            if (pending.models[key] === pickedModel)
-              pending.clearPendingModel(key);
-          }
-          return;
-        }
+        if (delivery === "unknown" || delivery === "acknowledged") return;
       }
       throw error;
     }

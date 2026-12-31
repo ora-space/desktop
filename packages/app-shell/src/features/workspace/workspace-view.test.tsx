@@ -674,6 +674,7 @@ describe("WorkspaceView", () => {
     "retry",
     "retry after restart",
     "retry then unknown",
+    "retry then unknown after refresh",
     "mismatch",
     "restart",
     "stopped",
@@ -737,6 +738,8 @@ describe("WorkspaceView", () => {
       const chats: ManagedChatInfo[] = [];
       const prompts: PromptSessionRequest[] = [];
       const starts: (string | null)[] = [];
+      const delayed = scenario === "retry then unknown after refresh";
+      let failedRefresh = false;
       const client = createTestClient({
         ...base,
         setSessionConfig: setConfig,
@@ -744,11 +747,17 @@ describe("WorkspaceView", () => {
           chats[0] = { ...chats[0]!, delivery: "acknowledged" };
           return {};
         },
-        listManaged: async () => ({
-          chats: [...chats],
-          permissions: [],
-          autoAllowSessionIds: [],
-        }),
+        listManaged: async () => {
+          if (delayed && chats[0]?.delivery === "unknown" && !failedRefresh) {
+            failedRefresh = true;
+            throw new Error("First delivery refresh failed");
+          }
+          return {
+            chats: [...chats],
+            permissions: [],
+            autoAllowSessionIds: [],
+          };
+        },
         startManaged: async ({ intentId, agentRef, model }) => {
           starts.push(model);
           const response = await real.session.start({
@@ -794,7 +803,10 @@ describe("WorkspaceView", () => {
           prompts.push(request);
           if (retry && prompts.length === 1)
             throw new Error("Agent disconnected before delivery");
-          if (scenario === "retry then unknown" && prompts.length === 2) {
+          if (
+            scenario.startsWith("retry then unknown") &&
+            prompts.length === 2
+          ) {
             chats[0] = { ...chats[0]!, delivery: "unknown" };
             throw new Error("Disconnected during delivery");
           }
@@ -1010,7 +1022,8 @@ describe("WorkspaceView", () => {
         scenario === "config pending" ? 1 : 0,
       );
       expect(starts).toEqual([initial]);
-      if (scenario === "retry then unknown") {
+      if (scenario.startsWith("retry then unknown")) {
+        if (delayed) await waitFor(() => expect(failedRefresh).toBe(true));
         await user.click(
           await screen.findByRole("button", {
             name: /已核对，继续聊天|I've checked, continue chatting/,
