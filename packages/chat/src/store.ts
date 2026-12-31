@@ -10,6 +10,7 @@ import {
   type SessionHistoryNotice,
   type SessionPermissionRequest,
 } from "@ora/contracts";
+import { createFollowUps, type FollowUpState } from "./follow-ups.ts";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type {
   ChatContent,
@@ -112,7 +113,7 @@ export interface PreparedSession {
   availableCommands: acp.AvailableCommand[];
 }
 
-export interface ChatState {
+export interface ChatState extends FollowUpState {
   conversations: Record<string, SessionConversation>;
   /** Registers a newly created provider session as an empty, already-loaded conversation. */
   initializeSession(oraSessionId: string): void;
@@ -550,7 +551,14 @@ export function createChatStore(
     return marked;
   };
 
-  const store = createStore<ChatState>((set, get) => ({
+  const followUps = createFollowUps(
+    (): ChatState => store.getState(),
+    (update) => store.setState(update),
+    (key) => operations.has(key),
+    createId,
+  );
+  const store: ChatStore = createStore<ChatState>((set, get) => ({
+    ...followUps.state,
     conversations: {},
 
     initializeSession: (oraSessionId) => {
@@ -800,6 +808,7 @@ export function createChatStore(
     },
 
     removeConversation: (oraSessionId) => {
+      followUps.forget(oraSessionId);
       set((state) => {
         if (!(oraSessionId in state.conversations)) return state;
         const next = { ...state.conversations };
@@ -1008,6 +1017,7 @@ export function createChatStore(
             error: message,
             errorSource: "action",
           }));
+          get().pauseQueue(key);
           operations.delete(key);
           updateConversation(set, key, (conversation) =>
             conversation.diagnostics?.provider
@@ -1046,6 +1056,7 @@ export function createChatStore(
             ...conversation,
             isResponding: false,
           }));
+          get().pauseQueue(key);
           operations.delete(key);
           updateConversation(set, key, (conversation) =>
             conversation.diagnostics?.provider
@@ -1081,6 +1092,7 @@ export function createChatStore(
       }));
 
       openOptionsStream(key);
+      let endedNormally = false;
       try {
         for await (const event of promptWithReattach(
           client,
@@ -1204,6 +1216,7 @@ export function createChatStore(
             clearPendingPermissions(set, key);
           } else {
             flushPendingTextChunk();
+            endedNormally = event.stopReason === "end_turn";
             usageCompleted = true;
             const completedAt = now();
             updateTurn(set, key, turnId, (current) =>
@@ -1243,6 +1256,7 @@ export function createChatStore(
           }
         }
       } catch (error) {
+        endedNormally = false;
         flushPendingTextChunk();
         if (isAbortError(error)) {
           updateTurn(set, key, turnId, (current) =>
@@ -1342,10 +1356,15 @@ export function createChatStore(
           isResponding: false,
           pendingPermissions: [],
         }));
+        if (endedNormally && !controller.signal.aborted) followUps.advance(key);
+        else get().pauseQueue(key);
       }
     },
 
-    stopGeneration: (oraSessionId) => operations.get(oraSessionId)?.abort(),
+    stopGeneration: (oraSessionId) => {
+      get().pauseQueue(oraSessionId);
+      operations.get(oraSessionId)?.abort();
+    },
 
     respondToPermission: async (
       oraSessionId,
@@ -1389,9 +1408,10 @@ export function createChatStore(
 
     clearAll: () => {
       optionsSync.clear();
-      set({ conversations: {} });
+      set({ conversations: {}, queues: {} });
     },
     dispose: () => {
+      set({ queues: {} });
       operations.forEach((controller) => controller.abort());
       operations.clear();
       optionsSync.clear();
