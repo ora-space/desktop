@@ -219,55 +219,17 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     && permissions.pending.is_empty()
                     && self.turn_cancel.deadline().is_none(),
             );
-            // At expiry, drain only the inputs already ready at the boundary. A flowing
-            // queue of unrelated notifications must not postpone a timeout indefinitely.
-
-            let input = if let Some(response) = driver.terminal() {
-                Some(ActiveInput::Event(SessionEvent::Response(response)))
-            } else if let Some(stop) = priority_stop.take() {
-                Some(stop)
-            } else if let Some(deadline) = liveness.wait_deadline() {
-                let boundary = input_state.boundary_deadline().unwrap_or(deadline);
-                if tokio::time::Instant::now() >= boundary {
-                    let next = input_state.at_wait_deadline(
-                        boundary,
-                        &mut channel.events,
-                        &mut channel.controls,
-                        &mut self.commands,
-                        &self.turn_cancel,
-                    );
-                    if next.is_none() && boundary != deadline {
-                        input_state.clear_wait_boundary();
-                        continue;
-                    }
-                    next
-                } else if self.turn_cancel.deadline().is_none()
-                    && let Some(permission) = permissions.take_deferred()
-                {
-                    Some(ActiveInput::Event(SessionEvent::Permission(permission)))
-                } else {
-                    tokio::select! {
-                        biased;
-                        () = tokio::time::sleep_until(deadline) => continue,
-                        input = input_state.recv(&mut channel.events, &mut channel.controls, &mut self.commands) => Some(input),
-                        wake = driver.wait() => {
-                            driver.dispatch(wake, &client, self.provider_session_id(), &self.turn_cancel).await;
-                            if driver.sent { liveness.forbid_retry(); }
-                            continue;
-                        },
-                    }
-                }
-            } else {
-                tokio::select! {
-                    () = liveness.wait(), if inactivity_policy == PromptInactivityPolicy::Timeout => None,
-                    input = input_state.recv(&mut channel.events, &mut channel.controls, &mut self.commands) => Some(input),
-                    wake = driver.wait() => {
-                        driver.dispatch(wake, &client, self.provider_session_id(), &self.turn_cancel).await;
-                        if driver.sent { liveness.forbid_retry(); }
-                        continue;
-                    },
-                }
-            };
+            let input = self
+                .next_prompt_input(
+                    &mut channel,
+                    &mut input_state,
+                    &mut permissions,
+                    &mut driver,
+                    &mut liveness,
+                    inactivity_policy,
+                    &mut priority_stop,
+                )
+                .await;
             let Some(input) = input else {
                 drop(steering.take());
                 driver.advertise(None);
@@ -809,6 +771,8 @@ mod entry;
 mod failure;
 #[path = "actor_prompt/follow.rs"]
 mod follow;
+#[path = "actor_prompt/input.rs"]
+mod input;
 #[path = "actor_prompt/skills.rs"]
 mod skills;
 #[path = "actor_prompt/stale_load.rs"]

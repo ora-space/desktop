@@ -28,7 +28,7 @@ import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import { useChatStore } from "../../chat-store-context";
 import type { AgentReadiness } from "../../state/hooks/use-target-agent-readiness";
-import { useSteering } from "../chat/use-steering";
+import { useSteering } from "./use-steering";
 import { ChatView } from "../chat/chat-view";
 import { BranchBar } from "../chat/branch-bar";
 import { inheritedTurnCount } from "../chat/branch-helpers";
