@@ -44,6 +44,7 @@ import {
   useWorkspaceDiff,
 } from "../../state/hooks/use-workspace-diff";
 import { useWorkspaceStatus } from "../../state/hooks/use-workspace-status";
+import { isAbsoluteWorkspacePath } from "../../lib/workspace-path";
 import { useWorkspaceGitAvailability } from "../../state/hooks/use-workspace-git";
 import { TaskDiffNotGitState } from "./task-diff-not-git";
 import { TaskDiffLargeChanges } from "./task-diff-large-changes";
@@ -54,7 +55,7 @@ import {
   parseTaskDiffSegment,
   splitPatchSegments,
 } from "./task-diff-data";
-import { diffFilePath } from "./task-diff-file-tree-utils";
+import { diffFilePath, requestedDiffFile } from "./task-diff-file-tree-utils";
 import { MemoizedTaskDiffFile, type TaskDiffFileProps } from "./task-diff-file";
 import { TaskDiffFileTree } from "./task-diff-file-tree";
 import { TaskGitActions } from "./task-git-actions";
@@ -63,7 +64,7 @@ import {
   animatePanelWidth,
   cancelPanelWidthAnimation,
 } from "../../lib/panel-motion";
-import { pathsMatchForWorkspace } from "../../lib/workspace-path";
+
 import {
   fileNavigationLocation,
   type FileNavigationLocation,
@@ -139,6 +140,8 @@ export interface TaskDiffFileRequest {
   /** Restoring a selection must never navigate away from Changes. */
   restore?: boolean;
   path: string;
+  /** Explicit chat links are relative to the project, saved Git selections to the checkout. */
+  workspaceRelative?: boolean;
   requestId: number;
   line?: number;
   /** Inclusive end of a cited range; omitted for a single-line jump. */
@@ -175,10 +178,10 @@ export function TaskDiffView({
   hasBaseline,
   viewType,
   fileTreeOpen,
-  fileRequest,
+  fileRequest: navigationRequest,
   toolbar,
   onFileTreeOpenChange,
-  onFileNotFound,
+  onFileNotFound: openWorkspaceFile,
   onPreviewPathChange,
 }: TaskDiffViewProps) {
   const { i18n, t } = useTranslation();
@@ -204,6 +207,33 @@ export function TaskDiffView({
     gitReadsEnabled && !fileMode,
   );
   const statusQuery = useWorkspaceStatus(workspaceId, gitReadsEnabled);
+  const prefix = statusQuery.data?.workspacePrefix;
+  // A failed initial status read leaves the project prefix unknown. Keep
+  // the link pending until retry instead of matching a same-named root file.
+  const awaitingPrefix =
+    gitReadsEnabled && !hasBaseline && statusQuery.data === undefined;
+  const fileRequest = useMemo(() => {
+    if (
+      !navigationRequest?.workspaceRelative ||
+      isAbsoluteWorkspacePath(navigationRequest.path)
+    )
+      return navigationRequest;
+    if (awaitingPrefix) return undefined;
+    if (!prefix) return navigationRequest;
+    const relative = navigationRequest.path
+      .replaceAll("\\", "/")
+      .replace(/^\.\//, "");
+    return { ...navigationRequest, path: prefix + "/" + relative };
+  }, [navigationRequest, prefix, awaitingPrefix]);
+  const onFileNotFound = useMemo(() => {
+    if (!prefix || !openWorkspaceFile) return openWorkspaceFile;
+    const base = prefix + "/";
+    return (path: string, location?: FileNavigationLocation) => {
+      if (path.startsWith(base))
+        openWorkspaceFile(path.slice(base.length), location);
+      else if (isAbsoluteWorkspacePath(path)) openWorkspaceFile(path, location);
+    };
+  }, [openWorkspaceFile, prefix]);
   // A disabled diff query never reports loading, so a list still being checked must count too,
   // or a chat jump would resolve against an empty patch and bounce to Files.
   const diffPending = diffQuery.isLoading || gitAvailability === "checking";
@@ -388,15 +418,11 @@ export function TaskDiffView({
       ? (files.find((file) => diffFilePath(file) === activeFilePath) ?? null)
       : null;
 
-  const requestedFilePath = useMemo(
-    () =>
-      fileRequest === undefined
-        ? undefined
-        : filePaths.find((path) =>
-            pathsMatchForWorkspace(fileRequest.path, path),
-          ),
-    [filePaths, fileRequest],
-  );
+  const requestedFilePath = useMemo(() => {
+    if (!fileRequest) return undefined;
+    const match = requestedDiffFile(files, fileRequest.path, diffFilePath);
+    return match && diffFilePath(match);
+  }, [files, fileRequest]);
   // A failed refresh can still leave a usable patch. Resolve cached matches,
   // but wait for a successful read before deciding that a path is missing.
   // A main checkout splits index and working-tree edits. Only retry an
@@ -1059,10 +1085,7 @@ export function TaskDiffView({
                     !jumpHighlightDismissed &&
                     fileRequest !== undefined &&
                     focusFile !== null &&
-                    pathsMatchForWorkspace(
-                      fileRequest.path,
-                      diffFilePath(focusFile),
-                    )
+                    requestedFilePath === activeFilePath
                       ? fileRequest.line
                       : undefined
                   }
@@ -1070,10 +1093,7 @@ export function TaskDiffView({
                     !jumpHighlightDismissed &&
                     fileRequest !== undefined &&
                     focusFile !== null &&
-                    pathsMatchForWorkspace(
-                      fileRequest.path,
-                      diffFilePath(focusFile),
-                    )
+                    requestedFilePath === activeFilePath
                       ? fileRequest.endLine
                       : undefined
                   }
@@ -1081,10 +1101,7 @@ export function TaskDiffView({
                     !jumpHighlightDismissed &&
                     fileRequest !== undefined &&
                     focusFile !== null &&
-                    pathsMatchForWorkspace(
-                      fileRequest.path,
-                      diffFilePath(focusFile),
-                    )
+                    requestedFilePath === activeFilePath
                       ? fileRequest.side
                       : undefined
                   }
@@ -1116,21 +1133,21 @@ export function TaskDiffView({
                             targetLine={
                               !jumpHighlightDismissed &&
                               fileRequest !== undefined &&
-                              pathsMatchForWorkspace(fileRequest.path, path)
+                              requestedFilePath === path
                                 ? fileRequest.line
                                 : undefined
                             }
                             targetEndLine={
                               !jumpHighlightDismissed &&
                               fileRequest !== undefined &&
-                              pathsMatchForWorkspace(fileRequest.path, path)
+                              requestedFilePath === path
                                 ? fileRequest.endLine
                                 : undefined
                             }
                             targetSide={
                               !jumpHighlightDismissed &&
                               fileRequest !== undefined &&
-                              pathsMatchForWorkspace(fileRequest.path, path)
+                              requestedFilePath === path
                                 ? fileRequest.side
                                 : undefined
                             }

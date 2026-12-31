@@ -709,16 +709,15 @@ pub(crate) fn compute_file_changes(
             (Some(None), Some(Some(after))) => (after.line_count(), 0),
             (Some(Some(before)), None) => (0, before.line_count()),
             (Some(Some(before)), Some(None)) => (0, before.line_count()),
-            (Some(Some(before)), Some(Some(after))) if before.same_content(after) => (0, 0),
+            (Some(Some(before)), Some(Some(after))) if before.same_content(after) => continue,
             (Some(Some(before)), Some(Some(after))) => line_diff_counts(before, after),
         };
-        if additions > 0 || deletions > 0 {
-            changes.push(FileChange {
-                path: path.clone(),
-                additions,
-                deletions,
-            });
-        }
+        // Presence changes (including empty files) need no changed lines.
+        changes.push(FileChange {
+            path: path.clone(),
+            additions,
+            deletions,
+        });
     }
     changes
 }
@@ -1085,6 +1084,30 @@ mod tests {
                     deletions: 0
                 },
             ]
+        );
+    }
+
+    /// Empty additions and deletions are Git changes even with a zero numstat.
+    #[test]
+    fn capture_worktree_snapshot_keeps_empty_file_changes() {
+        let scaffold = ora_test_support::GitTestScaffold::new("workflow-empty").unwrap();
+        let root = scaffold.repo_path();
+        for name in ["deleted", "unchanged"] {
+            std::fs::write(root.join(name), "").unwrap();
+        }
+        scaffold.stage_all_and_commit("baseline").unwrap();
+        let baseline = full(capture_worktree_snapshot(root).unwrap());
+        std::fs::remove_file(root.join("deleted")).unwrap();
+        std::fs::write(root.join("added"), "").unwrap();
+        assert_eq!(
+            compute_file_changes(Some(&baseline), capture_worktree_snapshot(root).as_ref()),
+            ["added", "deleted"]
+                .map(|path| FileChange {
+                    path: path.to_string(),
+                    additions: 0,
+                    deletions: 0,
+                })
+                .to_vec()
         );
     }
 

@@ -5,7 +5,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Button } from "@ora/ui";
 import { useTranslation } from "react-i18next";
 import { localizeContractError } from "../../i18n/contract-error";
-import { pathsMatchForWorkspace } from "../../lib/workspace-path";
+import { requestedDiffFile } from "./task-diff-file-tree-utils";
 import { diffKeys } from "../../state/data/diff";
 import {
   isWorkspaceDiffComparisonChanged,
@@ -67,15 +67,13 @@ export function TaskDiffLargeChanges({
   }>();
   const scrollRef = useRef<HTMLDivElement>(null);
   const missingRequest = useRef<number | undefined>(undefined);
-  const requestedFile =
-    fileRequest === undefined
-      ? undefined
-      : files?.find(
-          (file) =>
-            pathsMatchForWorkspace(fileRequest.path, file.path) ||
-            (file.oldPath !== null &&
-              pathsMatchForWorkspace(fileRequest.path, file.oldPath)),
-        );
+  const requestedFile = useMemo(
+    () =>
+      fileRequest && files
+        ? requestedDiffFile(files, fileRequest.path, (file) => file.path)
+        : undefined,
+    [fileRequest, files],
+  );
   const selectRequested = fileRequest?.requestId !== selection?.requestId;
   const activeFile =
     (selectRequested ? requestedFile : undefined) ??

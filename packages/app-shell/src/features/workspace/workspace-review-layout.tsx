@@ -467,6 +467,7 @@ export function WorkspaceReviewLayout({
       fileRequestSequence.current += 1;
       setFileRequest({
         path,
+        workspaceRelative: true,
         requestId: fileRequestSequence.current,
         line: location?.line,
         endLine: location?.endLine,

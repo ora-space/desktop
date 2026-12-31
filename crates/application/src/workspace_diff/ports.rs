@@ -247,6 +247,7 @@ pub struct WorkspaceStatusFile {
 /// Returns the structured per-file staging state of one workspace checkout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceStatusSnapshot {
+    pub workspace_prefix: Option<String>,
     pub entries: Vec<WorkspaceStatusFile>,
 }
 
