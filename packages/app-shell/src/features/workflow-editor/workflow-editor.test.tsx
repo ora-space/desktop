@@ -2382,6 +2382,58 @@ describe("WorkflowEditor", () => {
     });
   });
 
+  it("keeps folded cards out of draft autosave and ignores Delete after folding", async () => {
+    const state = createFixtureState();
+    seedDemoWorkflows(state);
+    const draft = state.workflows.find(
+      (w) => w.workflow.id === "code-review",
+    )!.draft;
+    const graph = parseWorkflowGraph(draft.graph);
+    const member = graph.nodes.find((n) => n.data.kind === "agent")!;
+    const stageLayout = {
+      stages: [{ id: "s", name: "Design", color: "blue" }],
+      byNode: { [member.id]: "s" },
+    };
+    draft.graph = serializeWorkflowGraph({ ...graph, stageLayout });
+    const saved: string[] = [];
+    renderEditor(
+      undefined,
+      state,
+      (handlers) => {
+        const persist = handlers.updateDraft!;
+        handlers.updateDraft = (req, opts) => {
+          saved.push(req.graph);
+          return persist(req, opts);
+        };
+      },
+      false,
+    );
+    const agent = await screen.findByLabelText("Agent节点: 理解改动");
+    fireEvent.click(agent.closest(".react-flow__node") ?? agent);
+    fireEvent.click(await screen.findByRole("button", { name: "全部折叠" }));
+    const visible = within(
+      document.querySelector<HTMLElement>("[data-stage-overview]")!,
+    );
+    const card = await visible.findByTitle("1 · Design");
+    fireEvent.keyDown(card, { key: "Delete" });
+    fireEvent.change(screen.getByLabelText("工作流名称"), {
+      target: { value: "折叠保存" },
+    });
+    await waitFor(() => expect(saved.length).toBeGreaterThan(0), {
+      timeout: 4000,
+    });
+    const actual = parseWorkflowGraph(saved.at(-1)!);
+    expect(actual.stageLayout).toEqual(stageLayout);
+    expect(actual.nodes.map((n) => [n.id, n.position])).toEqual(
+      graph.nodes.map((n) => [n.id, n.position]),
+    );
+    expect(actual.edges.map((e) => e.id)).toEqual(graph.edges.map((e) => e.id));
+    expect(actual.viewport).toEqual(graph.viewport);
+    fireEvent.click(card);
+    expect(await visible.findByTitle(member.data.title)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "全部展开" }));
+    expect(screen.getByLabelText("Agent节点: 理解改动")).toBeInTheDocument();
+  });
   it("preserves dangling assignments and foreign fields during ordinary autosave", async () => {
     const state = createFixtureState();
     seedDemoWorkflows(state);

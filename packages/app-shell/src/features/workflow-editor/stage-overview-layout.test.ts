@@ -1,0 +1,121 @@
+import { describe, it, expect } from "vitest";
+import {
+  buildOverview,
+  changesPorts,
+  portName,
+  type StageSource,
+} from "./stage-overview-layout";
+import { renderHook, act } from "@testing-library/react";
+import { useStageFold } from "./use-stage-fold";
+
+const source = (
+  id: string,
+  kind: StageSource["data"]["kind"] = "agent",
+  containerId?: string,
+): StageSource => ({
+  id,
+  data: { kind, title: id, description: "", containerId },
+});
+const stages = [
+  { id: "a", name: "A", color: "red" },
+  { id: "b", name: "B", color: "blue" },
+];
+const nodes = [
+  source("start", "start"),
+  source("outer", "iteration"),
+  source("loop", "loop", "outer"),
+  source("task", "agent", "loop"),
+  source("end", "output"),
+];
+const graph = {
+  nodes,
+  edges: [
+    { source: "start", target: "outer" },
+    { source: "outer", target: "loop" },
+    { source: "loop", target: "task" },
+    { source: "outer", target: "end" },
+  ],
+};
+const mode = { kind: "overview" } as const;
+describe("stage overview boundaries", () => {
+  it("keeps root terminals and omits unusable fold modes", () => {
+    for (const stageLayout of [
+      undefined,
+      { stages, byNode: {} },
+      { stages, byNode: { start: "a", end: "a" } },
+      { stages: [...stages, ...stages], byNode: { outer: "a" } },
+    ]) {
+      expect(buildOverview({ ...graph, stageLayout }, mode)).toBeNull();
+    }
+  });
+  it("collapses a whole homogeneous subtree once without moving real nodes", () => {
+    const stageLayout = {
+      stages,
+      byNode: { start: "a", outer: "a", loop: "a", task: "a", end: "a" },
+    };
+    const before = structuredClone(graph);
+    const view = buildOverview({ ...graph, stageLayout }, mode)!;
+    expect(view.boxes.map((b) => b.members)).toEqual([
+      ["start"],
+      ["outer", "loop", "task"],
+      ["end"],
+    ]);
+    expect(view.links).toHaveLength(2);
+    expect(view.owners.get("task")).toBe(view.owners.get("outer"));
+    expect(graph).toEqual(before);
+  });
+  it("retains mixed frames and never counts them inside the child segment", () => {
+    const view = buildOverview(
+      {
+        ...graph,
+        stageLayout: { stages, byNode: { outer: "a", loop: "b", task: "a" } },
+      },
+      mode,
+    )!;
+    expect(view.boxes.filter((b) => b.frame).map((b) => b.id)).toEqual([
+      "outer",
+      "loop",
+    ]);
+    expect(view.boxes.filter((b) => b.stageId).map((b) => b.members)).toEqual([
+      ["task"],
+    ]);
+    expect(view.links.flatMap((e) => e.originals)).toEqual(graph.edges);
+  });
+  it("guards fail exits and case port identities but permits renaming", () => {
+    const data = source("n", "condition").data;
+    const item = { id: "route", conditions: [], logic: "and" as const };
+    const condition = { ...data, cases: [item] };
+    expect(changesPorts(condition, { ...condition, title: "test" })).toBe(
+      false,
+    );
+    expect(
+      changesPorts({ ...condition, failureStrategy: "failBranch" }, condition),
+    ).toBe(true);
+    expect(changesPorts(condition, { ...condition, cases: [] })).toBe(true);
+    expect(
+      changesPorts(condition, {
+        ...condition,
+        cases: [{ ...item, id: "new" }],
+      }),
+    ).toBe(true);
+    expect(portName(condition, "route")).toBe("CASE 1");
+    expect(portName(condition, "fail")).toBe("fail");
+  });
+  it("retains a non-default stage and camera only for the current run snapshot", () => {
+    const { result, rerender } = renderHook(
+      ({ key }) => useStageFold(key, true),
+      { initialProps: { key: "snapshot" } },
+    );
+    act(() => result.current.change({ ...mode, expanded: "b" }));
+    const camera = { x: 71, y: 33, zoom: 0.42 };
+    act(() => result.current.remember(camera));
+    rerender({ key: "snapshot" });
+    expect(result.current.mode).toEqual({ ...mode, expanded: "b" });
+    expect(result.current.saved()).toEqual(camera);
+    rerender({ key: "next" });
+    expect(result.current.mode).toEqual(mode);
+    expect(result.current.saved()).toBeUndefined();
+    rerender({ key: "snapshot" });
+    expect(result.current.saved()).toBeUndefined();
+  });
+});
