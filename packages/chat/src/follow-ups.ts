@@ -23,6 +23,7 @@ interface Entry {
   id: string;
   text: string;
   delivery?: "sending" | "unknown";
+  quarantined?: { raw: unknown };
 }
 
 export interface QueueTarget {
@@ -36,6 +37,7 @@ export interface QueueTarget {
 }
 
 interface Queue {
+  unreadable?: { raw: unknown };
   items: Entry[];
   paused: boolean;
   manualOnly?: boolean;
@@ -53,6 +55,11 @@ export interface FollowUpStorage {
 }
 export interface FollowUpState {
   queues: Queues;
+  queueReadFailed: boolean;
+  queueOverBudget: boolean;
+  queueRecoveryIssue(
+    session: string,
+  ): "unreadable" | "damaged" | "limit" | undefined;
   completionReminder(session: string, fact: string, present: () => void): void;
   enqueue(session: string, text: string, target: QueueTarget): boolean;
   draftQueued(session: string, edit?: Entry): void;
@@ -71,56 +78,122 @@ function valid(text: string) {
   );
 }
 
-function fits(queues: Queues) {
+const byteLimit = 1024 * 1024;
+function byteCount(queues: Queues) {
   let bytes = 0;
   const encoder = new TextEncoder();
   for (const { items } of Object.values(queues)) {
     for (const item of items) {
       bytes += encoder.encode(item.text).length;
-      if (bytes > 1024 * 1024) return false;
     }
   }
-  return true;
+  return bytes;
+}
+
+// Keep opaque records in their original slots until explicitly removed.
+function serialize(queues: Queues) {
+  return JSON.stringify(
+    Object.fromEntries(
+      Object.entries(queues).map(([key, queue]) => {
+        if (queue.unreadable) return [key, queue.unreadable.raw];
+        const { identity, model, paused, manualOnly, edit, items } = queue;
+        return [
+          key,
+          {
+            identity,
+            model,
+            paused,
+            manualOnly,
+            edit,
+            items: items.map((item) =>
+              item.quarantined ? item.quarantined.raw : item,
+            ),
+          },
+        ];
+      }),
+    ),
+  );
 }
 
 // A reload never establishes that an attempted prompt was rejected. Require a manual decision.
-function restore(storage?: FollowUpStorage): Queues {
+function restore(storage?: FollowUpStorage): Queues | undefined {
   const queues: Queues = Object.create(null);
   try {
     const data = JSON.parse(storage?.read() ?? "{}") as Queues;
+    if (!data || typeof data !== "object" || Array.isArray(data)) return;
     for (const [key, queue] of Object.entries(data)) {
       if (
         !queue ||
         typeof queue.identity !== "string" ||
         !Array.isArray(queue.items) ||
         !queue.items.length ||
-        queue.items.length > 20 ||
-        !queue.items.every(
-          (item) => item && typeof item.id === "string" && valid(item.text),
-        )
-      )
+        (queue.model !== undefined && typeof queue.model !== "string")
+      ) {
+        queues[key] = {
+          identity: "",
+          paused: true,
+          unreadable: { raw: queue },
+          items: [
+            { id: crypto.randomUUID(), text: "", quarantined: { raw: queue } },
+          ],
+        };
         continue;
+      }
+      const seen = new Set<string>();
+      const duplicates = new Set<string>();
+      for (const item of queue.items) {
+        if (!item || typeof item.id !== "string") continue;
+        if (seen.has(item.id)) duplicates.add(item.id);
+        seen.add(item.id);
+      }
+      seen.clear();
+      const items: Entry[] = queue.items.map((item) => {
+        if (
+          !item ||
+          typeof item.id !== "string" ||
+          !item.id ||
+          duplicates.has(item.id) ||
+          !valid(item.text) ||
+          Object.keys(item).some(
+            (key) => !["id", "text", "delivery"].includes(key),
+          )
+        )
+          return {
+            id: crypto.randomUUID(),
+            text: "",
+            // If one duplicate is discarded, its surviving namesake still needs
+            // manual reconciliation on the next reload.
+            quarantined: {
+              raw:
+                item && duplicates.has(item.id)
+                  ? { ...item, delivery: "unknown" }
+                  : item,
+            },
+          };
+        seen.add(item.id);
+        return {
+          id: item.id,
+          text: item.text,
+          ...(item.delivery !== undefined
+            ? { delivery: "unknown" as const }
+            : {}),
+        };
+      });
       const edit = queue.edit;
       queues[key] = {
-        ...(edit &&
-        typeof edit.text === "string" &&
-        queue.items.some((item) => item.id === edit.id)
+        ...(edit && typeof edit.text === "string" && seen.has(edit.id)
           ? { edit: { id: edit.id, text: edit.text } }
           : {}),
         identity: queue.identity,
         model: typeof queue.model === "string" ? queue.model : undefined,
         paused: true,
-        items: queue.items.map(({ id, text, delivery }) => ({
-          id,
-          text,
-          ...(delivery ? { delivery: "unknown" as const } : {}),
-        })),
+        items,
       };
     }
   } catch {
-    return {};
+    return;
   }
-  return fits(queues) ? queues : {};
+  return queues;
 }
 
 /** The prompt operation owns the only automatic advancement edge. Replay never advances a queue. */
@@ -152,16 +225,14 @@ export function createFollowUps(
   const model = (key: string) =>
     currentModel(get().conversations[key]?.configOptions ?? [])?.value;
   function save(key: string, queue?: Queue) {
-    const queues = { ...get().queues };
+    if (get().queueReadFailed) return false;
+    const queues: Queues = Object.assign(Object.create(null), get().queues);
     if (queue?.items.length) queues[key] = { ...queue, writeFailed: false };
     else delete queues[key];
-    if (!fits(queues)) return false;
+    const bytes = byteCount(queues);
+    if (bytes > byteLimit && bytes > byteCount(get().queues)) return false;
     try {
-      storage?.write(
-        JSON.stringify(queues, (name, value) =>
-          name === "target" || name === "writeFailed" ? undefined : value,
-        ),
-      );
+      storage?.write(serialize(queues));
     } catch {
       const old = get().queues[key];
       if (old)
@@ -182,7 +253,7 @@ export function createFollowUps(
         });
       return false;
     }
-    set({ queues });
+    set({ queues, queueOverBudget: bytes > byteLimit });
     return true;
   }
   function pause(key: string) {
@@ -281,8 +352,18 @@ export function createFollowUps(
     }
     if (!awaiting.has(key)) release(key);
   }
+  const recovered = restore(storage);
   const state: FollowUpState = {
-    queues: restore(storage),
+    queues: recovered ?? Object.create(null),
+    queueReadFailed: !recovered,
+    queueOverBudget: !!recovered && byteCount(recovered) > byteLimit,
+    queueRecoveryIssue(key) {
+      const { queueReadFailed, queueOverBudget, queues } = get();
+      if (queueReadFailed) return "unreadable";
+      const queue = queues[key];
+      if (queue?.items.some((item) => item.quarantined)) return "damaged";
+      if (queueOverBudget || (queue && queue.items.length > 20)) return "limit";
+    },
     completionReminder(key, fact, present) {
       if (suppressed.has(fact)) return;
       const queue = get().queues[key];
@@ -311,6 +392,7 @@ export function createFollowUps(
         target.intent ||
         !valid(text) ||
         (queue?.items.length ?? 0) >= 20 ||
+        get().queueRecoveryIssue(key) ||
         (queue &&
           (queue.identity !== target.identity || queue.model !== model(key))) ||
         !target.ready()
@@ -334,7 +416,10 @@ export function createFollowUps(
         !queue ||
         (edit &&
           !queue.items.some(
-            (item) => item.id === edit.id && item.delivery !== "sending",
+            (item) =>
+              item.id === edit.id &&
+              !item.quarantined &&
+              item.delivery !== "sending",
           ))
       )
         return;
@@ -351,7 +436,8 @@ export function createFollowUps(
         !queue ||
         !valid(text) ||
         !queue.items.some(
-          (item) => item.id === id && item.delivery !== "sending",
+          (item) =>
+            item.id === id && !item.quarantined && item.delivery !== "sending",
         )
       )
         return false;
@@ -378,6 +464,7 @@ export function createFollowUps(
       const queue = get().queues[key];
       if (
         !queue?.paused ||
+        get().queueRecoveryIssue(key) ||
         queue.edit ||
         (target.intent && busy(key)) ||
         get().conversations[key]?.isLoading ||

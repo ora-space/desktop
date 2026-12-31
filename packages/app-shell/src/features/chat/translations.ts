@@ -237,6 +237,13 @@ export const chatTranslations = {
     "chat.mcpHealth.recheckFailed": "无法重新检测 MCP",
     "chat.send": "发送消息",
     "chat.queueStorage": "本地保存失败，队列已暂停。",
+    "chat.queueUnreadable":
+      "无法读取本地队列。已停止写入以保护原消息，请检查本地存储并重启。",
+    "chat.queueOverLimit":
+      "恢复的消息超过队列容量。请移除部分待发消息或缩短正文后继续。",
+    "chat.queueDamaged":
+      "部分记录无法恢复，队列已暂停。请先核对历史，确认不再需要后再移除异常记录。",
+    "chat.queueDamagedItem": "无法恢复的记录",
     "chat.queueChanged": "请检查原工作区和 Agent，目标恢复后可继续。",
     "chat.queueUnknown":
       "队首结果待核对。请先检查历史，再移除该条或编辑并保存以允许重发。",
@@ -872,6 +879,13 @@ export const chatTranslations = {
     "chat.mcpHealth.recheckFailed": "Could not recheck MCP health",
     "chat.send": "Send message",
     "chat.queueStorage": "Local save failed. The queue is paused.",
+    "chat.queueUnreadable":
+      "Cannot read the local queue. Writes are disabled to protect existing messages. Check local storage and restart.",
+    "chat.queueOverLimit":
+      "Restored messages exceed the queue limit. Remove or shorten queued messages to continue.",
+    "chat.queueDamaged":
+      "Some records could not be restored. The queue is paused. Check history before removing records you no longer need.",
+    "chat.queueDamagedItem": "Unreadable record",
     "chat.queueChanged":
       "Check the original workspace and agent before resuming.",
     "chat.queueUnknown":
