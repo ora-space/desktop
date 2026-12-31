@@ -80,3 +80,87 @@ fn rolls_back_invalid_projection_and_rejects_unknown_versions() {
         Err(DatabaseError::UnsupportedTaskDatabase)
     ));
 }
+
+/// Existing local definitions retain their IDs and spelling even when a suffix was already taken.
+#[test]
+fn disambiguates_legacy_names_and_maps_provider_ids() {
+    let dir = TempDir::new().unwrap();
+    let mut db = fixture(&dir);
+    db.execute_batch("UPDATE workflows SET name='Review';
+ INSERT INTO workflows VALUES ('b','review',NULL,2,2,0),('c','Review (2)',NULL,3,3,0),('d','Review',NULL,1,2,1);
+ UPDATE sessions SET agent_cli='ora-space.opencode';").unwrap();
+    reconcile_database_versions(
+        &mut db,
+        &default_migration_catalog().unwrap(),
+        &SystemTimestampSource,
+    )
+    .unwrap();
+    let names = db
+        .prepare("SELECT name FROM workflows WHERE id IN ('flow','b','c','d') ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(names, ["review (3)", "Review (2)", "Review", "Review"]);
+    let provider: String = db
+        .query_row("SELECT agent_cli FROM sessions WHERE id='s'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(provider, "official/ora-space.opencode");
+}
+
+/// A linked checkout can live outside the app data directory after a user moves the root.
+#[test]
+fn restores_the_registered_branch_checkout() {
+    let dir = TempDir::new().unwrap();
+    let project = dir.path().join("project");
+    let checkout = dir.path().join("custom root").join("checkout");
+    std::fs::create_dir_all(&project).unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(&project)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output.stderr);
+    };
+    git(&["init", "-b", "main"]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "seed",
+    ]);
+    git(&[
+        "worktree",
+        "add",
+        "-b",
+        "branch",
+        checkout.to_str().unwrap(),
+    ]);
+    let mut db = fixture(&dir);
+    db.execute(
+        "UPDATE projects SET root_path=?",
+        [project.to_str().unwrap()],
+    )
+    .unwrap();
+    reconcile_database_versions(
+        &mut db,
+        &default_migration_catalog().unwrap(),
+        &SystemTimestampSource,
+    )
+    .unwrap();
+    let actual:String=db.query_row("SELECT json_extract(locator_json,'$.path') FROM workspace_locations l JOIN tasks t ON t.workspace_id=l.id",[],|r|r.get(0)).unwrap();
+    assert_eq!(
+        std::fs::canonicalize(actual).unwrap(),
+        std::fs::canonicalize(checkout).unwrap()
+    );
+}

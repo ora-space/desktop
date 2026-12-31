@@ -34,6 +34,23 @@ pub struct SqliteSessionRepository {
 }
 
 impl SqliteSessionRepository {
+    /// Checks a v1 header against the archived session and its original task.
+    /// A project-root task moved to its project's main workspace during import.
+    pub fn owns_legacy_history(
+        &self,
+        session: &Session,
+        task_id: &str,
+    ) -> Result<bool, RepositoryError> {
+        self.pool.with_connection(|db|{
+            let imported:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='legacy_task_sessions')",[],|r|r.get(0))?;
+            if !imported{return Ok(false);}
+            Ok(db.query_row("SELECT EXISTS(
+                 SELECT 1 FROM legacy_task_sessions s JOIN legacy_task_tasks t ON s.task_id=t.id
+                 WHERE s.id=?1 AND t.id=?2 AND (CASE WHEN t.worktree_id IS NULL THEN t.project_id ELSE t.id END)=?3)",
+                 params![session.id.as_ref(),task_id,session.workspace_id.as_ref()],|r|r.get(0))?)
+        }).map_err(session_repository_error_from_database)
+    }
+
     /// Compare the full confirmation snapshot in the same transaction as deletion.
     pub fn delete_versions(
         &self,

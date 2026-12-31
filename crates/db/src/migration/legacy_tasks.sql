@@ -16,14 +16,15 @@ INSERT INTO tasks(id,workspace_id,title,created_at,updated_at,is_deleted)
 SELECT id,id,title,created_at,updated_at,is_deleted FROM legacy_task_tasks WHERE worktree_id IS NOT NULL;
 INSERT INTO sessions(id,workspace_id,title,agent_cli,agent_session_id,history_degraded_reason,status,created_at,updated_at,is_deleted)
 SELECT s.id,CASE WHEN t.worktree_id IS NULL THEN t.project_id ELSE t.id END,coalesce(s.title,t.title),
-       s.agent_cli,s.agent_session_id,s.history_degraded_reason,s.status,s.created_at,s.updated_at,s.is_deleted
+       legacy_provider(s.agent_cli),s.agent_session_id,s.history_degraded_reason,s.status,s.created_at,s.updated_at,s.is_deleted
 FROM legacy_task_sessions s JOIN legacy_task_tasks t ON s.task_id=t.id;
 INSERT INTO agents(id,name,description,content,created_at,updated_at,is_deleted)
 SELECT id,name,description,content,created_at,updated_at,is_deleted FROM legacy_task_agents;
 INSERT INTO skills(id,name,description,created_at,updated_at,is_deleted)
 SELECT id,name,description,created_at,updated_at,is_deleted FROM legacy_task_skills;
 INSERT INTO workflows(id,name,published_snapshot_id,created_at,updated_at,is_deleted)
-SELECT id,name,published_snapshot_id,created_at,updated_at,is_deleted FROM legacy_task_workflows;
+SELECT id,import_name,published_snapshot_id,created_at,updated_at,is_deleted FROM legacy_task_workflows
+JOIN legacy_import_names USING(id);
 INSERT INTO workflow_snapshots(id,workflow_id,version,graph,created_at,updated_at,is_deleted)
 SELECT id,workflow_id,version,graph,created_at,updated_at,is_deleted FROM legacy_task_workflow_snapshots;
 INSERT INTO workflow_runs(id,workspace_id,workflow_id,snapshot_id,name,run_status,state,input,output,error,payload,started_at,finished_at,created_at,updated_at,is_deleted)

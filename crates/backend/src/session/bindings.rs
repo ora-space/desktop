@@ -5,11 +5,9 @@ mod scan;
 
 #[cfg(test)]
 pub(crate) use oversized::{MAX_NESTING_DEPTH, MAX_NUMBER_TOKEN_BYTES, MAX_TOP_LEVEL_STRING_BYTES};
+pub(crate) use scan::{BindingLimits, HistoryScanOutcome, ScanStats};
 #[cfg(test)]
-pub(crate) use scan::scan_stream;
-pub(crate) use scan::{
-    BindingLimits, HistoryScanOutcome, ScanStats, scan_history_file, scan_opened_history_file,
-};
+pub(crate) use scan::{scan_history_file, scan_opened_history_file, scan_stream};
 
 use ora_application::SessionRepository;
 use ora_contracts::{
@@ -74,6 +72,7 @@ impl BindingProjectionCache {
     /// metadata against the `(path, len, mtime)` cache, and scanning from the same handle on miss.
     fn project_session(
         &self,
+        repository: &SqliteSessionRepository,
         root: &Path,
         session: &Session,
         limits: BindingLimits,
@@ -101,7 +100,8 @@ impl BindingProjectionCache {
         self.scans
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-        let outcome = scan_opened_history_file(file, open_len, session, limits);
+        let outcome =
+            scan::scan_opened_with_owner(file, open_len, session, limits, Some(repository));
         let pairs: Vec<(String, String)> = outcome
             .segments
             .into_iter()
@@ -251,7 +251,7 @@ pub(crate) fn owned_agent_session_ids_with_limits(
                 session.agent_session_id.clone(),
             ));
         }
-        let outcome = cache.project_session(root, &session, limits);
+        let outcome = cache.project_session(repository, root, &session, limits);
         if outcome.state != BindingHistoryState::Readable {
             complete = false;
         }
@@ -281,7 +281,7 @@ pub(super) fn read_with_limits(
     limits: BindingLimits,
 ) -> SessionBindings {
     read_consistent(repository, id, |session| {
-        read_history_with_limits(root, session, limits)
+        read_history_with_limits(repository, root, session, limits)
     })
 }
 
@@ -366,6 +366,7 @@ pub(super) fn read_consistent(
 
 /// Streams one session's history file under `limits` and preserves uncertainty on path/IO failures.
 fn read_history_with_limits(
+    repository: &SqliteSessionRepository,
     root: &Path,
     session: &Session,
     limits: BindingLimits,
@@ -378,5 +379,5 @@ fn read_history_with_limits(
             stats: ScanStats::default(),
         };
     };
-    scan_history_file(&path, session, limits)
+    scan::scan_with_owner(&path, session, limits, Some(repository))
 }

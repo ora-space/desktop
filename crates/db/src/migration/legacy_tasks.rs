@@ -86,15 +86,106 @@ pub(super) fn adopt(
             ],
         )?;
     }
-    tx.execute(
-        "INSERT INTO workspace_locations(id,location_kind,locator_json,created_at,updated_at)
-        SELECT id,'local_filesystem',json_object('path',?1 || id),created_at,updated_at
-        FROM legacy_task_tasks WHERE worktree_id IS NOT NULL",
-        [prefix],
+    import_locations(tx, &prefix)?;
+    import_names(tx)?;
+    tx.create_scalar_function(
+        "legacy_provider",
+        1,
+        rusqlite::functions::FunctionFlags::SQLITE_UTF8
+            | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            Ok(ora_domain::AgentRef::legacy_identity(
+                &ctx.get::<String>(0)?,
+            ))
+        },
     )?;
-    tx.execute_batch(include_str!("legacy_tasks.sql"))?;
+    let projection = tx.execute_batch(include_str!("legacy_tasks.sql"));
+    tx.remove_function("legacy_provider", 1)?;
+    projection?;
+    tx.execute_batch("DROP TABLE temp.legacy_import_names;")?;
     if tx.prepare("PRAGMA foreign_key_check")?.exists([])? {
         return Err(DatabaseError::UnsupportedTaskDatabase);
+    }
+    Ok(())
+}
+
+/// A project's configured root may have moved since the task was created.
+/// Git retains the authoritative path for each linked branch.
+fn import_locations(tx: &Transaction<'_>, prefix: &str) -> Result<(), DatabaseError> {
+    let mut query = tx.prepare(
+        "SELECT t.id,p.root_path,w.branch_name,t.created_at,t.updated_at,t.is_deleted
+        FROM legacy_task_tasks t JOIN legacy_task_projects p ON p.id=t.project_id
+        JOIN legacy_task_worktrees w ON w.id=t.worktree_id",
+    )?;
+    let mut rows = query.query([])?;
+    let mut projects = std::collections::HashMap::new();
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let root = std::path::PathBuf::from(row.get::<_, String>(1)?);
+        let branch: Option<String> = row.get(2)?;
+        let mut path = std::path::PathBuf::from(format!("{prefix}{id}"));
+        if !row.get::<_, bool>(5)? && root.is_absolute() && root.join(".git").exists() {
+            let checkouts = projects.entry(root.clone()).or_insert_with(|| {
+                ora_application::GitTaskWorktreeProvisioner::new(root)
+                    .linked_checkout_paths()
+                    .unwrap_or_default()
+            });
+            if let Some(existing) = branch.as_ref().and_then(|name| checkouts.get(name)) {
+                path = existing.clone();
+            }
+        }
+        tx.execute(
+            "INSERT INTO workspace_locations(id,location_kind,locator_json,created_at,updated_at)
+        VALUES (?1,'local_filesystem',json_object('path',?2),?3,?4)",
+            params![
+                id,
+                path.to_string_lossy(),
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// Reserve original spellings before allocating suffixes. SQLite NOCASE folds ASCII only.
+fn import_names(tx: &Transaction<'_>) -> Result<(), DatabaseError> {
+    tx.execute_batch(
+        "CREATE TEMP TABLE legacy_import_names(id TEXT PRIMARY KEY,import_name TEXT NOT NULL);",
+    )?;
+    let mut stmt =
+        tx.prepare("SELECT id,name,is_deleted FROM legacy_task_workflows ORDER BY created_at,id")?;
+    let definitions = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, bool>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut reserved: std::collections::HashSet<_> = definitions
+        .iter()
+        .filter(|d| !d.2)
+        .map(|d| d.1.to_ascii_lowercase())
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    for (id, name, deleted) in definitions {
+        let mut chosen = name.clone();
+        if !deleted && !seen.insert(name.to_ascii_lowercase()) {
+            let mut suffix = 2;
+            loop {
+                chosen = format!("{name} ({suffix})");
+                if reserved.insert(chosen.to_ascii_lowercase()) {
+                    break;
+                }
+                suffix += 1;
+            }
+        }
+        tx.execute(
+            "INSERT INTO legacy_import_names VALUES(?,?)",
+            params![id, chosen],
+        )?;
     }
     Ok(())
 }

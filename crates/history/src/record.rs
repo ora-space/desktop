@@ -93,6 +93,20 @@ pub enum HistoryRecord {
     Gap { reason: String },
 }
 
+impl HistoryRecord {
+    /// Normalizes both ends of a switch with the same catalog as the session row.
+    pub fn qualify_task_bindings(&mut self) {
+        match self {
+            Self::Meta(meta) => meta.agent_ref.qualify_legacy(),
+            Self::AgentSwitched(change) => {
+                change.from.qualify_legacy();
+                change.to.qualify_legacy();
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Opens a history file with the identity and binding the session started with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
