@@ -1,4 +1,10 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { PlatformProvider } from "../../../platform";
 import type { ChatToolCall, ChatTurn } from "@ora/chat";
@@ -1215,11 +1221,18 @@ it("offers browser and copy actions for web addresses", async () => {
     screen.getByRole("menuitem", { name: /复制链接地址|Copy link address/ }),
   );
   expect(await navigator.clipboard.readText()).toBe("https://example.com/docs");
+  // Let the first portal finish closing before opening a second menu.
+  await waitFor(() =>
+    expect(screen.queryByRole("menu", { hidden: true })).toBeNull(),
+  );
   fireEvent.contextMenu(screen.getByRole("link", { name: "docs" }));
   await user.click(
     screen.getByRole("menuitem", { name: /在浏览器中打开|Open in browser/ }),
   );
   expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/docs");
+  await waitFor(() =>
+    expect(screen.queryByRole("menu", { hidden: true })).toBeNull(),
+  );
 });
 
 it("separates compact path lists and leaves slash prose alone", async () => {
