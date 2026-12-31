@@ -15,6 +15,10 @@ pub enum DomainModelError {
     InvalidWorkspaceLifecycle(String),
     #[error("invalid workspace location kind value: {0}")]
     InvalidWorkspaceLocationKind(String),
+    #[error("invalid remote login method value: {0}")]
+    InvalidRemoteLoginMethod(String),
+    #[error("invalid remote credential state value: {0}")]
+    InvalidRemoteCredentialState(String),
     #[error("invalid workspace provisioner kind value: {0}")]
     InvalidWorkspaceProvisionerKind(String),
     #[error("invalid workspace provisioning state value: {0}")]

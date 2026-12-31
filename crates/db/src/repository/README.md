@@ -11,6 +11,8 @@ This module implements `ora-application` persistence ports on SQLite and exposes
   a second identity for an already-installed plugin's namespace.
 - Normal reads exclude soft-deleted rows. Soft deletion records timestamps rather than removing individual domain records physically.
 - `RepositoryPool` serializes access to its connection and gives repository operations a consistent error boundary.
+- `SqliteRemoteConnectionRepository` keeps saved SSH logins without their secrets. A delete checks in the
+  same transaction that no live project or session uses the connection and returns those that do.
 
 ## Aggregate deletion
 

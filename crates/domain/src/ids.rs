@@ -29,6 +29,10 @@ macro_rules! define_id {
 
 define_id!(ProjectId, "Identifies a persisted project.");
 define_id!(WorkspaceId, "Identifies a persisted workspace.");
+define_id!(
+    RemoteConnectionId,
+    "Identifies a saved login to one server. Never reused, so nothing stored for a deleted connection can apply to a later one."
+);
 define_id!(TaskId, "Identifies a persisted task.");
 define_id!(
     ScheduledTaskId,

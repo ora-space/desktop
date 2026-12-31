@@ -41,6 +41,7 @@ import {
   IconCloud,
   IconPuzzle,
   IconRobot,
+  IconServer,
   IconSparkles,
   IconSun,
 } from "@tabler/icons-react";
@@ -62,6 +63,8 @@ import {
   useSettingsStore,
   type SettingsPreferences,
 } from "../../state/stores/settings-store";
+import { SSH_CONNECTIONS_AVAILABLE } from "../remote-connection/availability";
+import { RemoteConnectionSettings } from "../remote-connection/remote-connection-settings";
 import { ReleaseNotesHistory } from "../release-notes/release-notes-history";
 import { DesktopUpdateControl } from "../workspace/desktop-update-control";
 import { PendingUpdate } from "../workspace/pending-update";
@@ -172,6 +175,9 @@ export function SettingsDialog() {
     { id: "plugins", icon: IconPuzzle, label: t("settings.nav.plugins") },
     { id: "proxy", icon: IconProng, label: t("settings.nav.proxy") },
     { id: "cloud", icon: IconCloud, label: t("settings.nav.cloud") },
+    ...(SSH_CONNECTIONS_AVAILABLE
+      ? [{ id: "ssh" as const, icon: IconServer, label: t("remote.title") }]
+      : []),
     { id: "privacy", icon: IconDatabase, label: t("settings.nav.privacy") },
     {
       id: "notifications",
@@ -298,6 +304,9 @@ export function SettingsDialog() {
                 />
                 {category === "proxy" && <ProxySettings />}
                 {category === "cloud" && <CloudConnectionSettings />}
+                {SSH_CONNECTIONS_AVAILABLE && category === "ssh" && (
+                  <RemoteConnectionSettings />
+                )}
                 {category === "privacy" && <PrivacySettings />}
                 {category === "notifications" && <NotificationSettings />}
                 {category === "releaseNotes" && (

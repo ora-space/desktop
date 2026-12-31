@@ -34,7 +34,8 @@ Run `deno task check:toolchain` and ensure PR CI passes before merging.
 
 ## Running Desktop
 
-`task run:desktop` builds the debug `ora-reaper` sidecar, runs `cargo xtask reconcile-migrations` against
+`task run:desktop` builds the debug `ora-reaper` sidecar and the programs for
+[SSH connections](../workspaces/ssh-connections.md#the-embedded-programs), runs `cargo xtask reconcile-migrations` against
 the repository's `.data` directory (see [Persistence](../core/persistence.md#development-reconciliation))
 and starts Tauri with `ORA_DATA_DIR` pointing at `.data`. Relative project locations in that database
 resolve against the repository root. Debug builds use `deno` and `rg` from `PATH`.

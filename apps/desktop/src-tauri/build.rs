@@ -67,8 +67,41 @@ fn validate_main_command_permissions(commands: &[String]) {
     );
 }
 
+/// Copies the programs for SSH connections to where `src/remote_connection.rs` embeds them from.
+///
+/// `scripts/build-ssh-programs.ts` builds them. Checks and tests run without them; an empty file
+/// then says that this build cannot open SSH connections.
+fn embed_ssh_programs(target: &str) {
+    println!("cargo:rerun-if-changed=binaries");
+    let out = std::env::var("OUT_DIR").expect("Cargo always sets OUT_DIR for build scripts");
+    let suffix = if target.contains("windows") {
+        ".exe"
+    } else {
+        ""
+    };
+    for (source, embedded) in [
+        (format!("ora-askpass-{target}{suffix}"), "ora-askpass"),
+        (
+            "ora-remote-helper-x86_64-unknown-linux-musl".to_owned(),
+            "ora-remote-helper-x86_64",
+        ),
+        (
+            "ora-remote-helper-aarch64-unknown-linux-musl".to_owned(),
+            "ora-remote-helper-aarch64",
+        ),
+    ] {
+        let program = fs::read(Path::new("binaries").join(&source)).unwrap_or_default();
+        if program.is_empty() && std::env::var("PROFILE").as_deref() == Ok("release") {
+            println!("cargo:warning={source} is missing; SSH connections will not work");
+        }
+        fs::write(Path::new(&out).join(embedded), program)
+            .unwrap_or_else(|error| panic!("failed to embed {source}: {error}"));
+    }
+}
+
 fn main() {
     let target = std::env::var("TARGET").expect("Cargo always sets TARGET for build scripts");
+    embed_ssh_programs(&target);
     println!("cargo:rustc-env=ORA_DESKTOP_TARGET_TRIPLE={target}");
     println!("cargo:rerun-if-changed=permissions/main-commands.toml");
     println!("cargo:rerun-if-changed=src/app_commands.rs");

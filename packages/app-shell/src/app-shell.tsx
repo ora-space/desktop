@@ -25,6 +25,8 @@ import { PluginOperationEventBridge } from "./features/settings/plugin-operation
 import { ReleaseNotesCard } from "./features/release-notes/release-notes-card";
 import { SurfaceDownloadPrompt } from "./features/surface/surface-download-prompt";
 import { SurfaceDownloadToaster } from "./features/surface/surface-download-toaster";
+import { SSH_CONNECTIONS_AVAILABLE } from "./features/remote-connection/availability";
+import { LoginPromptDialog } from "./features/remote-connection/login-prompt-dialog";
 import { SurfaceEventBridge } from "./features/surface/surface-event-bridge";
 import { useEmbeddedSurfaceVisible } from "./features/surface/surface-occlusion";
 import { AppI18nProvider } from "./i18n/i18n";
@@ -221,6 +223,7 @@ function AppShellContent({
             <DefaultAgentAdoption />
             <PluginOperationEventBridge />
             <MarketplaceAutoSyncBridge />
+            {SSH_CONNECTIONS_AVAILABLE && <LoginPromptDialog />}
             <SurfaceEventBridge />
             <SurfaceDownloadToaster />
             <SurfaceDownloadPrompt />

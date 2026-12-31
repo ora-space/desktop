@@ -31,7 +31,7 @@ Rust 1.95.0 是 Windows 和 Linux 的最低受支持版本及固定构建工具�
 
 ## 运行 Desktop
 
-`task run:desktop` 构建 debug 版的 `ora-reaper` sidecar，对仓库的 `.data` 目录运行 `cargo xtask reconcile-migrations`（见
+`task run:desktop` 构建 debug 版的 `ora-reaper` sidecar 和 [SSH 连接](../workspaces/ssh-connections.zh.md#内嵌的程序)用的程序，对仓库的 `.data` 目录运行 `cargo xtask reconcile-migrations`（见
 [持久化](../core/persistence.zh.md#开发期协调)），然后在 `ORA_DATA_DIR` 指向 `.data` 的情况下启动 Tauri。该数据库中相对的项目
 位置相对于仓库根目录解析。debug 构建使用 `PATH` 中的 `deno` 和 `rg`。
 

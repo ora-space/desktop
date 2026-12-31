@@ -1,0 +1,22 @@
+{
+  "owner": "SSH connection management and login",
+  "modules": {
+    "./availability": {
+      "exports": ["SSH_CONNECTIONS_AVAILABLE"],
+      "purpose": "One switch decides for every entry point whether servers can be added yet."
+    },
+    "./remote-connection-settings": {
+      "exports": ["RemoteConnectionSettings"],
+      "purpose": "Settings shows the connection list without owning its rules."
+    },
+    "./login-prompt-dialog": {
+      "exports": ["LoginPromptDialog"],
+      "purpose": "The shell mounts one dialog that answers logins from any page."
+    },
+    "./translations": {
+      "exports": ["remoteConnectionTranslations"],
+      "purpose": "The single i18n composition loads this feature's pure resource bundle.",
+      "kind": "resources"
+    }
+  }
+}

@@ -5,6 +5,7 @@ mod git_cleanup_job;
 mod marketplace_source;
 mod pack_installation;
 mod project;
+mod remote_connection;
 mod scheduled_approval;
 mod scheduled_artifact;
 mod scheduled_run;
@@ -44,6 +45,7 @@ pub use pack_installation::{
     SqlitePackInstallationRepository,
 };
 pub use project::SqliteProjectRepository;
+pub use remote_connection::{DeleteRemoteConnection, SqliteRemoteConnectionRepository};
 pub use scheduled_run::SqliteScheduledRunRepository;
 pub use scheduled_task::SqliteScheduledTaskRepository;
 pub use session::SqliteSessionRepository;

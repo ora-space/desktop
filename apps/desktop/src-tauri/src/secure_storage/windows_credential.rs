@@ -1,12 +1,12 @@
 //! Windows Credential Manager, written directly so the entry stays on this computer.
 //!
 //! `keyring` writes every credential with `CRED_PERSIST_ENTERPRISE`, which roams with a roaming
-//! user profile to other computers in the domain. A desktop token belongs to one installation:
+//! user profile to other computers in the domain. A stored secret belongs to one installation:
 //! signing out "on this computer" must not leave a working copy elsewhere, and a copy that roamed
 //! would be used from a computer that never signed in. The entry is therefore a generic
 //! credential with `CRED_PERSIST_LOCAL_MACHINE`, visible only to this user on this computer.
 //!
-//! The target name stays `<origin>.<service>` (what `keyring` used) and the blob stays the value
+//! The target name stays `<account>.<service>` (what `keyring` used) and the blob stays the value
 //! encoded as UTF-16LE, so Credential Manager shows the same item and a value written by an
 //! earlier build reads back.
 
@@ -21,8 +21,8 @@ use windows_sys::Win32::Security::Credentials::{
 use super::StoreError;
 
 /// The credential's target name, which Windows uses as its only key.
-fn target_name(service: &str, origin: &str) -> Vec<u16> {
-    wide(&format!("{origin}.{service}"))
+fn target_name(service: &str, account: &str) -> Vec<u16> {
+    wide(&format!("{account}.{service}"))
 }
 
 /// A NUL-terminated UTF-16 string.
@@ -41,8 +41,8 @@ fn last_error(operation: &str) -> StoreError {
 }
 
 /// Reads the stored value, or `None` when there is no credential.
-pub(super) fn read(service: &str, origin: &str) -> Result<Option<String>, StoreError> {
-    let target = target_name(service, origin);
+pub(crate) fn read(service: &str, account: &str) -> Result<Option<String>, StoreError> {
+    let target = target_name(service, account);
     let mut credential: *mut CREDENTIALW = ptr::null_mut();
     // SAFETY: `target` is NUL-terminated and outlives the call; on success Windows allocates the
     // credential and stores its address in `credential`, which is freed below with CredFree.
@@ -70,13 +70,13 @@ pub(super) fn read(service: &str, origin: &str) -> Result<Option<String>, StoreE
 }
 
 /// Replaces the stored value.
-pub(super) fn write(service: &str, origin: &str, value: &str) -> Result<(), StoreError> {
-    let mut target = target_name(service, origin);
-    let mut user = wide(origin);
+pub(crate) fn write(service: &str, account: &str, value: &str) -> Result<(), StoreError> {
+    let mut target = target_name(service, account);
+    let mut user = wide(account);
     let mut blob = encode(value);
     if blob.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
         return Err(StoreError(
-            "the Cloud credential is too large for Windows Credential Manager".to_owned(),
+            "the credential is too large for Windows Credential Manager".to_owned(),
         ));
     }
     let credential = CREDENTIALW {
@@ -97,8 +97,8 @@ pub(super) fn write(service: &str, origin: &str, value: &str) -> Result<(), Stor
 }
 
 /// Removes the credential; removing nothing is not an error.
-pub(super) fn delete(service: &str, origin: &str) -> Result<(), StoreError> {
-    let target = target_name(service, origin);
+pub(crate) fn delete(service: &str, account: &str) -> Result<(), StoreError> {
+    let target = target_name(service, account);
     // SAFETY: `target` is NUL-terminated and outlives the call.
     if unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) } == 0 {
         // SAFETY: as in `last_error`.
@@ -117,7 +117,7 @@ fn encode(value: &str) -> Vec<u8> {
 
 /// Reads a UTF-16LE blob back into the value.
 fn decode(blob: &[u8]) -> Result<String, StoreError> {
-    let unreadable = || StoreError("the stored Cloud credential is unreadable".to_owned());
+    let unreadable = || StoreError("the stored credential is unreadable".to_owned());
     let pairs = blob.chunks_exact(2);
     if !pairs.remainder().is_empty() {
         return Err(unreadable());

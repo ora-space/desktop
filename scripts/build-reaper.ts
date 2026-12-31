@@ -12,6 +12,56 @@ export interface ReaperOptions {
   hostTarget?: () => Promise<string>;
 }
 
+/** Runs one build command with its output attached to the invoking task. */
+export function runCommand(
+  command: string,
+  args: string[],
+  cwd: string,
+  environment: NodeJS.ProcessEnv,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const child = spawn(command, args, {
+      cwd,
+      stdio: "inherit",
+      env: environment,
+    });
+    child.once("error", reject);
+    child.once("exit", (code, signal) => {
+      if (code === 0) {
+        resolve();
+      } else {
+        reject(
+          new Error(
+            `${command} exited with ${code ?? `signal ${signal ?? "unknown"}`}`,
+          ),
+        );
+      }
+    });
+  });
+}
+
+/** Reads rustc's canonical host triple when no cross-compilation target was requested. */
+export async function hostTargetTriple(
+  cwd: string,
+  environment: NodeJS.ProcessEnv,
+): Promise<string> {
+  let output = "";
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn("rustc", ["-vV"], { cwd, env: environment });
+    child.stdout.on("data", (chunk) => {
+      output += chunk.toString();
+    });
+    child.once("error", reject);
+    child.once("exit", (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`rustc -vV exited with ${code}`));
+    });
+  });
+  const host = output.match(/^host:\s*(.+)$/m)?.[1];
+  if (!host) throw new Error("rustc -vV did not report a host target");
+  return host.trim();
+}
+
 /** Builds and installs the target-specific reaper; command seams keep tests out of Cargo. */
 export async function buildReaper(options: ReaperOptions = {}): Promise<void> {
   const repositoryRoot =
@@ -23,57 +73,19 @@ export async function buildReaper(options: ReaperOptions = {}): Promise<void> {
     environment.TAURI_ENV_TARGET_TRIPLE ??
     environment.RUST_TARGET;
 
-  /** Runs one build command with its output attached to the invoking task. */
-  function run(command: string, args: string[]): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
-      const child = spawn(command, args, {
-        cwd: repositoryRoot,
-        stdio: "inherit",
-        env: environment,
-      });
-      child.once("error", reject);
-      child.once("exit", (code, signal) => {
-        if (code === 0) {
-          resolve();
-        } else {
-          reject(
-            new Error(
-              `${command} exited with ${code ?? `signal ${signal ?? "unknown"}`}`,
-            ),
-          );
-        }
-      });
-    });
-  }
-
-  /** Reads rustc's canonical host triple when no cross-compilation target was requested. */
-  async function hostTargetTriple(): Promise<string> {
-    let output = "";
-    await new Promise<void>((resolve, reject) => {
-      const child = spawn("rustc", ["-vV"], {
-        cwd: repositoryRoot,
-        env: environment,
-      });
-      child.stdout.on("data", (chunk) => {
-        output += chunk.toString();
-      });
-      child.once("error", reject);
-      child.once("exit", (code) => {
-        if (code === 0) resolve();
-        else reject(new Error(`rustc -vV exited with ${code}`));
-      });
-    });
-    const host = output.match(/^host:\s*(.+)$/m)?.[1];
-    if (!host) throw new Error("rustc -vV did not report a host target");
-    return host.trim();
-  }
-
   const target =
-    configuredTarget ?? (await (options.hostTarget ?? hostTargetTriple)());
+    configuredTarget ??
+    (await (
+      options.hostTarget ??
+      (() => hostTargetTriple(repositoryRoot, environment))
+    )());
   const cargoArgs = ["build", "--package", "ora-reaper"];
   if (release) cargoArgs.push("--release");
   if (configuredTarget) cargoArgs.push("--target", configuredTarget);
-  await (options.run ?? run)("cargo", cargoArgs);
+  const run =
+    options.run ??
+    ((command, args) => runCommand(command, args, repositoryRoot, environment));
+  await run("cargo", cargoArgs);
 
   const profile = release ? "release" : "debug";
   const executableSuffix = target.includes("windows") ? ".exe" : "";

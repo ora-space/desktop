@@ -50,6 +50,7 @@ ora-plugin-manager = { path = "../../../crates/plugin-manager" }
 ora-plugin-manifest = { path = "../../../crates/plugin-manifest" }
 ora-plugin-protocol = { path = "../../../crates/plugin-protocol" }
 ora-process = { path = "../../../crates/process" }
+ora-remote = { path = "../../../crates/remote" }
 ora-runtime-settings = { path = "../../../crates/runtime-settings" }
 ora-scheduler = { path = "../../../crates/scheduler" }
 ora-surface = { path = "../../../crates/surface" }
