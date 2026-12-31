@@ -249,6 +249,26 @@ describe("collectSessionArtifactIndex", () => {
     });
   });
 
+  it("distinguishes a checkout root from its same-named child in tool locations", () => {
+    const index = collectSessionArtifactIndex([
+      turn("t1", [
+        tool({
+          id: "dirs",
+          toolKind: "read",
+          locations: [{ path: "/repo/" }, { path: "repo/" }],
+        }),
+      ]),
+    ]);
+    expect(index.directories).toEqual(["/repo", "repo"]);
+    const common = { index, cwd: "/repo", hasNavigation: true };
+    expect(
+      classifyChatCandidate({ ...common, source: "href", raw: "/repo" }),
+    ).toMatchObject({ kind: "directory", path: "" });
+    expect(
+      classifyChatCandidate({ ...common, source: "inline-code", raw: "repo" }),
+    ).toMatchObject({ kind: "directory", path: "repo" });
+  });
+
   it("indexes slash-terminated directory locations as directories", () => {
     const index = collectSessionArtifactIndex([
       turn("t1", [

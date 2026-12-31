@@ -3889,6 +3889,33 @@ describe("ChatView", () => {
     },
   );
 
+  it("shows loaded node replies immediately and keeps ordinary chat's entrance", () => {
+    const props = {
+      turns: [
+        turn("t1", "prompt", 1, [assistantItem("a1", "Loaded reply", 2)]),
+      ],
+      userName: "Eric",
+      isResponding: false,
+      error: null,
+      onSend: vi.fn(),
+    };
+    const view = renderWithI18n(
+      <ChatView
+        {...props}
+        hideInitialUserMessage
+        conversationNavigation={{ placement: "container" }}
+      />,
+    );
+    const list = screen.getByTestId("message-list");
+    expect(list).toHaveTextContent("Loaded reply");
+    expect(list).not.toHaveClass("fade-in");
+    view.rerender(<ChatView {...props} />);
+    expect(screen.getByTestId("message-list")).toHaveClass(
+      "animate-in",
+      "fade-in",
+    );
+  });
+
   it("fits a multiline node editor beside a wrapping step bar and resets for ordinary chat", async () => {
     const callbacks = new Map<Element, () => void>();
     vi.stubGlobal(
