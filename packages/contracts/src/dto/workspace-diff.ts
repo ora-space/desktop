@@ -51,6 +51,10 @@ export type GetWorkspaceStatusRequest = { workspaceId: string };
  * Returns the structured per-file staging state of one workspace checkout.
  */
 export type GetWorkspaceStatusResponse = {
+  /**
+   * Repository-relative project directory, omitted at the checkout root.
+   */
+  workspacePrefix?: string;
   entries: Array<WorkspaceStatusEntry>;
 };
 

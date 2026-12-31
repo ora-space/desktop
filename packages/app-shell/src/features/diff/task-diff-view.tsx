@@ -43,6 +43,7 @@ import {
   useWorkspaceDiff,
 } from "../../state/hooks/use-workspace-diff";
 import { useWorkspaceStatus } from "../../state/hooks/use-workspace-status";
+import { isAbsoluteWorkspacePath } from "../../lib/workspace-path";
 import { useWorkspaceGitAvailability } from "../../state/hooks/use-workspace-git";
 import { TaskDiffNotGitState } from "./task-diff-not-git";
 import { TaskDiffLargeChanges } from "./task-diff-large-changes";
@@ -133,6 +134,8 @@ export type TaskDiffViewType = "unified" | "split";
 
 export interface TaskDiffFileRequest {
   path: string;
+  /** Explicit chat links are relative to the project, saved Git selections to the checkout. */
+  workspaceRelative?: boolean;
   requestId: number;
   line?: number;
   /** Inclusive end of a cited range; omitted for a single-line jump. */
@@ -166,10 +169,10 @@ export function TaskDiffView({
   hasBaseline,
   viewType,
   fileTreeOpen,
-  fileRequest,
+  fileRequest: navigationRequest,
   toolbar,
   onFileTreeOpenChange,
-  onFileNotFound,
+  onFileNotFound: openWorkspaceFile,
   onPreviewPathChange,
 }: TaskDiffViewProps) {
   const { i18n, t } = useTranslation();
@@ -192,6 +195,29 @@ export function TaskDiffView({
     gitReadsEnabled && !fileMode,
   );
   const statusQuery = useWorkspaceStatus(workspaceId, gitReadsEnabled);
+  const prefix = statusQuery.data?.workspacePrefix;
+  const fileRequest = useMemo(() => {
+    if (
+      !navigationRequest?.workspaceRelative ||
+      isAbsoluteWorkspacePath(navigationRequest.path)
+    )
+      return navigationRequest;
+    if (statusQuery.isLoading) return undefined;
+    if (!prefix) return navigationRequest;
+    const relative = navigationRequest.path
+      .replaceAll("\\", "/")
+      .replace(/^\.\//, "");
+    return { ...navigationRequest, path: prefix + "/" + relative };
+  }, [navigationRequest, prefix, statusQuery.isLoading]);
+  const onFileNotFound = useMemo(() => {
+    if (!prefix || !openWorkspaceFile) return openWorkspaceFile;
+    const base = prefix + "/";
+    return (path: string, location?: FileNavigationLocation) => {
+      if (path.startsWith(base))
+        openWorkspaceFile(path.slice(base.length), location);
+      else if (isAbsoluteWorkspacePath(path)) openWorkspaceFile(path, location);
+    };
+  }, [openWorkspaceFile, prefix]);
   // A disabled diff query never reports loading, so a list still being checked must count too,
   // or a chat jump would resolve against an empty patch and bounce to Files.
   const diffPending = diffQuery.isLoading || gitAvailability === "checking";

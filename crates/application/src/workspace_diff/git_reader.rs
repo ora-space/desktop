@@ -7,6 +7,7 @@ use gitlancer::git::diff::{DiffRequest, DiffScope};
 use gitlancer::git::status::StatusEntriesRequest;
 use gitlancer::git::worktree::FindWorktreeRequest;
 use gitlancer::{CliGitRunner, CommitId, Git, RepoRoot, Repository};
+use ora_utils::path::canonicalize_longest_existing_prefix;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -133,6 +134,10 @@ impl WorkspaceDiffReader for GitWorkspaceDiffReader {
                 worktree: &worktree,
             })
             .map(|response| WorkspaceStatusSnapshot {
+                workspace_prefix: workspace_prefix(
+                    worktree_path,
+                    worktree.worktree_root().as_path(),
+                ),
                 entries: response
                     .entries
                     .into_iter()
@@ -145,6 +150,21 @@ impl WorkspaceDiffReader for GitWorkspaceDiffReader {
             })
             .map_err(workspace_diff_operation_error)
     }
+}
+
+/// Git reports paths from the checkout root, while chat addresses the project directory.
+fn workspace_prefix(cwd: &Path, root: &Path) -> Option<String> {
+    let cwd = canonicalize_longest_existing_prefix(cwd);
+    let root = canonicalize_longest_existing_prefix(root);
+    let relative = cwd.strip_prefix(root).ok()?;
+    if relative.as_os_str().is_empty() {
+        return None;
+    }
+    relative
+        .iter()
+        .map(|part| part.to_str())
+        .collect::<Option<Vec<_>>>()
+        .map(|parts| parts.join("/"))
 }
 
 /// Reports whether a scope compares against a fixed baseline commit.
@@ -192,8 +212,18 @@ fn workspace_diff_operation_error(error: gitlancer::GitlancerError) -> Workspace
 
 #[cfg(test)]
 mod tests {
-    use super::{WorkspaceDiffStatus, map_diff_status};
+    use super::{WorkspaceDiffStatus, map_diff_status, workspace_prefix};
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn reports_only_the_project_directory_inside_the_checkout() {
+        let root = std::env::current_dir().unwrap();
+        assert_eq!(workspace_prefix(&root, &root), None);
+        assert_eq!(
+            workspace_prefix(&root.join("packages/app"), &root).as_deref(),
+            Some("packages/app")
+        );
+    }
 
     /// Verifies that every supported Git status keeps its distinct contract value.
     #[test]

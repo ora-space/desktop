@@ -53,11 +53,14 @@ function renderRequestedDiff(fileRequest?: {
   requestId?: number;
   line?: number;
   beforeDiff?: () => void;
+  hasBaseline?: boolean;
+  getWorkspaceStatus?: TestHandlers["getWorkspaceStatus"];
   getWorkspaceDiff?: TestHandlers["getWorkspaceDiff"];
   onFileNotFound?: (path: string) => void;
 }) {
   const clientHandlers: TestHandlers = {
-    getWorkspaceStatus: async () => ({ entries: [] }),
+    getWorkspaceStatus:
+      fileRequest?.getWorkspaceStatus ?? (async () => ({ entries: [] })),
   };
   const client = createTestClient(clientHandlers);
   clientHandlers.getWorkspaceDiff =
@@ -88,7 +91,7 @@ function renderRequestedDiff(fileRequest?: {
   const view = (request: TaskDiffFileRequest) => (
     <TaskDiffView
       workspaceId="task-1"
-      hasBaseline
+      hasBaseline={fileRequest?.hasBaseline ?? true}
       viewType="unified"
       fileTreeOpen
       fileRequest={request}
@@ -99,6 +102,7 @@ function renderRequestedDiff(fileRequest?: {
   const rendered = render(
     view({
       path: fileRequest?.path ?? REQUESTED_FILE,
+      workspaceRelative: true,
       requestId: fileRequest?.requestId ?? 1,
       line: fileRequest?.line,
     }),
@@ -170,6 +174,75 @@ function boxRect(top: number, width: number, height: number): DOMRect {
 }
 
 describe("TaskDiffView file requests", () => {
+  it.each(["patch", "files"])(
+    "uses the repository prefix for nested projects in %s mode",
+    async (mode) => {
+      const paths = ["demo.md", "packages/app/demo.md", "unrelated/demo.md"];
+      const missing = vi.fn();
+      const request = renderRequestedDiff({
+        hasBaseline: false,
+        path: "demo.md",
+        onFileNotFound: missing,
+        getWorkspaceStatus: async () => ({
+          entries: [],
+          workspacePrefix: "packages/app",
+        }),
+        getWorkspaceDiff: async ({ selection }) => {
+          if (selection.kind === "files")
+            return {
+              ...requestedFileList,
+              files: paths.map((path) => ({
+                path,
+                oldPath: null,
+                status: "added" as const,
+              })),
+            };
+          if (selection.kind === "file")
+            return {
+              ...requestedFilePreview,
+              patch: addedFilePatch(
+                selection.path,
+                "selected " + selection.path,
+              ),
+            };
+          if (mode === "files") throw diffTooLarge();
+          return {
+            ...requestedFilePreview,
+            kind: "patch",
+            contextLimited: false,
+            patch: paths
+              .map((path) => addedFilePatch(path, "body " + path))
+              .join(""),
+          };
+        },
+      });
+      if (mode === "files") {
+        await userEvent
+          .setup()
+          .click(await screen.findByRole("button", { name: "按文件查看" }));
+        await screen.findByText("selected packages/app/demo.md");
+      } else {
+        await waitFor(() =>
+          expect(
+            screen
+              .getAllByRole("button", { name: "demo.md" })
+              .find((b) => b.getAttribute("aria-current") === "page"),
+          ).toHaveAttribute("title", "packages/app/demo.md"),
+        );
+      }
+      expect(missing).not.toHaveBeenCalled();
+      request({
+        requestId: 2,
+        path: "missing.md",
+        workspaceRelative: true,
+        line: 7,
+      });
+      await waitFor(() =>
+        expect(missing).toHaveBeenCalledWith("missing.md", { line: 7 }),
+      );
+    },
+  );
+
   it("prefers the exact file over an earlier suffix and resolves rename sources", async () => {
     const request = renderRequestedDiff({
       path: "demo.md",

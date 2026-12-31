@@ -151,6 +151,10 @@ pub struct GetWorkspaceStatusRequest {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "workspace-diff.ts")]
 pub struct GetWorkspaceStatusResponse {
+    /// Repository-relative project directory, omitted at the checkout root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub workspace_prefix: Option<String>,
     pub entries: Vec<WorkspaceStatusEntry>,
 }
 
