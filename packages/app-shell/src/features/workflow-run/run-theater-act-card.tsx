@@ -573,7 +573,7 @@ export function RunTheaterActCard({
       details={
         isConversationOpen ? (
           <div
-            className="flex h-full min-h-0 flex-col px-3 pb-2 pt-1 animate-in fade-in slide-in-from-bottom-1 duration-200 motion-reduce:animate-none"
+            className="flex h-full min-h-0 flex-col px-3 pb-2 pt-1"
             onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => event.stopPropagation()}
           >
