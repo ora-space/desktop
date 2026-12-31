@@ -199,6 +199,7 @@ async fn replaced_turn(report: Report) -> (Vec<State>, Vec<State>) {
         match event.unwrap() {
             PromptSessionEvent::SessionUpdate { update, .. } => owned.extend(state(update)),
             PromptSessionEvent::TurnStarted { .. } => {}
+            PromptSessionEvent::PromptAccepted { .. } => {}
             PromptSessionEvent::Completed { .. } => break,
             unexpected => panic!("unexpected prompt event: {unexpected:?}"),
         }

@@ -23,6 +23,24 @@ afterEach(async () => {
 });
 
 describe("contract error translations", () => {
+  it.each([
+    ["zh-CN", "「Review, publish」、「Check」"],
+    ["en-US", "“Review, publish”, “Check”"],
+  ] as const)(
+    "keeps commas inside executor repair titles in %s",
+    async (locale, expected) => {
+      await appI18n.changeLanguage(locale);
+      const error = new RemoteContractError(
+        {
+          code: "workflow_executor_required",
+          params: { nodes: ["Review, publish", "Check"] },
+          requestId: "00000000-0000-4000-8000-000000000001",
+        },
+        {},
+      );
+      expect(localizeContractError(error, appI18n.t)).toContain(expected);
+    },
+  );
   it("explains an installation admission rejection instead of presenting an occupied worktree", () => {
     const error = new RemoteContractError(
       {
@@ -271,6 +289,27 @@ describe("workflow dependency failures", () => {
           nodeId: "reviewer",
           nodeTitle: "Code review",
           skillId: "local:review",
+        },
+      },
+      {},
+    );
+    expect(localizeContractError(error, appI18n.t)).toBe(
+      activeLocale() === "zh-CN"
+        ? "节点「Code review」需要的技能 review（本地） 不可用，请安装或恢复该技能后重试。"
+        : "The skill review (local) required by node 'Code review' is unavailable. Install or restore the skill, then retry.",
+    );
+  });
+
+  it("names a retired local catalog ID without exposing its UUID", () => {
+    const error = new RemoteContractError(
+      {
+        code: "workflow_skill_not_found",
+        requestId: "00000000-0000-4000-8000-000000000010",
+        params: {
+          nodeId: "reviewer",
+          nodeTitle: "Code review",
+          skillId: "11111111-1111-4111-8111-111111111111",
+          localSkillName: "review",
         },
       },
       {},

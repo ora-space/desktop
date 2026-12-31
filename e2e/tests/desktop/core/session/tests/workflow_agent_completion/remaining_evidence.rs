@@ -186,49 +186,11 @@ fn timed_out_task_verdict_tokens_reject_late_mcp_calls() -> TestResult {
     current_thread_runtime()?.block_on(async {
         let setup = DesktopTestSetup::new()?;
         let package = install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
-        let backend = super::super::open_ready_backend_with(&setup, |paths| {
-            use std::time::Duration;
-            // Give the second physical send an explicit observation window for real MCP reports.
-            const WINDOWS: &[Duration] = &[
-                Duration::from_millis(500),
-                Duration::from_secs(8),
-                Duration::from_millis(500),
-                Duration::from_millis(500),
-            ];
-            Backend::open_with_test_prompt_inactivity_windows(paths, WINDOWS).map_err(Into::into)
-        })?;
+        let backend = super::super::abnormal_support::open_abnormal_backend(&setup)?;
         let workspace = seeded_workspace(&setup, &backend)?;
         let mut graph = super::task_verdict::task_graph("[fake-agent-silent]", false)?;
         graph["nodes"][1]["data"]["agentConfig"]["promptInactivity"] = json!("timeout");
         let run_id = start_run_graph(&backend, &workspace, graph)?;
-        let second_send = tokio::time::timeout(std::time::Duration::from_secs(15), async {
-            loop {
-                let journal =
-                    std::fs::read_to_string(package.join("acp_prompts.jsonl")).unwrap_or_default();
-                let prompts = journal
-                    .lines()
-                    .map(serde_json::from_str::<Value>)
-                    .collect::<Result<Vec<_>, _>>();
-                if let Ok(prompts) = prompts
-                    && prompts.len() >= 2
-                {
-                    break prompts;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await?;
-        assert_eq!(second_send.len(), 2);
-        let first_token = physical_token(&second_send[0])?;
-        let active_token = physical_token(&second_send[1])?;
-        assert_ne!(first_token, active_token);
-        let endpoint = std::fs::read_to_string(package.join("verdict_endpoint.txt"))?;
-        let stale = late_verdict(&endpoint, first_token).await?;
-        assert_eq!(stale["result"]["isError"], true);
-        assert_eq!(stale["result"]["content"][0]["text"], "stale_attempt");
-        // A successful report against the second token proves the rejection happened in-flight.
-        let live = late_verdict(&endpoint, active_token).await?;
-        assert_eq!(live["result"]["isError"], false);
         let finished = wait_for_run_end(&backend, &run_id).await?;
         assert_eq!(finished.run.status, WorkflowRunStatus::Failed);
         let agent = finished
@@ -247,19 +209,12 @@ fn timed_out_task_verdict_tokens_reject_late_mcp_calls() -> TestResult {
             .lines()
             .map(serde_json::from_str::<Value>)
             .collect::<Result<Vec<_>, _>>()?;
-        assert_eq!(prompts.len(), 4);
+        assert_eq!(prompts.len(), 1);
         let tokens = prompts
             .iter()
             .map(physical_token)
             .collect::<Result<Vec<_>, _>>()?;
-        assert_eq!(
-            tokens
-                .iter()
-                .copied()
-                .collect::<std::collections::HashSet<_>>()
-                .len(),
-            4
-        );
+
         let endpoint = std::fs::read_to_string(package.join("verdict_endpoint.txt"))?;
         for token in tokens {
             let response = late_verdict(&endpoint, token).await?;

@@ -14,11 +14,12 @@ use super::control::AGENT_ACP_METHOD;
 /// and would bound multi-minute prompts by a control-call timeout.
 pub(crate) struct PluginAcpTransport {
     runtime: PluginRuntime,
+    budget: crate::ingress::Budget,
 }
 
 impl PluginAcpTransport {
-    pub(crate) fn new(runtime: PluginRuntime) -> Self {
-        Self { runtime }
+    pub(crate) fn new(runtime: PluginRuntime, budget: crate::ingress::Budget) -> Self {
+        Self { runtime, budget }
     }
 }
 
@@ -27,6 +28,28 @@ impl AcpTransport for PluginAcpTransport {
         self.runtime
             .notify(AGENT_ACP_METHOD, message)
             .await
+            .map_err(|error| AcpError::Io(io::Error::other(error.to_string())))
+    }
+
+    /// Bind the reader to the peer's existing correlation window.
+    fn track_abandoned(&self, responses: ora_acp::AbandonedResponses) {
+        self.budget.track_abandoned(responses);
+    }
+
+    /// Response slots belong to this agent generation, even if the caller is replaced.
+    fn reserve_response(
+        &self,
+        id: &agent_client_protocol_schema::v1::RequestId,
+        method: &str,
+        session: Option<&str>,
+    ) -> Result<Option<ora_acp::FrameCredit>, AcpError> {
+        self.budget.reserve(id, method, session).map(Some)
+    }
+
+    async fn send_settlement(&self, message: Value) -> Result<(), AcpError> {
+        self.budget.settled(&message);
+        self.runtime
+            .try_notify_settlement(AGENT_ACP_METHOD, message)
             .map_err(|error| AcpError::Io(io::Error::other(error.to_string())))
     }
 }

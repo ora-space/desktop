@@ -16,8 +16,8 @@ use ora_contracts::{
     ImportPluginRequest, PluginDataDisposition, PluginSettingValue, PluginSettingValueSource,
     PublicError, RestartWorkflowRunRequest, ResumeWorkflowRunRequest,
     SavePluginConfigurationRequest, StartWorkflowRunRequest, UninstallPluginRequest,
-    WorkflowMcpNotFoundParams, WorkflowRunLocale, WorkflowRunStatus,
-    WorkflowScriptInterpreterNotFoundParams, WorkflowSkillAmbiguousParams,
+    WorkflowLocalSkillReadFailedParams, WorkflowMcpNotFoundParams, WorkflowRunLocale,
+    WorkflowRunStatus, WorkflowScriptInterpreterNotFoundParams, WorkflowSkillAmbiguousParams,
     WorkflowSkillNotFoundParams,
 };
 use pretty_assertions::assert_eq;
@@ -102,6 +102,51 @@ async fn asset_impact_reads_frozen_skill_and_agent_identity() {
             unreadable: 0,
         },
     );
+}
+
+/// Legacy or incomplete preferences cannot bind an Agent, but actual bindings still count.
+#[tokio::test]
+async fn asset_impact_ignores_incomplete_preferences_until_bound() {
+    let fixture = Fixture::open(&MCP_GRAPH.replace(r#""modelId":"m""#, r#""modelId":" @auto ""#));
+    let run = fixture.create_run();
+    let impact = |id: &str| {
+        fixture
+            .runs
+            .asset_impact(ora_contracts::GetWorkflowAssetImpactRequest {
+                plugin_ids: vec![id.to_owned()],
+                skill_ids: vec![],
+            })
+            .unwrap()
+    };
+    assert_eq!(impact("official/ora-space.opencode").runs.len(), 0);
+    assert_eq!(impact("local/github").runs.len(), 1);
+    let repo = ora_db::SqliteWorkflowRunEngineRepository::new(fixture.runs.pool.clone());
+    let run_id = ora_domain::WorkflowRunId::new(&run);
+    let context = repo.find_execution_context(&run_id).unwrap().unwrap();
+    repo.start_run(
+        &run_id,
+        &ora_application::NodeRunToStart {
+            id: ora_domain::WorkflowNodeRunId::new("bound-reviewer"),
+            scope_id: context.root_scope_id,
+            node_id: "reviewer".into(),
+            node_type: "agent".into(),
+            input: None,
+            iteration: None,
+        },
+        50,
+    )
+    .unwrap();
+    let db = rusqlite::Connection::open(fixture.temporary.path().join("ora.sqlite3")).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE workflow_node_runs SET payload=?1 WHERE id='bound-reviewer'",
+            [r#"{"effectiveExecutor":{"agentCli":"local/bound","modelId":"working"}}"#]
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(impact("local/bound").runs.len(), 1);
+    assert_eq!(impact("official/ora-space.opencode").runs.len(), 0);
 }
 
 /// A corrupt active payload contributes uncertainty without discarding confirmed matches.
@@ -251,11 +296,16 @@ struct Fixture {
 impl Fixture {
     /// Opens a composed backend and seeds a project, workflow, and published snapshot.
     fn open(graph: &str) -> Self {
+        Self::open_with_graph(|_| graph.to_owned())
+    }
+
+    /// Builds the graph after installing dependencies whose catalog IDs are generated locally.
+    fn open_with_graph(build_graph: impl FnOnce(&Backend) -> String) -> Self {
         let temporary = TempDir::new().expect("run fixture");
         let backend = Backend::open(backend_paths(temporary.path(), temporary.path()))
             .expect("backend composition");
         let runs = backend.workflow_runs();
-        let seeded = seeded_workflow(&temporary, &runs.pool, graph);
+        let seeded = seeded_workflow(&temporary, &runs.pool, &build_graph(&backend));
         Self {
             temporary,
             backend,
@@ -274,6 +324,8 @@ impl Fixture {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .expect("create run from the published snapshot")
@@ -454,6 +506,7 @@ async fn a_removed_skill_plugin_blocks_start_and_restart() {
             node_id: "reviewer".to_string(),
             node_title: "Code review".to_string(),
             skill_id: "code_review".to_string(),
+            local_skill_name: None,
         }))
     );
 
@@ -489,6 +542,7 @@ async fn a_removed_skill_plugin_blocks_a_pending_start() {
             node_id: "reviewer".to_string(),
             node_title: "Code review".to_string(),
             skill_id: "code_review".to_string(),
+            local_skill_name: None,
         }))
     );
 
@@ -540,6 +594,7 @@ async fn a_removed_skill_plugin_blocks_a_resume() {
             node_id: "reviewer".to_string(),
             node_title: "Code review".to_string(),
             skill_id: "code_review".to_string(),
+            local_skill_name: None,
         }))
     );
 
@@ -688,6 +743,29 @@ async fn a_skill_plugin_with_the_selected_mcp_id_blocks_start() {
         .unwrap_err();
     assert_eq!(error.public_error().code(), "workflow_mcp_not_found");
     assert_eq!(fixture.get(&run_id).run.status, WorkflowRunStatus::Pending);
+}
+
+/// Reject an incomplete target snapshot before replacing any failed attempts.
+#[tokio::test]
+async fn incomplete_executor_prevents_resume() {
+    let original = MCP_GRAPH.replace(r#""enabled":true"#, r#""enabled":false"#);
+    let fixture = Fixture::open(&original);
+    let run_id = fixture.create_run();
+    fixture.start_and_settle(&run_id).await;
+    let before = fixture.get(&run_id);
+    fixture.publish_target(&original.replace(r#""modelId":"m""#, r#""modelId":"""#));
+    let error = fixture
+        .runs
+        .resume_from_failure(ResumeWorkflowRunRequest {
+            run_id: run_id.clone(),
+            rollback_confirmation: None,
+            rollback: None,
+            snapshot_id: Some("snapshot-2".into()),
+            script_confirmation_fingerprint: None,
+        })
+        .unwrap_err();
+    assert_eq!(error.public_error().code(), "workflow_executor_required");
+    assert_eq!(fixture.get(&run_id).nodes, before.nodes);
 }
 
 /// Both kinds of missing target dependency must be refused before a real checkpoint restore.
@@ -866,6 +944,7 @@ async fn removed_plugin_skill_does_not_fall_back_to_same_named_local_skill() {
             node_id: "reviewer".to_string(),
             node_title: "Code review".to_string(),
             skill_id: "code_review".to_string(),
+            local_skill_name: None,
         }))
     );
 
@@ -892,6 +971,339 @@ async fn removed_plugin_skill_does_not_fall_back_to_same_named_local_skill() {
         .runs
         .restart(RestartWorkflowRunRequest { run_id })
         .expect("restart succeeds once original plugin skill returns");
+}
+
+/// Recovery compares catalog IDs even when the published graph used a portable reference.
+#[tokio::test]
+async fn unavailable_frozen_local_skill_reports_catalog_id_on_restart_and_resume() {
+    for reference in [
+        Some("local:code_review"),
+        Some("code_review"),
+        Some("ns:code_review"),
+        None,
+    ] {
+        let fixture = Fixture::open(SKILL_GRAPH);
+        let local = fixture
+            .backend
+            .skills()
+            .create(ora_contracts::CreateSkillRequest {
+                name: "code_review".into(),
+                description: "Local review".into(),
+                content: Some("Review instructions".into()),
+            })
+            .unwrap()
+            .skill;
+        let skill_ref = reference.unwrap_or(&local.id);
+        fixture.publish_target(&SKILL_GRAPH.replace("code_review", skill_ref));
+        let run_id = fixture.create_run();
+        assert_eq!(fixture.get(&run_id).run.snapshot_id, "snapshot-2");
+        fixture.start_and_settle(&run_id).await;
+        // Leave the catalog row intact so the UI must recognize the same unavailable Skill.
+        std::fs::remove_file(
+            fixture
+                .temporary
+                .path()
+                .join("atoms")
+                .join("skills")
+                .join("code_review")
+                .join("SKILL.md"),
+        )
+        .unwrap();
+        let expected = PublicError::WorkflowSkillNotFound(Box::new(WorkflowSkillNotFoundParams {
+            node_id: "reviewer".into(),
+            node_title: "Code review".into(),
+            skill_id: local.id.clone(),
+            local_skill_name: Some("code_review".into()),
+        }));
+        let restart = fixture
+            .runs
+            .restart(RestartWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })
+            .unwrap_err();
+        assert_eq!(restart.public_error(), &expected, "{skill_ref}");
+        let resume = fixture
+            .runs
+            .resume_from_failure(ResumeWorkflowRunRequest {
+                run_id,
+                rollback_confirmation: None,
+                rollback: None,
+                snapshot_id: None,
+                script_confirmation_fingerprint: None,
+            })
+            .unwrap_err();
+        assert_eq!(resume.public_error(), &expected, "{skill_ref}");
+    }
+}
+
+fn create_review_skill(backend: &Backend, name: &str) -> String {
+    backend
+        .skills()
+        .create(ora_contracts::CreateSkillRequest {
+            name: name.into(),
+            description: "Local review".into(),
+            content: Some("Review instructions".into()),
+        })
+        .unwrap()
+        .skill
+        .id
+}
+
+// None in the first column selects the actual catalog UUID assigned by the fixture.
+const REVIEW_REFERENCES: [(Option<&str>, Option<&str>); 4] = [
+    (Some("local:code_review"), Some("code_review")),
+    (Some("code_review"), None),
+    (Some("ns:code_review"), None),
+    (None, Some("code_review")),
+];
+
+/// Only the target Skill is unavailable. Neither the source spelling nor its frozen ID
+/// can satisfy the error assertion, including when the target itself uses a UUID.
+#[tokio::test]
+async fn switched_snapshot_reports_the_distinct_target_skill_reference() {
+    for (reference, expected_name) in REVIEW_REFERENCES {
+        let fixture = Fixture::open(&SKILL_GRAPH.replace("code_review", "local:source_review"));
+        let source_id = create_review_skill(&fixture.backend, "source_review");
+        let run_id = fixture.create_run();
+        fixture.start_and_settle(&run_id).await;
+
+        let row = ora_db::SqliteWorkflowRunRepository::new(fixture.runs.pool.clone())
+            .find_run(&ora_domain::WorkflowRunId::new(&run_id))
+            .unwrap()
+            .unwrap();
+        let payload: ora_application::WorkflowRunPayload =
+            serde_json::from_str(row.payload.as_deref().unwrap()).unwrap();
+        let bindings = payload.skill_receipt.bindings_for_node("reviewer");
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].skill_id, "local:source_review");
+        assert_eq!(
+            bindings[0].catalog_skill_id.as_deref(),
+            Some(source_id.as_str())
+        );
+
+        let target_id = create_review_skill(&fixture.backend, "code_review");
+        let target_ref = reference.unwrap_or(&target_id);
+        assert_ne!(target_ref, source_id);
+        fixture.publish_target(
+            &SKILL_GRAPH
+                .replace("code_review", target_ref)
+                .replace("Code review", "Target review"),
+        );
+        std::fs::remove_file(
+            fixture
+                .temporary
+                .path()
+                .join("atoms")
+                .join("skills")
+                .join("code_review")
+                .join("SKILL.md"),
+        )
+        .unwrap();
+
+        let error = fixture
+            .runs
+            .resume_from_failure(ResumeWorkflowRunRequest {
+                run_id,
+                rollback_confirmation: None,
+                rollback: None,
+                snapshot_id: Some("snapshot-2".into()),
+                script_confirmation_fingerprint: None,
+            })
+            .unwrap_err();
+        assert_eq!(
+            error.public_error(),
+            &PublicError::WorkflowSkillNotFound(Box::new(WorkflowSkillNotFoundParams {
+                node_id: "reviewer".into(),
+                node_title: "Target review".into(),
+                skill_id: target_ref.into(),
+                local_skill_name: expected_name.map(str::to_owned),
+            })),
+            "{target_ref}"
+        );
+    }
+}
+
+/// A switched snapshot and a legacy receipt both lack an applicable frozen catalog ID.
+#[tokio::test]
+async fn unavailable_local_skill_without_frozen_id_reports_original_reference() {
+    for (reference, expected_name) in REVIEW_REFERENCES {
+        let mut skill_ref = String::new();
+        let fixture = Fixture::open_with_graph(|backend| {
+            let id = create_review_skill(backend, "code_review");
+            skill_ref = reference.unwrap_or(&id).to_owned();
+            SKILL_GRAPH.replace("code_review", &skill_ref)
+        });
+        assert_unfrozen_skill_errors(fixture, &skill_ref, expected_name).await;
+    }
+}
+
+/// Exercises both the target graph and a legacy receipt with the same original spelling.
+async fn assert_unfrozen_skill_errors(
+    fixture: Fixture,
+    skill_ref: &str,
+    expected_name: Option<&str>,
+) {
+    let run_id = fixture.create_run();
+    fixture.start_and_settle(&run_id).await;
+    fixture.publish_target(
+        &SKILL_GRAPH
+            .replace("code_review", skill_ref)
+            .replace("Code review", "Target review"),
+    );
+    std::fs::remove_file(
+        fixture
+            .temporary
+            .path()
+            .join("atoms")
+            .join("skills")
+            .join("code_review")
+            .join("SKILL.md"),
+    )
+    .unwrap();
+    let resume = |snapshot_id| {
+        fixture
+            .runs
+            .resume_from_failure(ResumeWorkflowRunRequest {
+                run_id: run_id.clone(),
+                rollback_confirmation: None,
+                rollback: None,
+                snapshot_id,
+                script_confirmation_fingerprint: None,
+            })
+            .unwrap_err()
+    };
+    let expected = |title: &str| {
+        PublicError::WorkflowSkillNotFound(Box::new(WorkflowSkillNotFoundParams {
+            node_id: "reviewer".into(),
+            node_title: title.into(),
+            skill_id: skill_ref.into(),
+            local_skill_name: expected_name.map(str::to_owned),
+        }))
+    };
+    // The target must not inherit the original receipt's ID even for the same reference.
+    assert_eq!(
+        resume(Some("snapshot-2".into())).public_error(),
+        &expected("Target review")
+    );
+
+    // Simulate a legacy receipt without changing the original graph or its other bindings.
+    let conn = rusqlite::Connection::open(fixture.temporary.path().join("ora.sqlite3")).unwrap();
+    assert_eq!(
+        conn.execute(
+            "UPDATE workflow_runs SET payload = json_remove(payload, '$.skillMaterialization.bindings[0].catalogSkillId')
+             WHERE id = ?1 AND json_extract(payload, '$.skillMaterialization.bindings[0].catalogSkillId') IS NOT NULL",
+            [&run_id],
+        )
+        .unwrap(),
+        1
+    );
+    drop(conn);
+    assert_eq!(resume(None).public_error(), &expected("Code review"));
+    let restart = fixture
+        .runs
+        .restart(RestartWorkflowRunRequest { run_id })
+        .unwrap_err();
+    assert_eq!(restart.public_error(), &expected("Code review"));
+}
+
+/// A filesystem read failure at a frozen local Skill blocks both recovery paths with its own error.
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn unreadable_frozen_local_skill_rejects_restart_and_resume() {
+    let graph = SKILL_GRAPH.replace(
+        r#""skillId":"code_review""#,
+        r#""skillId":"local:code_review""#,
+    );
+    let fixture = Fixture::open(&graph);
+    let local = fixture
+        .backend
+        .skills()
+        .create(ora_contracts::CreateSkillRequest {
+            name: "code_review".to_string(),
+            description: "Review the changes".to_string(),
+            content: Some("Review instructions".to_string()),
+        })
+        .expect("create the local skill")
+        .skill;
+    let run_id = fixture.create_run();
+    let row = ora_db::SqliteWorkflowRunRepository::new(fixture.runs.pool.clone())
+        .find_run(&ora_domain::WorkflowRunId::new(&run_id))
+        .unwrap()
+        .unwrap();
+    let payload: ora_application::WorkflowRunPayload =
+        serde_json::from_str(row.payload.as_deref().unwrap()).unwrap();
+    let bindings = payload.skill_receipt.bindings_for_node("reviewer");
+    assert_eq!(
+        bindings[0].catalog_skill_id.as_deref(),
+        Some(local.id.as_str())
+    );
+    fixture.start_and_settle(&run_id).await;
+
+    let manifest = fixture
+        .temporary
+        .path()
+        .join("atoms")
+        .join("skills")
+        .join("code_review")
+        .join("SKILL.md");
+    #[cfg(windows)]
+    let manifest_lock = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&manifest)
+            .expect("exclusively lock SKILL.md on Windows")
+    };
+    #[cfg(unix)]
+    let manifest_bytes = {
+        let bytes = std::fs::read(&manifest).expect("read original manifest");
+        std::fs::remove_file(&manifest).expect("remove readable manifest");
+        std::os::unix::fs::symlink(&manifest, &manifest).expect("make SKILL.md unreadable");
+        bytes
+    };
+
+    let expected =
+        PublicError::WorkflowLocalSkillReadFailed(Box::new(WorkflowLocalSkillReadFailedParams {
+            node_id: "reviewer".to_string(),
+            node_title: "Code review".to_string(),
+            local_skill_name: "code_review".to_string(),
+        }));
+    let restart = fixture
+        .runs
+        .restart(RestartWorkflowRunRequest {
+            run_id: run_id.clone(),
+        })
+        .expect_err("restart must refuse the unreadable package");
+    assert_eq!(restart.public_error(), &expected);
+    let resume = fixture
+        .runs
+        .resume_from_failure(ResumeWorkflowRunRequest {
+            run_id: run_id.clone(),
+            rollback_confirmation: None,
+            rollback: None,
+            snapshot_id: None,
+            script_confirmation_fingerprint: None,
+        })
+        .expect_err("resume must refuse the unreadable package");
+    assert_eq!(resume.public_error(), &expected);
+    assert_eq!(
+        fixture.get(&run_id).run.status,
+        WorkflowRunStatus::Cancelled
+    );
+
+    #[cfg(windows)]
+    drop(manifest_lock);
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&manifest).expect("remove the cyclic link");
+        std::fs::write(&manifest, manifest_bytes).expect("restore the readable manifest");
+    }
+    fixture
+        .runs
+        .restart(RestartWorkflowRunRequest { run_id })
+        .expect("the same run can restart when its Skill is readable");
 }
 
 /// Scheduling accepts an installed, unconfigured MCP and keeps a running start idempotent
@@ -1200,6 +1612,8 @@ async fn ambiguous_bare_skill_name_blocks_create_start_and_snapshot_switch() {
             snapshot_id: Some("snapshot-2".to_string()),
             kickoff_input: None,
             name: None,
+            allow_agent_switch: None,
+            preferred_agent: None,
             inject_last_failure: None,
         })
         .expect_err("ambiguous bare skill name must block run creation");
@@ -1242,6 +1656,8 @@ async fn ambiguous_bare_skill_name_blocks_create_start_and_snapshot_switch() {
             snapshot_id: Some(fixture.seeded.snapshot_id.to_string()),
             kickoff_input: None,
             name: None,
+            allow_agent_switch: None,
+            preferred_agent: None,
             inject_last_failure: None,
         })
         .expect("create pending run on snapshot-1")

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useState, type CSSProperties } from "react";
 import {
   type ControlPosition,
   Handle,
@@ -28,6 +28,7 @@ import {
 } from "@ora/workflow-mock";
 import { cn } from "@ora/ui";
 import {
+  getNodeMetadata,
   useWorkflowNodeUnused,
   WorkflowUnusedBadge,
 } from "../../workflow-node-chrome";
@@ -53,6 +54,7 @@ export interface IterationNodeFrameProps {
   positionAbsoluteX: number;
   positionAbsoluteY: number;
   nodeKindLabel: string;
+  stageSurfaceColor?: string;
 }
 
 /** Owns the complete editor presentation of one iteration composite region. */
@@ -66,6 +68,7 @@ export function IterationNodeFrame({
   positionAbsoluteX,
   positionAbsoluteY,
   nodeKindLabel,
+  stageSurfaceColor,
 }: IterationNodeFrameProps) {
   const { t } = useTranslation();
   const unused = useWorkflowNodeUnused(id);
@@ -99,6 +102,7 @@ export function IterationNodeFrame({
     updateNodeInternals(id);
   }, [collapsed, id, updateNodeInternals]);
 
+  const metadata = getNodeMetadata("iteration");
   return (
     <div
       data-workflow-node=""
@@ -106,32 +110,40 @@ export function IterationNodeFrame({
       data-x={String(Math.round(positionAbsoluteX))}
       data-y={String(Math.round(positionAbsoluteY))}
       data-workflow-iteration-frame=""
+      data-workflow-stage-surface={stageSurfaceColor ? "container" : undefined}
       data-collapsed={collapsed}
       aria-label={`${data.title}: ${nodeKindLabel}`}
       className={cn(
         unused && "opacity-60",
         // The frame keeps one constant background; selection only repaints the
-        // border and shadow (Dify shows a green border, never a fill change).
-        "group/iteration-frame relative overflow-visible rounded-2xl border bg-violet-500/[0.035] shadow-sm transition-[border-color,box-shadow]",
+        // border and shadow.
+        "group/iteration-frame relative overflow-visible rounded-[var(--wf-radius-container)] border bg-violet-500/[0.035] shadow-[var(--wf-shadow-card)] transition-[border-color,box-shadow] duration-150 ease-[var(--wf-ease-out)] dark:bg-violet-500/[0.06]",
         selected
-          ? "border-ring shadow-md ring-2 ring-ring/10"
-          : "border-violet-500/40",
-        isOutputCandidate && "border-ring/70 ring-2 ring-ring/10",
+          ? "border-solid border-[color:var(--wf-accent)] shadow-[var(--wf-shadow-card-hover)] ring-2 ring-[color:var(--wf-accent-ring)]"
+          : "border-dashed border-violet-500/40 hover:border-violet-500/60",
+        isOutputCandidate &&
+          "border-solid border-[color:var(--wf-accent)] ring-2 ring-[color:var(--wf-accent-ring)]",
       )}
       style={{
+        ...(stageSurfaceColor
+          ? ({ "--workflow-stage-color": stageSurfaceColor } as CSSProperties)
+          : undefined),
         width: collapsed ? WORKFLOW_ITERATION_COLLAPSED_WIDTH : expandedWidth,
         height: collapsed
           ? WORKFLOW_ITERATION_COLLAPSED_HEIGHT
           : expandedHeight,
       }}
     >
+      {/* The header below paints at z-20 across the full frame width, so the
+          frame ports must stack above it; otherwise the header swallows the
+          card-side half of each 24px hit target and only ~10px stays grabbable. */}
       <Handle
         type="target"
         position={Position.Left}
         data-workflow-input={id}
         aria-label={t("settings.workflow.connectTo", { name: data.title })}
         className={cn(
-          "workflow-port workflow-port-input !size-2.5 !border-0 !bg-transparent",
+          "workflow-port workflow-port-input z-30 !size-2.5 !border-0 !bg-transparent",
           isInputCandidate && "workflow-port-candidate",
         )}
         style={{ top: WORKFLOW_ITERATION_HEADER_HEIGHT / 2 }}
@@ -142,31 +154,56 @@ export function IterationNodeFrame({
         data-workflow-output={id}
         aria-label={t("settings.workflow.connectFrom", { name: data.title })}
         className={cn(
-          "workflow-port workflow-port-output !size-2.5 !border-0 !bg-transparent",
+          "workflow-port workflow-port-output z-30 !size-2.5 !border-0 !bg-transparent",
           isOutputCandidate && "workflow-port-candidate",
         )}
         style={{ top: WORKFLOW_ITERATION_HEADER_HEIGHT / 2 }}
       />
 
+      {selected && deletable && (
+        <div className="nodrag nopan absolute -top-9 right-0 z-20 flex items-center gap-0.5 rounded-[var(--wf-radius-control)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-floating)] p-0.5 shadow-[var(--wf-shadow-floating)]">
+          <button
+            type="button"
+            className="flex size-7 shrink-0 items-center justify-center rounded-[var(--wf-radius-chip)] text-muted-foreground outline-none transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:ring-2 focus-visible:ring-[color:var(--wf-accent)]"
+            aria-label={t("settings.workflow.deleteNamed", {
+              name: data.title,
+            })}
+            title={t("settings.workflow.deleteNamed", {
+              name: data.title,
+            })}
+            onClick={() => {
+              void deleteElements({ nodes: [{ id }] });
+            }}
+          >
+            <IconTrash className="size-3.5" />
+          </button>
+        </div>
+      )}
+
       <div
-        className="relative z-20 flex items-center gap-2 border-b border-violet-500/20 px-3"
+        className="relative z-20 flex items-center gap-2.5 border-b border-violet-500/20 px-3"
         style={{ height: WORKFLOW_ITERATION_HEADER_HEIGHT }}
       >
-        <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-violet-500/12 text-violet-700 dark:text-violet-300">
-          <IconStack2 className="size-4" />
+        <span
+          className={cn(
+            "flex size-7 shrink-0 items-center justify-center rounded-[7px]",
+            metadata.tone,
+          )}
+        >
+          <IconStack2 className="size-4" stroke={1.85} />
         </span>
-        <span className="min-w-0 flex-1 truncate text-sm font-semibold">
+        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold tracking-[-0.005em]">
           {data.title}
         </span>
         {unused && <WorkflowUnusedBadge />}
-        <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+        <span className="shrink-0 rounded-[var(--wf-radius-chip)] border border-violet-500/20 bg-violet-500/10 px-2 py-0.5 text-[11px] font-medium tabular-nums text-violet-700 dark:text-violet-300">
           {t("settings.workflow.iteration.regionSummary", {
             total: memberCount,
           })}
         </span>
         <button
           type="button"
-          className="nodrag nopan flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+          className="nodrag nopan flex size-7 shrink-0 items-center justify-center rounded-[var(--wf-radius-chip)] text-muted-foreground outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-[color:var(--wf-accent)]"
           aria-label={t(
             collapsed
               ? "settings.workflow.iteration.expand"
@@ -187,20 +224,6 @@ export function IterationNodeFrame({
             <IconChevronDown className="size-4" />
           )}
         </button>
-        {selected && deletable ? (
-          <button
-            type="button"
-            className="nodrag nopan flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-destructive/10 hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring"
-            aria-label={t("settings.workflow.deleteNamed", {
-              name: data.title,
-            })}
-            onClick={() => {
-              void deleteElements({ nodes: [{ id }] });
-            }}
-          >
-            <IconTrash className="size-3.5" />
-          </button>
-        ) : undefined}
       </div>
 
       {!collapsed && (
@@ -211,7 +234,7 @@ export function IterationNodeFrame({
             style={{ top: WORKFLOW_ITERATION_HEADER_HEIGHT + 8 }}
           >
             {memberCount === 0 ? (
-              <span className="pointer-events-none absolute right-3 top-2 text-[11px] text-muted-foreground">
+              <span className="pointer-events-none absolute right-3 top-2 text-[11.5px] text-muted-foreground">
                 {t("settings.workflow.iteration.emptyHint")}
               </span>
             ) : undefined}
@@ -229,14 +252,14 @@ export function IterationNodeFrame({
               role="img"
               aria-label={t("settings.workflow.iteration.internalStart")}
               title={t("settings.workflow.iteration.internalStart")}
-              className="relative flex size-11 items-center justify-center rounded-xl border border-border bg-card shadow-xs"
+              className="relative flex size-11 items-center justify-center rounded-[var(--wf-radius-card)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-card)] shadow-[var(--wf-shadow-card)] transition-[border-color,box-shadow] duration-150 hover:border-violet-500/50 hover:shadow-[var(--wf-shadow-card-hover)]"
               onClick={
                 iterationActions.readOnly
                   ? undefined
                   : () => setEntryMenuOpen((open) => !open)
               }
             >
-              <span className="flex size-6 items-center justify-center rounded-full bg-blue-600 text-white">
+              <span className="flex size-6 items-center justify-center rounded-full bg-violet-600 text-white shadow-xs dark:bg-violet-500">
                 <IconHomeFilled className="size-3" aria-hidden="true" />
               </span>
               <Handle
@@ -310,7 +333,7 @@ export function IterationNodeFrame({
                 <path
                   d={ITERATION_RESIZE_ARC_PATH}
                   stroke="currentColor"
-                  strokeOpacity="0.16"
+                  strokeOpacity="0.28"
                   strokeWidth="2"
                   strokeLinecap="round"
                 />

@@ -146,6 +146,8 @@ struct Fixture {
     invalidations: Arc<Invalidations>,
     /// The engine's own run events, including every run end it announced.
     run_events: Arc<super::test_fixture::RecordingInvalidations>,
+    /// Shared host-attempt token store wired into the coordinator.
+    agent_signals: Arc<super::interactive::AgentSignalStore>,
 }
 
 impl Fixture {
@@ -217,6 +219,7 @@ impl Fixture {
                     .unwrap();
             }
         }
+        let agent_signals = Arc::new(super::interactive::AgentSignalStore::default());
         let coordinator = WorkflowDebugCoordinator::new(
             pool.clone(),
             run_locks.clone(),
@@ -225,7 +228,8 @@ impl Fixture {
             transitions,
             SystemClock,
         )
-        .with_skills_root(temp.path().join("skills"));
+        .with_skills_root(temp.path().join("skills"))
+        .with_agent_signals(agent_signals.clone());
         Self {
             _temp: temp,
             pool,
@@ -237,6 +241,7 @@ impl Fixture {
             store,
             invalidations,
             run_events,
+            agent_signals,
         }
     }
 
@@ -343,6 +348,57 @@ impl Fixture {
             .unwrap()
             .status
     }
+}
+
+/// A legacy parked node must survive both debug and retry admission failures.
+#[test]
+fn incomplete_executor_preserves_parked_attempt() {
+    run_test(async {
+        let mut graph: serde_json::Value = serde_json::from_str(GRAPH).unwrap();
+        let config = &mut graph["nodes"][1]["data"]["agentConfig"];
+        config["schemaVersion"] = json!(5);
+        config["failureBlock"] = json!({"criteria":"review"});
+        config["executor"]["modelId"] = json!("@auto");
+        let temp = tempfile::tempdir().unwrap();
+        let backend =
+            crate::Backend::open(crate::test_backend::backend_paths(temp.path(), temp.path()))
+                .unwrap();
+        let runs = backend.workflow_runs();
+        let f = Fixture::with_storage(
+            Arc::new(NoSessions),
+            &graph.to_string(),
+            Default::default(),
+            temp,
+            runs.pool_for_test().clone(),
+        );
+        let old = f.row("x");
+        let repository = SqliteWorkflowRunEngineRepository::new(f.pool.clone());
+        repository.park_node_run(&old.id, &json!({
+            "taskVerdict":{"status":"failed","reason":"criteria failed"},
+            "blockedOutcome":{"output":"candidate","outputContractSatisfied":true,"stopReason":"end_turn","fileChanges":[]}
+        }), 50).unwrap();
+        let before = node_runs(&f.pool, &f.run_id);
+        let preview = f.preview(old.id.as_ref(), 0);
+        let error = f
+            .coordinator
+            .commit(f.commit_request(&preview, "missing-model"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.public_error().code(), "workflow_executor_required");
+        assert!(f.store.history(f.run_id.as_ref()).unwrap().is_empty());
+        assert_eq!(node_runs(&f.pool, &f.run_id), before);
+        let error = runs
+            .retry_blocked_node(ora_contracts::RetryBlockedWorkflowNodeRequest {
+                run_id: f.run_id.to_string(),
+                node_run_id: old.id.to_string(),
+                additional_prompt: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.public_error().code(), "workflow_executor_required");
+        assert_eq!(node_runs(&f.pool, &f.run_id), before);
+        assert_eq!(dispatched(&f.executor, "x"), 1);
+    });
 }
 
 /// Revising a parked verdict's criteria replaces the row without recording a task failure.
@@ -1027,6 +1083,114 @@ fn confirmed_edit_stops_only_the_target_and_redispatches_under_the_new_revision(
     });
 }
 
+/// Retracting a running attempt revokes its live checklist token together with the committed
+/// status change, and the replacement attempt inherits no checklist or confirmation.
+#[test]
+fn debug_retraction_revokes_live_checklist_token_and_replacement_inherits_no_checklist() {
+    run_test(async {
+        use agent_client_protocol_schema::v1::ContentBlock;
+        use ora_contracts::WorkflowRunLocale;
+
+        let f = Fixture::new(Arc::new(NoSessions));
+        let old_x = f.row("x");
+        assert_eq!(old_x.status, WorkflowNodeStatus::Running);
+        // The live attempt already rotated a checklist token and accepted a declaration.
+        let attempt = super::interactive::ChecklistAttempt::begin(
+            f.agent_signals.checklists.clone(),
+            old_x.id.as_ref(),
+            "attempt-1",
+            WorkflowRunLocale::EnUs,
+            None,
+        );
+        let token = {
+            let instruction = attempt.instruction();
+            let ContentBlock::Text(content) = instruction() else {
+                panic!("expected checklist instruction text");
+            };
+            content
+                .text
+                .split_whitespace()
+                .find_map(|word| uuid::Uuid::parse_str(word).ok())
+                .expect("token in checklist instruction")
+                .to_string()
+        };
+        let _ = f
+            .agent_signals
+            .checklists
+            .accept(json!({
+                "attemptToken": token,
+                "items": [{"path": "reports/a.md", "mustChange": true}]
+            }))
+            .unwrap();
+        // The old attempt had sealed a checklist with a human confirmation before being retracted.
+        let sealed_checklist = json!({
+            "current": {"revision": 1},
+            "confirmation": {"by": "human", "revision": 1}
+        });
+        {
+            let db = rusqlite::Connection::open(f._temp.path().join("repository.sqlite3")).unwrap();
+            db.execute(
+                "UPDATE workflow_node_runs
+                 SET payload = json_set(COALESCE(NULLIF(payload, ''), '{}'), '$.deliverableChecklist', json(?1))
+                 WHERE id = ?2",
+                rusqlite::params![sealed_checklist.to_string(), old_x.id.as_ref()],
+            )
+            .unwrap();
+        }
+
+        let preview = f.preview(old_x.id.as_ref(), 0);
+        let operation = f
+            .coordinator
+            .commit(f.commit_request(&preview, "confirm"))
+            .await
+            .unwrap();
+        assert_eq!(operation.phase, WorkflowDebugPhase::Applied { revision: 1 });
+
+        // The retraction revoked the live token and its pending declaration in the same gate as
+        // the status change: a late tool call from the agent is rejected, not accepted.
+        let rejected = f
+            .agent_signals
+            .checklists
+            .accept(json!({
+                "attemptToken": token,
+                "items": [{"path": "reports/a.md", "mustChange": true}]
+            }))
+            .unwrap_err();
+        assert_eq!(rejected.message(), "not_awaiting");
+        // Keep the live attempt handle alive until the assertions: its Drop is not the revocation.
+        drop(attempt);
+
+        // The retired row is soft-deleted from the live projection; read it back directly.
+        let db = rusqlite::Connection::open(f._temp.path().join("repository.sqlite3")).unwrap();
+        let (status, payload): (i64, Option<String>) = db
+            .query_row(
+                "SELECT status, payload FROM workflow_node_runs WHERE id = ?1",
+                [old_x.id.as_ref()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(status, WorkflowNodeStatus::Cancelled.database_value());
+        let retired_payload: serde_json::Value =
+            serde_json::from_str(payload.as_deref().unwrap()).unwrap();
+        assert_eq!(retired_payload["deliverableChecklist"], sealed_checklist);
+        drop(db);
+
+        // The replacement attempt runs on a fresh payload and inherits neither checklist nor confirmation.
+        let new_x = f.row("x");
+        assert_eq!(new_x.status, WorkflowNodeStatus::Running);
+        assert_ne!(new_x.id, old_x.id);
+        assert!(
+            !new_x
+                .payload
+                .as_deref()
+                .unwrap_or_default()
+                .contains("deliverableChecklist"),
+            "replacement attempt inherited the retired checklist: {:?}",
+            new_x.payload
+        );
+    });
+}
+
 /// A second edit reverses the first one: neither old branch output can win the join.
 #[test]
 fn rerouting_twice_retracts_old_values_before_the_join() {
@@ -1375,5 +1539,148 @@ fn debug_confirm_prechecks_and_freezes_only_deferred_affected_skills() {
         assert!(payload.skill_receipt.bindings_for_node("s").is_empty());
         assert_eq!(dispatched(&fixture.executor, "x"), 2);
         assert_eq!(dispatched(&fixture.executor, "s"), 1);
+    });
+}
+
+/// V26: the production `WorkflowDebugCoordinator` entry retires a parked interactive `foreach`
+/// member, keeps the settled item 0 row untouched, and dispatches a fresh item 1 attempt under
+/// the applied revision.
+#[test]
+fn interactive_foreach_debug_coordinator_retires_parked_member_and_preserves_prefix() {
+    run_test(async {
+        let graph = json!({
+            "nodes": [
+                {"id":"start","data":{"kind":"start","inputVariables":[{"name":"items","valueType":"array[string]"}]}},
+                {"id":"iter","data":{"kind":"iteration","iterationConfig":{
+                    "iteratorSelector":["start","items"],
+                    "collectSelector":["x","output"],
+                    "errorStrategy":"continue",
+                    "maxIterations":10
+                }}},
+                {"id":"x","parentId":"iter","data":{"kind":"agent","agentConfig":{
+                    "retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":0},
+                    "executor":{"agentCli":"c","modelId":"m"},
+                    "prompt":"old",
+                    "schemaVersion":9,
+                    "interactive":true,
+                    "completionSignal":"agent",
+                    "failureBlock":{"criteria":"checks pass"}
+                }}},
+                {"id":"out","data":{"kind":"output","outputs":[{"name":"result","variableSelector":["iter","output"]}]}}
+            ],
+            "edges":[
+                {"source":"start","target":"iter"},
+                {"source":"iter","target":"x"},
+                {"source":"iter","target":"out"}
+            ]
+        });
+        let f = Fixture::with_inputs(
+            Arc::new(NoSessions),
+            &graph.to_string(),
+            [("items".into(), json!(["a", "b"]))].into(),
+        );
+        let item0 = node_runs(&f.pool, &f.run_id)
+            .into_iter()
+            .find(|row| row.node_id == "x" && row.iteration == Some(0))
+            .unwrap();
+        assert_eq!(item0.status, WorkflowNodeStatus::Running);
+        f.engine
+            .complete_node(
+                &f.run_id,
+                &item0.id,
+                Some("done-0".into()),
+                None,
+                None,
+                vec![],
+            )
+            .unwrap();
+
+        let item1 = node_runs(&f.pool, &f.run_id)
+            .into_iter()
+            .find(|row| row.node_id == "x" && row.iteration == Some(1))
+            .unwrap();
+        assert_eq!(item1.status, WorkflowNodeStatus::Running);
+        let engine_repo = SqliteWorkflowRunEngineRepository::new(f.pool.clone());
+        engine_repo
+            .bind_node_run_session(&item1.id, &SessionId::new("session-2"), 60)
+            .unwrap();
+        let state: ora_application::WorkflowRunPayload = serde_json::from_str(
+            engine_repo
+                .find_execution_context(&f.run_id)
+                .unwrap()
+                .unwrap()
+                .run
+                .payload
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            f.store
+                .record_agent_dispatch(
+                    f.run_id.as_ref(),
+                    item1.id.as_ref(),
+                    &json!({"variablePool": state.variable_pool}),
+                )
+                .unwrap()
+        );
+        engine_repo
+            .park_node_run(
+                &item1.id,
+                &json!({
+                    "completion": {
+                        "userSeq": 0,
+                        "turnKey": {"userSeq": 0, "endedSeq": 2},
+                        "stopReason": "end_turn",
+                        "turnOrigin": "human",
+                        "provisional": false,
+                        "blockers": [],
+                        "warnings": [],
+                        "outputDigest": "sha256:item1"
+                    }
+                }),
+                61,
+            )
+            .unwrap();
+
+        let preview = f.preview(item1.id.as_ref(), 0);
+        assert!(preview.impact.invalidate.contains(&item1.id.to_string()));
+        assert!(
+            !preview.impact.invalidate.contains(&item0.id.to_string()),
+            "settled item 0 must not be invalidated"
+        );
+        let applied = f
+            .coordinator
+            .commit(f.commit_request(&preview, "interactive-park"))
+            .await
+            .unwrap();
+        assert_eq!(applied.phase, WorkflowDebugPhase::Applied { revision: 1 });
+
+        let rows = node_runs(&f.pool, &f.run_id);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.node_id == "x" && row.iteration == Some(0))
+                .count(),
+            1,
+            "settled item 0 must not be reopened"
+        );
+        assert_eq!(
+            rows.iter().find(|row| row.id == item0.id).unwrap().status,
+            WorkflowNodeStatus::Succeeded
+        );
+        assert!(
+            engine_repo
+                .find_node_run_by_id(&item1.id)
+                .unwrap()
+                .is_none(),
+            "the parked attempt must be retired"
+        );
+        let replacement = rows
+            .into_iter()
+            .find(|row| row.node_id == "x" && row.iteration == Some(1))
+            .unwrap();
+        assert_ne!(replacement.id, item1.id);
+        assert_eq!(replacement.status, WorkflowNodeStatus::Running);
+        assert_eq!(dispatched(&f.executor, "x"), 3);
     });
 }

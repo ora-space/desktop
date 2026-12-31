@@ -160,7 +160,7 @@ pub(crate) fn quote_handoff_skill_mentions(
     blocks
 }
 
-fn quote_skill_mentions(text: &str, entries: &[SkillCatalogEntry]) -> String {
+pub(crate) fn quote_skill_mentions(text: &str, entries: &[SkillCatalogEntry]) -> String {
     // Skill names are ASCII, so text in another script right after a mention ends the name.
     let continues_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
     let mut pieces = text.split('$');

@@ -71,10 +71,13 @@ export interface ComposerEditorHandle {
   /** Captures the current ProseMirror selection before an external control takes focus. */
   getSelection: () => { from: number; to: number };
   insertFileChips: (files: ComposerFileAttrs[]) => void;
+  appendFileChips: (files: ComposerFileAttrs[]) => void;
   appendText: (text: string) => void;
   /** Returns the viewport rectangle immediately below the current caret when layout is available. */
   getCaretRect: () => DOMRect | null;
   removeAtToken: () => void;
+  /** Consumes a slash query after a successful file choice. */
+  removeSlashToken: () => void;
   getDom: () => HTMLElement | null;
 }
 
@@ -395,10 +398,31 @@ export const ComposerEditor = forwardRef<
         to: editor.state.selection.to,
       }),
       insertFileChips: (files) => {
-        // Leave the caret where insertContent placed it so mid-prompt @ mentions
-        // do not jump to the document end. Callers that want the end (sidebar
-        // inject) should follow with focus({ at: "end" }).
+        // Mid-prompt @ mentions stay at the live caret.
         editor.commands.insertComposerFiles(files);
+      },
+      appendFileChips: (files) => {
+        if (!files.length) return;
+        // End selection can select a trailing rule. Target a text position
+        // explicitly and append a paragraph for blocks that reject chips.
+        const { doc, schema } = editor.state;
+        const last = doc.lastChild;
+        const end = doc.content.size;
+        const chain = editor.chain();
+        if (
+          last?.canReplaceWith(
+            last.childCount,
+            last.childCount,
+            schema.nodes.composerFile,
+          )
+        ) {
+          chain.setTextSelection(end - 1);
+        } else {
+          chain
+            .insertContentAt(end, { type: "paragraph" })
+            .setTextSelection(end + 1);
+        }
+        chain.insertComposerFiles(files).focus().run();
       },
       appendText: (text) => {
         // Insert parsed blocks at the end so existing `/command` chips stay
@@ -427,6 +451,8 @@ export const ComposerEditor = forwardRef<
           return null;
         }
       },
+      removeSlashToken: () =>
+        deleteSlashTrigger(editor, slashQueryModeRef.current),
       removeAtToken: () => {
         deleteTriggerToken(editor, AT_TRIGGER_PATTERN);
       },

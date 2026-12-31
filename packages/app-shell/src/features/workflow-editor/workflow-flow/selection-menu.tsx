@@ -87,7 +87,7 @@ export function WorkflowSelectionMenu({
       ref={menuRef}
       role="menu"
       data-workflow-selection-menu=""
-      className="fixed z-[80] max-h-screen min-w-[min(9rem,100vw)] max-w-[100vw] overflow-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10"
+      className="fixed z-[80] max-h-screen min-w-[min(10.5rem,100vw)] max-w-[100vw] overflow-auto rounded-[10px] border border-[color:var(--wf-border-subtle)] bg-popover p-1 text-popover-foreground shadow-[var(--wf-shadow-floating)]"
     >
       <SelectionMenuItem
         label={t("chat.cut")}
@@ -192,7 +192,7 @@ function SelectionMenuItem({
       type="button"
       role="menuitem"
       className={cn(
-        "flex w-full items-center gap-3 rounded-md px-1.5 py-1 text-left text-sm outline-hidden select-none hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground disabled:pointer-events-none disabled:opacity-50",
+        "flex min-h-[30px] w-full items-center gap-3 rounded-[6px] px-2.5 py-1.5 text-left text-[13px] outline-hidden select-none transition-colors hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground disabled:pointer-events-none disabled:opacity-50",
         destructive &&
           "text-destructive hover:bg-destructive/10 hover:text-destructive focus:bg-destructive/10 focus:text-destructive",
       )}

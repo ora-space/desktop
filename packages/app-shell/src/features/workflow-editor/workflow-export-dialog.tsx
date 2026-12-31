@@ -109,7 +109,7 @@ export function WorkflowExportDialog({
       }}
     >
       <DialogContent className="gap-0 p-0 sm:max-w-[620px]">
-        <DialogHeader className="gap-1 px-5 pt-[18px] pb-2.5">
+        <DialogHeader className="gap-1 px-5 pt-5 pb-2.5">
           <DialogTitle className="text-[15px] font-semibold tracking-[-0.01em]">
             {t("settings.workflow.transfer.exportTitle", {
               name: workflowName,
@@ -119,11 +119,11 @@ export function WorkflowExportDialog({
             {t("settings.workflow.transfer.exportDescription")}
           </DialogDescription>
         </DialogHeader>
-        <div className="flex max-h-[60vh] min-w-0 flex-col gap-3.5 overflow-y-auto px-5 pt-1.5 pb-3.5">
+        <div className="flex max-h-[60vh] min-w-0 flex-col gap-3.5 overflow-y-auto px-5 pt-1.5 pb-4">
           <div>
             <span
               id="workflow-export-source-label"
-              className="mb-1.5 block text-[12px] font-medium"
+              className="mb-1.5 block text-[12.5px] font-medium"
             >
               {t("settings.workflow.transfer.exportSource")}
             </span>
@@ -143,19 +143,23 @@ export function WorkflowExportDialog({
                     disabled={busy}
                     onClick={() => select(option.version)}
                     className={cn(
-                      "grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2.5 rounded-[9px] border px-3 py-[9px] text-left outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60",
-                      checked ? "border-foreground" : "border-border",
+                      "grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2.5 rounded-[var(--wf-radius-control)] border px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60",
+                      checked
+                        ? "border-[var(--wf-accent)] bg-[var(--wf-accent-soft)]"
+                        : "border-[var(--wf-border-subtle)] hover:border-[var(--wf-border-hover)]",
                     )}
                   >
                     <span
                       aria-hidden
                       className={cn(
-                        "flex size-[13px] items-center justify-center rounded-full border",
-                        checked ? "border-blue-600" : "border-muted-foreground",
+                        "flex size-3.5 items-center justify-center rounded-full border",
+                        checked
+                          ? "border-[var(--wf-accent)]"
+                          : "border-muted-foreground",
                       )}
                     >
                       {checked && (
-                        <span className="size-[7px] rounded-full bg-blue-600" />
+                        <span className="size-2 rounded-full bg-[var(--wf-accent)]" />
                       )}
                     </span>
                     <span className="min-w-0">
@@ -184,18 +188,18 @@ export function WorkflowExportDialog({
             </div>
           </div>
           <label className="block">
-            <span className="mb-1.5 block text-[12px] font-medium">
+            <span className="mb-1.5 block text-[12.5px] font-medium">
               {t("settings.workflow.transfer.fileName")}
             </span>
             <Input
               value={fileName}
               onChange={(event) => setFileName(event.target.value)}
               disabled={busy}
-              className="h-[34px] font-mono"
+              className="h-8 font-mono"
             />
           </label>
           {loading ? (
-            <p className="text-[12px] text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               {t("settings.workflow.transfer.loadingVersion")}
             </p>
           ) : (
@@ -205,8 +209,8 @@ export function WorkflowExportDialog({
               variant="export"
             />
           )}
-          <div className="flex gap-2.5 rounded-[9px] bg-blue-500/10 px-3 py-2.5 text-[12.5px] leading-normal text-blue-700 dark:text-blue-300">
-            <IconInfoCircle className="mt-0.5 size-[15px] shrink-0" />
+          <div className="flex gap-2.5 rounded-[var(--wf-radius-control)] bg-blue-500/10 px-3 py-2.5 text-[12.5px] leading-normal text-blue-700 dark:text-blue-300">
+            <IconInfoCircle className="mt-0.5 size-4 shrink-0" />
             <div>{t("settings.workflow.transfer.referenceOnlyNotice")}</div>
           </div>
           {previewJson !== null && (
@@ -214,18 +218,21 @@ export function WorkflowExportDialog({
               <summary className="cursor-pointer text-[12.5px] font-medium">
                 {t("settings.workflow.transfer.previewStructure")}
               </summary>
-              <pre className="mt-2 max-h-[170px] overflow-auto rounded-[9px] border border-border bg-muted/40 px-3 py-2.5 font-mono text-[11.5px] whitespace-pre">
+              <pre className="mt-2 max-h-44 overflow-auto rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] px-3 py-2.5 font-mono text-[11.5px] whitespace-pre">
                 {previewJson}
               </pre>
             </details>
           )}
           {error !== null && (
-            <p role="alert" className="text-[12px] text-destructive">
+            <p
+              role="alert"
+              className="rounded-[var(--wf-radius-control)] border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+            >
               {error}
             </p>
           )}
         </div>
-        <DialogFooter className="mx-0 mb-0 flex-row flex-wrap items-center gap-2 rounded-b-xl border-t border-border bg-transparent px-5 pt-3 pb-4">
+        <DialogFooter className="mx-0 mb-0 flex-row flex-wrap items-center gap-2 rounded-b-xl border-t border-border/60 bg-transparent px-5 pt-3 pb-4">
           <span className="flex-1" />
           <Button variant="outline" disabled={busy} onClick={onCancel}>
             {t("common.cancel")}

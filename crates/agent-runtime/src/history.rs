@@ -139,10 +139,16 @@ impl<E: RuntimeEvents, C: HistoryClock> SessionRecorder<E, C> {
         }))
     }
 
-    /// Records the user's turn from the blocks Ora chose to keep.
-    pub(super) fn record_prompt(&mut self, prompt: &[ContentBlock]) -> RecordOutcome {
+    /// Records the user's turn from the blocks Ora chose to keep, returning the first record `seq`
+    /// only when every block was written.
+    pub(super) fn record_prompt(
+        &mut self,
+        prompt: &[ContentBlock],
+    ) -> (RecordOutcome, Option<u32>) {
         let records = self.assembler.push_user_prompt(prompt);
-        self.append(&records)
+        let first_seq = records.first().map(|record| record.seq);
+        let (outcome, written) = self.append_written(&records);
+        (outcome, if written { first_seq } else { None })
     }
 
     /// Records the user's turn with the host's identity for the message on every block.
@@ -153,8 +159,9 @@ impl<E: RuntimeEvents, C: HistoryClock> SessionRecorder<E, C> {
         &mut self,
         prompt: &[ContentBlock],
         message_id: MessageId,
-    ) -> RecordOutcome {
+    ) -> (RecordOutcome, Option<u32>) {
         let mut records = self.assembler.push_user_prompt(prompt);
+        let first_seq = records.first().map(|record| record.seq);
         for record in &mut records {
             if let HistoryRecord::Update { update, .. } = &mut record.record
                 && let SessionUpdate::UserMessageChunk(chunk) = update.as_mut()
@@ -162,7 +169,8 @@ impl<E: RuntimeEvents, C: HistoryClock> SessionRecorder<E, C> {
                 chunk.message_id = Some(message_id.clone());
             }
         }
-        self.append(&records)
+        let (outcome, written) = self.append_written(&records);
+        (outcome, if written { first_seq } else { None })
     }
 
     /// Folds one streamed update in and writes whatever settled because of it.
@@ -211,19 +219,25 @@ impl<E: RuntimeEvents, C: HistoryClock> SessionRecorder<E, C> {
 
     /// Closes the turn, flushing every item still open, and records why a turn that did not
     /// complete ended: `ended_by` for a caller cancel or session end, `failure` for a failed turn.
+    /// Returns the outcome and the assigned `seq` of the `TurnEnded` record only when it was written.
     pub(super) fn record_turn_end_with(
         &mut self,
         stop_reason: StopReason,
         ended_by: Option<TurnEndedBy>,
         failure: Option<TurnFailure>,
-    ) -> RecordOutcome {
+    ) -> (RecordOutcome, Option<u32>) {
         let records = self.assembler.end_turn(stop_reason, ended_by, failure);
-        let outcome = self.append(&records);
+        let turn_ended_seq = records
+            .iter()
+            .rev()
+            .find(|record| matches!(record.record, HistoryRecord::TurnEnded { .. }))
+            .map(|record| record.seq);
+        let (outcome, written) = self.append_written(&records);
         if self.events.wants_record_previews() {
             self.events.record_preview(&self.session_id, &[]);
         }
         self.last_preview = None;
-        outcome
+        (outcome, if written { turn_ended_seq } else { None })
     }
 
     /// Snapshot assembly is capped at ten times per second; token rate cannot amplify history IO
@@ -320,6 +334,17 @@ impl<E: RuntimeEvents, C: HistoryClock> SessionRecorder<E, C> {
             }
         }
         RecordOutcome::Continued
+    }
+
+    /// Appends records and reports whether they were actually written, distinguishing a stopped
+    /// recorder from one that wrote the lines.
+    fn append_written(&mut self, records: &[AssembledRecord]) -> (RecordOutcome, bool) {
+        if matches!(self.state, RecorderState::Stopped) {
+            return (RecordOutcome::Continued, false);
+        }
+        let outcome = self.append(records);
+        let written = matches!(outcome, RecordOutcome::Continued);
+        (outcome, written)
     }
 }
 

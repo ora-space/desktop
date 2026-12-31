@@ -41,6 +41,8 @@ pub enum DatabaseError {
     CorruptWorkflowVariablePool(#[from] ora_application::WorkflowVariablePoolError),
     #[error("session MCP selection is corrupt: {0}")]
     CorruptSessionMcpSelection(serde_json::Error),
+    #[error("session lineage metadata is corrupt: {0}")]
+    CorruptSessionLineage(String),
     #[error("scheduled task schedule is corrupt: {0}")]
     CorruptScheduledTaskSchedule(serde_json::Error),
     #[error("scheduled task execution location is corrupt: {0}")]

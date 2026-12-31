@@ -1,7 +1,8 @@
 use super::checkpoint::{fail_dispatched_node, record_pre_node_checkpoint};
 use super::handoff::HandoffAttempt;
 use super::interactive::{
-    AgentSignalStore, InteractiveVerdictPark, TaskVerdictAttempt, task_verdict_snapshot,
+    AgentSignalStore, ChecklistAttempt, InteractiveVerdictPark, TaskVerdictAttempt,
+    task_verdict_snapshot,
 };
 use super::last_failure::{previous_failure_for_injection, previous_handoff_for_dispatch};
 #[cfg(feature = "test-support")]
@@ -12,7 +13,6 @@ use super::prompt::{
 };
 use crate::agent_runtime::AgentRuntimeManager;
 use crate::clock::SystemClock;
-use agent_client_protocol_schema::v1::SessionConfigKind;
 use agent_client_protocol_schema::v1::StopReason;
 use ora_agent_runtime::RuntimeError;
 use ora_application::{
@@ -59,18 +59,20 @@ mod error;
 mod first_turn_park;
 pub use error::NodeExecutionError;
 mod agent_node;
+mod attempt_instructions;
 #[cfg(test)]
 mod inactivity_tests;
 mod loop_exit;
 pub(crate) use loop_exit::{DriverStopFailure, DriverStopReceipt, LoopExitTasks};
 mod output;
 mod payload;
+mod routing;
 mod session;
-pub(crate) use agent_node::compose_attempt_instructions;
 use agent_node::drive_agent_node;
 pub(crate) use agent_node::{AgentNodeOutcome, resolve_agent_ref};
 #[cfg(test)]
 pub(crate) use agent_node::{capture_agent_baseline, resolve_required_skills};
+pub(crate) use attempt_instructions::compose_attempt_instructions;
 pub(super) use output::AssistantOutputAccumulator;
 pub(crate) use output::apply_output_contract;
 use payload::report_outcome;

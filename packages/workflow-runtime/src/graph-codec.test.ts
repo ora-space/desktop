@@ -28,6 +28,72 @@ const edge: WorkflowDefinitionEdge = {
 };
 
 describe("graph envelope codec", () => {
+  it("keeps optional layout and graph extensions across failure route changes", () => {
+    const base = {
+      nodes: [node],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const stageLayout = {
+      stages: [{ id: "s", name: "Build", color: "future" }],
+      byNode: { start: "s" },
+    };
+    const original = { ...base, stageLayout, future: { value: 42 } };
+    expect(JSON.parse(serializeWorkflowGraph(base))).not.toHaveProperty(
+      "stageLayout",
+    );
+    const parsed = parseWorkflowGraphWithReport(JSON.stringify(original));
+    const branch = {
+      ...node,
+      data: {
+        ...node.data,
+        kind: "agent" as const,
+        failureStrategy: "failBranch" as const,
+      },
+    };
+    const wrapped = JSON.parse(
+      serializeWorkflowGraph({
+        ...parsed.envelope,
+        graphExtensions: parsed.extensions,
+        nodes: [branch],
+      }),
+    );
+    expect(wrapped).toMatchObject({
+      schemaVersion: 3,
+      graph: { stageLayout, future: original.future },
+    });
+    const v3 = parseWorkflowGraphWithReport(
+      JSON.stringify({ ...wrapped, other: true }),
+    );
+    expect(
+      JSON.parse(
+        serializeWorkflowGraph({
+          ...v3.envelope,
+          graphExtensions: v3.extensions,
+        }),
+      ),
+    ).toMatchObject({ other: true, graph: { stageLayout } });
+    expect(
+      JSON.parse(
+        serializeWorkflowGraph({
+          ...v3.envelope,
+          graphExtensions: v3.extensions,
+          nodes: [node],
+        }),
+      ),
+    ).toMatchObject({ ...original, other: true });
+    const conflict = parseWorkflowGraphWithReport(
+      JSON.stringify({ ...wrapped, future: false }),
+    );
+    expect(() =>
+      serializeWorkflowGraph({
+        ...conflict.envelope,
+        graphExtensions: conflict.extensions,
+        nodes: [node],
+      }),
+    ).toThrow("$.future");
+  });
+
   it("wraps and unwraps failure routes without conflating graph versions", () => {
     const input = {
       nodes: [
@@ -253,6 +319,74 @@ describe("graph envelope codec", () => {
 
     expect(JSON.parse(graph)).toHaveProperty("schemaVersion", 2);
     expect(parseWorkflowGraph(graph)).toEqual({
+      schemaVersion: 2,
+      ...input,
+      nodes: [node, { ...loop, initialWidth: 620, initialHeight: 340 }, child],
+    });
+  });
+
+  it("combines Loop schemaVersion 2 with the v3 failure-route wrapper and round-trips", () => {
+    const loop: WorkflowDefinitionNode = {
+      id: "loop-1",
+      type: "workflow",
+      position: { x: 200, y: 0 },
+      data: {
+        kind: "loop",
+        title: "Refine",
+        description: "",
+        loopConfig: {
+          maxIterations: 3,
+          maxIterationsBehavior: "succeed",
+          variables: [
+            {
+              name: "draft",
+              valueType: "string",
+              initial: { kind: "constant", value: "seed" },
+              feedback: ["refine-agent", "output"],
+            },
+          ],
+          until: {
+            logic: "and",
+            conditions: [
+              {
+                variableSelector: ["refine-agent", "output"],
+                operator: "not_empty",
+              },
+            ],
+          },
+          outputs: [
+            { name: "result", variableSelector: ["refine-agent", "output"] },
+          ],
+        },
+      },
+    };
+    const child: WorkflowDefinitionNode = {
+      id: "refine-agent",
+      type: "workflow",
+      parentId: loop.id,
+      position: { x: 80, y: 100 },
+      data: {
+        kind: "agent",
+        title: "Refine draft",
+        description: "",
+        containerId: loop.id,
+        failureStrategy: "failBranch",
+      },
+    };
+    const input = {
+      nodes: [node, loop, child],
+      edges: [edge],
+      viewport: { x: 0, y: 0, zoom: 1 },
+      annotations: [],
+      globalVariables: [],
+    };
+
+    const serialized = JSON.parse(serializeWorkflowGraph(input));
+
+    expect(serialized.schemaVersion).toBe(3);
+    expect(serialized.graph.schemaVersion).toBe(2);
+    expect(serialized).not.toHaveProperty("nodes");
+    expect(parseWorkflowGraph(JSON.stringify(serialized))).toEqual({
       schemaVersion: 2,
       ...input,
       nodes: [node, { ...loop, initialWidth: 620, initialHeight: 340 }, child],
@@ -566,6 +700,41 @@ it("preserves version 4 completion declarations across graph round trips", () =>
     annotations: [],
     globalVariables: [],
   };
+  expect(parseWorkflowGraph(serializeWorkflowGraph(input))).toEqual(input);
+});
+
+// The runtime checklist is a version-10 declaration and must survive the same graph envelope as
+// earlier completion fields without being normalized away.
+it("preserves version 10 checklist declarations across graph round trips", () => {
+  const agent: WorkflowDefinitionNode = {
+    id: "agent-1",
+    type: "workflow",
+    position: { x: 0, y: 0 },
+    data: {
+      kind: "agent",
+      title: "Agent",
+      description: "",
+      agentConfig: {
+        schemaVersion: 10,
+        executor: { agentCli: "official/agent", modelId: "model" },
+        roleId: "",
+        skills: [],
+        mcps: [],
+        prompt: "",
+        interactive: true,
+        completionSignal: "agent",
+        completion: { checklist: true },
+      },
+    },
+  };
+  const input = {
+    nodes: [agent],
+    edges: [],
+    viewport: { x: 0, y: 0, zoom: 1 },
+    annotations: [],
+    globalVariables: [],
+  };
+
   expect(parseWorkflowGraph(serializeWorkflowGraph(input))).toEqual(input);
 });
 

@@ -1,4 +1,8 @@
 import {
+  PluginInstallStatus,
+  type InstallStatus,
+} from "./plugin-install-status";
+import {
   packOperationIds,
   usePluginOperationConflict,
 } from "../../state/stores/plugin-operation-store";
@@ -31,6 +35,7 @@ import {
 } from "@ora/ui";
 import {
   IconArrowBigUpLines,
+  IconChevronLeft,
   IconCopy,
   IconDownload,
   IconLoader2,
@@ -57,59 +62,73 @@ import {
   HookRemovalDisclosure,
   type HookExecutionAction,
 } from "./hook-execution-confirm";
-import {
-  WorkflowImportReportDialog,
-  type WorkflowImportReportInput,
-} from "./workflow-import-report-dialog";
+import type { WorkflowImportReportInput } from "./workflow-import-report-dialog";
 import { marketplaceWorkflowReportInput } from "./workflow-import-report";
 import { useWorkflowUninstallImpact } from "./use-workflow-uninstall-impact";
 import { WorkflowUninstallImpact } from "./workflow-uninstall-impact";
 import { RemovalDialogBody, RemovalDialogContent } from "./removal-dialog-body";
-import type {
-  WorkflowDependency,
-  WorkflowDependencyFix,
-} from "../workflow-editor/workflow-transfer";
 
 /** The marketplace detail page: breadcrumb back navigation plus the listing's rendered README. */
 export function PluginReadmeView({
   plugin,
   installed,
+  installStatus,
+  onRetryStatus,
   onBack,
-  onResolveDependency,
-  onOpenInstalledPlugin,
+  onWorkflowReport,
 }: {
   plugin: AvailablePlugin;
   installed: InstalledPlugin | undefined;
+  installStatus: InstallStatus | null;
+  onRetryStatus: () => void;
   onBack: () => void;
-  /**
-   * Resolves a reported workflow dependency inside this pane. The detail page is a nested view of
-   * the marketplace, so the shared Settings deep link would wait for a later mount.
-   */
-  onResolveDependency: (
-    dependency: WorkflowDependency,
-    fix: WorkflowDependencyFix,
-  ) => void;
-  /** Opens the installed plugin card for an unresolved workflow entry. */
-  onOpenInstalledPlugin: (pluginId: string) => void;
+  onWorkflowReport: (input: WorkflowImportReportInput) => void;
 }) {
   const { t } = useTranslation();
   const readme = usePluginReadme(plugin.id);
 
   return (
-    <div className="space-y-5">
-      <Breadcrumb>
-        <BreadcrumbList>
-          <BreadcrumbItem>
-            <BreadcrumbLink render={<button type="button" onClick={onBack} />}>
-              {t("settings.plugins.title")}
-            </BreadcrumbLink>
-          </BreadcrumbItem>
-          <BreadcrumbSeparator />
-          <BreadcrumbItem>
-            <BreadcrumbPage>{plugin.title || plugin.name}</BreadcrumbPage>
-          </BreadcrumbItem>
-        </BreadcrumbList>
-      </Breadcrumb>
+    // Keep the right-aligned actions clear of the dialog close button as the page scrolls.
+    <div className="space-y-5 sm:pr-3">
+      <div className="flex items-center justify-between gap-3">
+        <Breadcrumb className="min-w-0">
+          <BreadcrumbList className="flex-nowrap">
+            <BreadcrumbItem className="shrink-0">
+              <BreadcrumbLink
+                render={<button type="button" onClick={onBack} />}
+              >
+                {t("settings.plugins.marketplace")}
+              </BreadcrumbLink>
+            </BreadcrumbItem>
+            <BreadcrumbSeparator />
+            <BreadcrumbItem className="min-w-0">
+              <BreadcrumbPage className="truncate">
+                {plugin.title || plugin.name}
+              </BreadcrumbPage>
+            </BreadcrumbItem>
+          </BreadcrumbList>
+        </Breadcrumb>
+        <Button
+          autoFocus
+          type="button"
+          variant="outline"
+          size="icon"
+          aria-label={t("settings.plugins.back")}
+          onClick={onBack}
+          onKeyDown={(event) => {
+            // A key held on the card can repeat on the newly focused button.
+            if (event.repeat && (event.key === "Enter" || event.key === " ")) {
+              event.preventDefault();
+            }
+          }}
+        >
+          <IconChevronLeft
+            className="size-4.5"
+            stroke={2.1}
+            aria-hidden="true"
+          />
+        </Button>
+      </div>
 
       <header className="flex flex-col gap-3 sm:flex-row sm:items-start">
         <span className="flex min-w-0 flex-1 items-start gap-3">
@@ -122,13 +141,22 @@ export function PluginReadmeView({
               text={`${plugin.id} · ${plugin.version} · ${plugin.kind}`}
               className="mt-0.5 text-xs text-muted-foreground"
             />
+            {installed && plugin.updateStatus === "local_newer" && (
+              <span className="block text-xs wrap-anywhere text-muted-foreground">
+                {t("settings.plugins.localNewer", {
+                  installed: installed.version,
+                  market: plugin.version,
+                })}
+              </span>
+            )}
           </span>
         </span>
         <PluginDetailAction
           plugin={plugin}
           installed={installed}
-          onResolveDependency={onResolveDependency}
-          onOpenInstalledPlugin={onOpenInstalledPlugin}
+          installStatus={installStatus}
+          onRetryStatus={onRetryStatus}
+          onWorkflowReport={onWorkflowReport}
         />
       </header>
 
@@ -222,16 +250,15 @@ function SourceMarketplaceRow({ origin }: { origin: PluginOrigin }) {
 function PluginDetailAction({
   plugin,
   installed,
-  onResolveDependency,
-  onOpenInstalledPlugin,
+  installStatus,
+  onRetryStatus,
+  onWorkflowReport,
 }: {
   plugin: AvailablePlugin;
   installed: InstalledPlugin | undefined;
-  onResolveDependency: (
-    dependency: WorkflowDependency,
-    fix: WorkflowDependencyFix,
-  ) => void;
-  onOpenInstalledPlugin: (pluginId: string) => void;
+  installStatus: InstallStatus | null;
+  onRetryStatus: () => void;
+  onWorkflowReport: (input: WorkflowImportReportInput) => void;
 }) {
   const { t } = useTranslation();
   const showContractError = useContractErrorToast();
@@ -247,8 +274,7 @@ function PluginDetailAction({
   const [deleteData, setDeleteData] = useState(true);
   const [confirmAction, setConfirmAction] =
     useState<HookExecutionAction | null>(null);
-  const [importReport, setImportReport] =
-    useState<WorkflowImportReportInput | null>(null);
+
   const uninstallImpact = useWorkflowUninstallImpact(
     [plugin.id],
     uninstallOpen &&
@@ -260,7 +286,7 @@ function PluginDetailAction({
   const incompatible = plugin.compatibility === "incompatible";
   const isHook = plugin.kind === "hook";
   const hasUpdate =
-    installed !== undefined && plugin.version !== installed.version;
+    installed !== undefined && plugin.updateStatus === "update_available";
 
   const failInstall = (cause: unknown) => {
     showContractError(cause, t("settings.plugins.installFailed"));
@@ -298,7 +324,7 @@ function PluginDetailAction({
       trigger,
       skippedMemberIds,
     );
-    if (report !== null) setImportReport(report);
+    if (report !== null) onWorkflowReport(report);
   };
   const failUpdate = (cause: unknown) => {
     showContractError(cause, t("settings.plugins.updateFailed"));
@@ -320,31 +346,29 @@ function PluginDetailAction({
   const failUninstall = (cause: unknown) => {
     showContractError(cause, t("settings.plugins.uninstallFailed"));
   };
-  /** Asks for the Hook execution disclosure before the one action that would run a program. */
-  const start = (action: HookExecutionAction) => {
-    if (isHook) {
-      setConfirmAction(action);
-      return;
-    }
+  // The detail can close before the request settles. Per-call mutation callbacks
+  // would disappear with its observer, losing errors and workflow reports.
+  const execute = (
+    action: HookExecutionAction,
+    hookExecutionAcknowledged: boolean,
+  ) => {
     if (action === "install") {
-      install.mutate({}, { onError: failInstall, onSuccess: succeedInstall });
-      return;
+      void install
+        .mutateAsync({ hookExecutionAcknowledged })
+        .then(succeedInstall, failInstall);
+    } else {
+      void update
+        .mutateAsync({ hookExecutionAcknowledged })
+        .then(succeedUpdate, failUpdate);
     }
-    update.mutate({}, { onError: failUpdate, onSuccess: succeedUpdate });
+  };
+  const start = (action: HookExecutionAction) => {
+    if (isHook) setConfirmAction(action);
+    else execute(action, false);
   };
   const confirm = (action: HookExecutionAction) => {
     setConfirmAction(null);
-    if (action === "install") {
-      install.mutate(
-        { hookExecutionAcknowledged: true },
-        { onError: failInstall, onSuccess: succeedInstall },
-      );
-      return;
-    }
-    update.mutate(
-      { hookExecutionAcknowledged: true },
-      { onError: failUpdate, onSuccess: succeedUpdate },
-    );
+    execute(action, true);
   };
 
   const actionControl = (() => {
@@ -355,7 +379,11 @@ function PluginDetailAction({
             progress={install.progress}
             label={t("settings.plugins.downloadProgress")}
           />
-          {t("settings.plugins.installing")}
+          {t(
+            installStatus === "additions"
+              ? "settings.plugins.updating"
+              : "settings.plugins.installing",
+          )}
         </Button>
       );
     }
@@ -370,6 +398,16 @@ function PluginDetailAction({
           </PluginDownloadProgress>
           {t("settings.plugins.updating")}
         </Button>
+      );
+    }
+    if (installStatus) {
+      return (
+        <PluginInstallStatus
+          status={installStatus}
+          onRetryStatus={onRetryStatus}
+          disabled={incompatible || conflictingOperation}
+          onReinstall={() => start("install")}
+        />
       );
     }
     if (installed === undefined) {
@@ -444,8 +482,7 @@ function PluginDetailAction({
         <AlertDialog
           open={uninstallOpen}
           onOpenChange={(open) => {
-            setUninstallOpen(open);
-            if (open) setDeleteData(true);
+            if (!uninstalling) setUninstallOpen(open);
           }}
         >
           <RemovalDialogContent>
@@ -467,6 +504,7 @@ function PluginDetailAction({
               <input
                 type="checkbox"
                 checked={deleteData}
+                disabled={uninstalling}
                 onChange={(event) => setDeleteData(event.target.checked)}
               />
               {t("settings.plugins.deleteConfigurationData")}
@@ -500,23 +538,5 @@ function PluginDetailAction({
     );
   })();
 
-  return (
-    <>
-      {actionControl}
-      {importReport !== null && (
-        <WorkflowImportReportDialog
-          input={importReport}
-          onClose={() => setImportReport(null)}
-          onResolve={(dependency, fix) => {
-            setImportReport(null);
-            onResolveDependency(dependency, fix);
-          }}
-          onOpenInstalledPlugin={(memberPluginId) => {
-            setImportReport(null);
-            onOpenInstalledPlugin(memberPluginId);
-          }}
-        />
-      )}
-    </>
-  );
+  return actionControl;
 }

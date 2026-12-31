@@ -18,7 +18,11 @@ fn integrity_notice(integrity: HistoryIntegrity) -> Option<LoadSessionEvent> {
 ///
 /// `recorded_at` is the history line's wall-clock stamp so replay can restore bubble times.
 /// Pending in-memory records pass `None` because they have not been written yet.
-fn map_record(record: HistoryRecord, recorded_at: Option<String>) -> Option<LoadSessionEvent> {
+fn map_record(
+    record: HistoryRecord,
+    recorded_at: Option<String>,
+    seq: Option<u32>,
+) -> Option<LoadSessionEvent> {
     match record {
         HistoryRecord::Update {
             update,
@@ -30,6 +34,7 @@ fn map_record(record: HistoryRecord, recorded_at: Option<String>) -> Option<Load
                 started_at: timing.started_at,
                 duration_ms: timing.duration_ms,
             }),
+            seq,
         }),
         HistoryRecord::TurnEnded {
             stop_reason,
@@ -38,6 +43,7 @@ fn map_record(record: HistoryRecord, recorded_at: Option<String>) -> Option<Load
         } => Some(LoadSessionEvent::TurnEnded {
             stop_reason,
             recorded_at,
+            seq,
         }),
         HistoryRecord::Gap { reason } => Some(LoadSessionEvent::HistoryNotice {
             notice: SessionHistoryNotice::UnrecordedContent { reason },
@@ -58,7 +64,7 @@ pub(super) fn recorded_replay(history: SessionHistory) -> impl Iterator<Item = L
         history
             .lines
             .into_iter()
-            .filter_map(|line| map_record(line.record, Some(line.at))),
+            .filter_map(|line| map_record(line.record, Some(line.at), Some(line.seq))),
     )
 }
 
@@ -85,7 +91,7 @@ pub(super) fn replay_prefix(
     events.extend(
         merged
             .into_iter()
-            .filter_map(|(_, record, recorded_at)| map_record(record, recorded_at)),
+            .filter_map(|(seq, record, recorded_at)| map_record(record, recorded_at, Some(seq))),
     );
     events
 }
@@ -132,6 +138,7 @@ mod tests {
                 LoadSessionEvent::TurnEnded {
                     stop_reason: StopReason::EndTurn,
                     recorded_at: Some(RECORDED_AT.to_string()),
+                    seq: Some(0),
                 },
             ],
         );
@@ -207,10 +214,12 @@ mod tests {
                     update,
                     recorded_at: None,
                     tool_timing: None,
+                    seq: Some(0),
                 },
                 LoadSessionEvent::TurnEnded {
                     stop_reason: StopReason::EndTurn,
                     recorded_at: Some(RECORDED_AT.to_string()),
+                    seq: Some(1),
                 },
             ]
         );

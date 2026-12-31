@@ -190,22 +190,17 @@ impl SqliteWorkflowRunEngineRepository {
         patch: &serde_json::Value,
         now: i64,
     ) -> Result<bool, RepositoryError> {
-        let patch = patch.to_string();
+        let parts = payload_json::split_deliverable_checklist(patch);
         self.pool
             .with_connection(|connection| {
                 let updated = connection.execute(
-                    "UPDATE workflow_node_runs
-                     SET payload = json_patch(COALESCE(NULLIF(payload, ''), '{}'), ?2),
-                         updated_at = ?3
-                     WHERE id = ?1 AND status = ?4 AND is_deleted = 0
-                       AND NOT EXISTS (
-                           SELECT 1 FROM workflow_debug_boot_protected WHERE id = ?1
-                       )",
+                    payload_json::REPAIR_GUARDED_PAYLOAD_SQL,
                     params![
                         node_run_id.as_ref(),
-                        patch,
+                        parts.patch,
                         now,
                         WorkflowNodeStatus::Pending.database_value(),
+                        parts.checklist,
                     ],
                 )?;
                 Ok(updated > 0)
@@ -372,7 +367,13 @@ impl WorkflowRunEngineRepository for SqliteWorkflowRunEngineRepository {
         session_id: &SessionId,
         now: i64,
     ) -> Result<BindWorkflowNodeSessionResult, RepositoryError> {
-        bind::bind_node_run_session(&self.pool, node_run_id, session_id, now)
+        bind::bind_node_run_session(
+            &self.pool,
+            node_run_id,
+            session_id,
+            /*executor*/ None,
+            now,
+        )
     }
 
     fn find_node_run_by_session_id(
@@ -677,6 +678,16 @@ impl WorkflowRunEngineRepository for SqliteWorkflowRunEngineRepository {
         now: i64,
     ) -> Result<RunTransition, RepositoryError> {
         finish::fail_run(&self.pool, run_id, failure, now)
+    }
+
+    fn fail_run_from_node(
+        &self,
+        run_id: &WorkflowRunId,
+        trigger_node_run_id: &WorkflowNodeRunId,
+        failure: &NodeFailure,
+        now: i64,
+    ) -> Result<RunTransition, RepositoryError> {
+        finish::fail_run_from_node(&self.pool, run_id, trigger_node_run_id, failure, now)
     }
 
     fn cancel_run(

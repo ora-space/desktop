@@ -41,6 +41,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 directory,
                 actors: RwLock::new(HashMap::new()),
                 unpublished_workflow_sessions: RwLock::new(HashMap::new()),
+                branch_inflight: std::sync::Mutex::new(std::collections::HashSet::new()),
                 lifecycle: tokio::sync::Mutex::new(()),
                 next_operation_id: AtomicU64::new(1),
                 #[cfg(feature = "test-support")]

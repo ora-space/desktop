@@ -3,7 +3,11 @@ import {
   WORKFLOW_ANNOTATION_THEMES,
   type WorkflowAnnotationNode,
 } from "./annotation-data";
-import { workflowAgentCompletionIssues } from "./agent-completion";
+import {
+  workflowAgentChecklistIssue,
+  workflowAgentCompletionHasChecklist,
+  workflowAgentCompletionIssues,
+} from "./agent-completion";
 import { validateWorkflowAgentRetry } from "./agent-retry";
 import { WORKFLOW_NODE_KINDS, type WorkflowAgentConfig } from "./node-data";
 import type { DemoWorkflow } from "./fixtures";
@@ -49,6 +53,14 @@ export function isDemoWorkflow(value: unknown): value is DemoWorkflow {
         (node.data.kind !== "agent" ||
           (isWorkflowAgentConfig(node.data.agentConfig) &&
             workflowAgentFailureBlockIssue(
+              node.data.agentConfig,
+              node.data.containerId != null
+                ? "loop"
+                : node.parentId != null
+                  ? "iteration"
+                  : "root",
+            ) === null &&
+            workflowAgentChecklistIssue(
               node.data.agentConfig,
               node.data.containerId != null
                 ? "loop"
@@ -155,6 +167,37 @@ export function agentConfigNeedsSchemaVersion4(
 /** Container scope of an Agent node for schema-version gating. */
 export type WorkflowAgentConfigScope = "root" | "iteration" | "loop";
 
+/**
+ * Returns whether an Agent config version meets a minimum capability version.
+ *
+ * Capability versions are supersets of every lower version, so gates compare with `>=` instead
+ * of enumerating each accepted version and forgetting the next one.
+ */
+export function workflowAgentConfigVersionAtLeast(
+  version: unknown,
+  minimum: number,
+): boolean {
+  return (
+    typeof version === "number" &&
+    Number.isInteger(version) &&
+    version >= minimum
+  );
+}
+
+/** Highest agentConfig schema version this build understands; older builds reject higher ones. */
+export const WORKFLOW_AGENT_CONFIG_MAX_VERSION = 10;
+
+/** Returns whether a serialized agentConfig schemaVersion is supported by this build. */
+export function isWorkflowAgentConfigVersionSupported(
+  version: unknown,
+): boolean {
+  return (
+    workflowAgentConfigVersionAtLeast(version, 3) &&
+    typeof version === "number" &&
+    version <= WORKFLOW_AGENT_CONFIG_MAX_VERSION
+  );
+}
+
 /** Validates scoped interactive and task-gate rules on saved and imported execution graphs. */
 export function workflowAgentFailureBlockIssue(
   config: {
@@ -168,34 +211,28 @@ export function workflowAgentFailureBlockIssue(
   const inContainer =
     scope === true || scope === "iteration" || scope === "loop";
   const inIteration = scope === "iteration";
-  if (inIteration && config.interactive === true && config.schemaVersion !== 9)
+  if (
+    inIteration &&
+    config.interactive === true &&
+    !workflowAgentConfigVersionAtLeast(config.schemaVersion, 9)
+  )
     return "interactive Agent inside foreach requires agentConfig.schemaVersion 9";
   const block = config.failureBlock;
   if (block == null) return null;
   if (inContainer && config.interactive === true) {
-    if (config.schemaVersion !== 9)
+    if (!workflowAgentConfigVersionAtLeast(config.schemaVersion, 9))
       return "agentConfig.failureBlock requires agentConfig.schemaVersion 9";
     if (config.completionSignal !== "agent")
       return "agentConfig.failureBlock on an interactive Agent requires completionSignal agent";
   } else if (inContainer) {
-    if (config.schemaVersion !== 8 && config.schemaVersion !== 9)
+    if (!workflowAgentConfigVersionAtLeast(config.schemaVersion, 8))
       return "agentConfig.failureBlock in containers requires agentConfig.schemaVersion 8";
   } else if (config.interactive === true) {
-    if (
-      config.schemaVersion !== 7 &&
-      config.schemaVersion !== 8 &&
-      config.schemaVersion !== 9
-    )
+    if (!workflowAgentConfigVersionAtLeast(config.schemaVersion, 7))
       return "agentConfig.failureBlock requires agentConfig.schemaVersion 7";
     if (config.completionSignal !== "agent")
       return "agentConfig.failureBlock on an interactive Agent requires completionSignal agent";
-  } else if (
-    config.schemaVersion !== 5 &&
-    config.schemaVersion !== 6 &&
-    config.schemaVersion !== 7 &&
-    config.schemaVersion !== 8 &&
-    config.schemaVersion !== 9
-  ) {
+  } else if (!workflowAgentConfigVersionAtLeast(config.schemaVersion, 5)) {
     return "agentConfig.failureBlock requires agentConfig.schemaVersion 5";
   }
   if (
@@ -237,6 +274,9 @@ export function workflowAgentConfigVersion(
     Partial<Pick<WorkflowAgentConfig, "schemaVersion">>,
   inContainer = false,
 ): WorkflowAgentConfig["schemaVersion"] {
+  // The runtime deliverable checklist is the highest capability and must be checked first; the
+  // static `completion` fields alone would otherwise pick version 4, 6 or 7.
+  if (workflowAgentCompletionHasChecklist(config.completion)) return 10;
   if (inContainer && config.interactive === true) return 9;
   if (
     config.failureBlock != null &&
@@ -261,23 +301,16 @@ function isWorkflowAgentConfig(value: unknown): value is WorkflowAgentConfig {
   const completionIssues = workflowAgentCompletionIssues(config.completion);
   const hasHandoff = workflowAgentConfigHasHandoffKey(config);
   const handoffValue = (config as { handoff?: unknown }).handoff;
+  const version = config.schemaVersion;
   return (
-    (config.schemaVersion === 3 ||
-      config.schemaVersion === 4 ||
-      config.schemaVersion === 5 ||
-      config.schemaVersion === 6 ||
-      config.schemaVersion === 7 ||
-      config.schemaVersion === 8 ||
-      config.schemaVersion === 9) &&
-    // Any present `handoff` key requires version 6 and a boolean value.
+    isWorkflowAgentConfigVersionSupported(version) &&
+    // Any present `handoff` key requires version 6 or higher and a boolean value.
     (!hasHandoff ||
-      ((config.schemaVersion === 6 ||
-        config.schemaVersion === 7 ||
-        config.schemaVersion === 8 ||
-        config.schemaVersion === 9) &&
+      (workflowAgentConfigVersionAtLeast(version, 6) &&
         typeof handoffValue === "boolean")) &&
     // Version 3 forbids every field that belongs to the version-4 shape.
-    (!agentConfigNeedsSchemaVersion4(config) || config.schemaVersion !== 3) &&
+    (!agentConfigNeedsSchemaVersion4(config) || version !== 3) &&
+    workflowAgentChecklistIssue(config) === null &&
     (config.completionSignal === undefined ||
       config.completionSignal === null ||
       config.completionSignal === "agent" ||

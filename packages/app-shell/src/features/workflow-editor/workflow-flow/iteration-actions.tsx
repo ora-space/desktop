@@ -246,31 +246,39 @@ export function IterationInsertMenu({
             size="icon-xs"
             style={style}
             className={cn(
-              "nodrag nopan rounded-full bg-blue-600 text-white shadow-sm hover:bg-blue-700",
+              "nodrag nopan rounded-full bg-[var(--wf-accent)] text-white shadow-sm transition-[transform,opacity,filter] duration-150 ease-[var(--wf-ease-out)] hover:scale-110 hover:bg-[var(--wf-accent)] hover:brightness-110",
               className,
             )}
             aria-label={label}
           />
         }
       >
-        <IconPlus className="size-3" />
+        <IconPlus className="size-3" stroke={2.4} />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="center" side={side} className="w-44">
+      <DropdownMenuContent align="center" side={side} className="w-48">
         {nodeTypes.map((nodeType) => {
-          const Icon = getNodeMetadata(nodeType.kind).icon;
+          const metadata = getNodeMetadata(nodeType.kind);
+          const Icon = metadata.icon;
           return (
             <DropdownMenuItem
               key={nodeType.kind}
-              className="gap-2 text-xs"
+              className="gap-2 text-[12.5px]"
               onClick={() => insert(nodeType.kind, insertion)}
             >
-              <Icon className="size-3.5" />
+              <span
+                className={cn(
+                  "flex size-5 shrink-0 items-center justify-center rounded-[5px]",
+                  metadata.tone,
+                )}
+              >
+                <Icon className="size-3" stroke={1.9} />
+              </span>
               {nodeType.label}
             </DropdownMenuItem>
           );
         })}
         {nodeTypes.length === 0 && (
-          <p className="px-2 py-3 text-xs text-muted-foreground">
+          <p className="px-2.5 py-3 text-xs text-muted-foreground">
             {t("settings.workflow.iteration.noSupportedNodes")}
           </p>
         )}

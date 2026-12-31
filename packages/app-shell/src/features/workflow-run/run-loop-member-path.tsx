@@ -50,10 +50,10 @@ export function RunLoopMemberPath({
         aria-label={`${node.data.title}: ${label}`}
         onClick={() => onFocusNode(node.id)}
         className={cn(
-          "flex min-w-0 items-center gap-2 rounded-md border px-3 py-2 text-left text-xs",
+          "flex min-w-0 cursor-pointer items-center gap-2 rounded-[var(--wf-radius-control)] border px-3 py-2 text-left text-xs font-medium transition-colors",
           primaryId === node.id
-            ? "border-violet-500/50 bg-violet-500/10"
-            : "border-border/60 bg-background hover:bg-muted",
+            ? "border-sky-500/50 bg-sky-500/12 text-foreground shadow-2xs"
+            : "border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-card)] hover:border-[color:var(--wf-border-hover)] hover:bg-[var(--wf-surface-inset)]",
         )}
       >
         <RunStatusMark status={status} quiet />
@@ -62,8 +62,8 @@ export function RunLoopMemberPath({
     );
   };
   return (
-    <div className="space-y-2 border-t border-border/60 pt-3">
-      <p className="text-xs text-muted-foreground">
+    <div className="space-y-2 border-t border-border/60 pt-2.5">
+      <p className="text-[11.5px] font-medium text-muted-foreground">
         {t("workflowRun.loopView.recordedNodes")}
       </p>
       <div
@@ -73,13 +73,16 @@ export function RunLoopMemberPath({
         {recorded.map(renderNode)}
       </div>
       {remaining.length > 0 && (
-        <details key={round.id} className="text-xs text-muted-foreground">
-          <summary className="cursor-pointer py-1.5">
+        <details
+          key={round.id}
+          className="rounded-[var(--wf-radius-control)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-card)]/60 px-2.5 py-1.5 text-xs text-muted-foreground"
+        >
+          <summary className="cursor-pointer py-0.5 text-[11.5px] font-medium hover:text-foreground">
             {t("workflowRun.loopView.unexecutedNodes", {
               count: remaining.length,
             })}
           </summary>
-          <div className="grid grid-cols-2 gap-2 pt-1 sm:grid-cols-3">
+          <div className="grid grid-cols-2 gap-2 pt-2 sm:grid-cols-3">
             {remaining.map(renderNode)}
           </div>
         </details>

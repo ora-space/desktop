@@ -5,6 +5,12 @@ import {
 } from "@ora/editor/composer";
 import { IconX } from "@tabler/icons-react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
+import { toast } from "@ora/ui";
+import {
+  isAbsoluteWorkspacePath,
+  stripTaskCwdPrefix,
+} from "../../lib/workspace-path";
+import { useOptionalPlatform } from "../../platform";
 import { useRef } from "react";
 import type {
   DragEvent as ReactDragEvent,
@@ -14,6 +20,20 @@ import { useTranslation } from "react-i18next";
 import { useTaskChangesNavigation } from "../diff/task-changes-navigation-context";
 import { navigateToFileRef } from "../file-ref-chip-navigation";
 import { FileRefChipContent } from "../file-ref-chip";
+
+function workspaceReference(path: string, cwd: string): string | null {
+  // The common diff matcher ignores case, even on case-sensitive checkouts.
+  if (cwd.startsWith("/") && !path.startsWith(cwd.replace(/\/+$/, "") + "/"))
+    return null;
+  const relative = stripTaskCwdPrefix(path, cwd);
+  if (
+    !relative ||
+    isAbsoluteWorkspacePath(relative) ||
+    relative.split("/").includes("..")
+  )
+    return null;
+  return relative;
+}
 
 /**
  * Inline path mention chip: type/folder icon + basename, Cursor-style (no pill).
@@ -31,7 +51,20 @@ export function ComposerFileChipView({ node, editor, getPos }: NodeViewProps) {
   const attrs = composerFileAttrsFromUnknown(node.attrs);
   const kind = attrs.kind === "directory" ? "directory" : "file";
   const title = composerFileChipTitle(attrs);
-  const navigation = useTaskChangesNavigation();
+  const workspace = useTaskChangesNavigation();
+  const locations = useOptionalPlatform()?.locationActions;
+  const absolute = isAbsoluteWorkspacePath(attrs.path);
+  const local =
+    absolute && workspace?.workspaceCwd
+      ? workspaceReference(attrs.path, workspace.workspaceCwd)
+      : null;
+  const navigation = absolute && !local ? null : workspace;
+  // Paste can also create chips. Only guarded reveal may handle external paths.
+  const external =
+    absolute &&
+    !local &&
+    locations?.canRevealInFileManager !== false &&
+    locations?.openDocument;
   // Armed by the select-only mousedown branch so the click completing that
   // same press does not also navigate.
   const suppressNextClickRef = useRef(false);
@@ -70,7 +103,9 @@ export function ComposerFileChipView({ node, editor, getPos }: NodeViewProps) {
       className="composer-file-ref"
       data-composer-file={attrs.path}
       data-kind={kind}
-      {...(navigation === null ? {} : { "data-navigable": "true" })}
+      {...(navigation === null && !external
+        ? {}
+        : { "data-navigable": "true" })}
       {...(attrs.startLine === undefined
         ? {}
         : { "data-start-line": String(attrs.startLine) })}
@@ -101,6 +136,18 @@ export function ComposerFileChipView({ node, editor, getPos }: NodeViewProps) {
           return;
         }
         if (event.button !== 0) return;
+        if (external) {
+          event.preventDefault();
+          event.stopPropagation();
+          void external(attrs.path, "explorer").catch(() =>
+            toast.error(
+              t("locationActions.openFailed", {
+                app: t("locationActions.explorer"),
+              }),
+            ),
+          );
+          return;
+        }
         if (navigation === null) {
           // No Files/Changes jump: treat the click as a select so the chip
           // highlights and the caret is not swallowed by a NodeSelection.
@@ -109,7 +156,10 @@ export function ComposerFileChipView({ node, editor, getPos }: NodeViewProps) {
         }
         event.preventDefault();
         event.stopPropagation();
-        navigateToFileRef(attrs, navigation);
+        navigateToFileRef(
+          local ? { ...attrs, path: local } : attrs,
+          navigation,
+        );
       }}
     >
       {editor.isEditable && (

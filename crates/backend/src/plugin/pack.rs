@@ -56,6 +56,15 @@ pub(super) struct PackPreflight {
     source: ora_plugin_registry::RegistrySource,
 }
 
+impl PackPreflight {
+    /// Only releases selected for download count towards a marketplace update.
+    pub(super) fn would_install_any(&self, ids: &std::collections::HashSet<String>) -> bool {
+        self.applicable
+            .iter()
+            .any(|member| ids.contains(&member.plugin_id.canonical()))
+    }
+}
+
 // The accessors exist for in-crate tests; production code in this module reads the fields
 // directly because it shares the struct's module.
 #[cfg(test)]

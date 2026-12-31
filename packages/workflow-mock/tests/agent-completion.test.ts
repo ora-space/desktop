@@ -3,6 +3,8 @@ import {
   WORKFLOW_AGENT_COMPLETION_MAX_FILES,
   WORKFLOW_AGENT_COMPLETION_MAX_PATH_BYTES,
   isWorkflowAgentCompletion,
+  workflowAgentChecklistIssue,
+  workflowAgentCompletionHasChecklist,
   workflowAgentCompletionIssues,
   workflowAgentCompletionPathIssue,
 } from "../src/agent-completion";
@@ -11,6 +13,7 @@ import { normalizeWorkflowAgentConfig } from "../src/normalize-agent-config";
 import type { WorkflowAgentConfig } from "../src/node-data";
 import {
   isDemoWorkflow,
+  isWorkflowAgentConfigVersionSupported,
   workflowAgentConfigVersion,
   workflowAgentFailureBlockIssue,
 } from "../src/validation";
@@ -339,5 +342,183 @@ describe("agent completion declarations", () => {
     const normalized = normalizeWorkflowAgentConfig(config);
     expect(normalized.completion).toEqual({ criteria: [] });
     expect(isDemoWorkflow(workflowWithAgentConfig(config))).toBe(false);
+  });
+
+  it("accepts checklist-only declarations and rejects non-true checklist values", () => {
+    expect(workflowAgentCompletionIssues({ checklist: true })).toEqual([]);
+    expect(
+      workflowAgentCompletionIssues({
+        files: [{ path: "reports/plan.md" }],
+        checklist: true,
+      }),
+    ).toEqual([]);
+    for (const checklist of [false, null, "true", 1, []]) {
+      expect(
+        workflowAgentCompletionIssues({ checklist }),
+        String(checklist),
+      ).toEqual(["completion.checklist must be true"]);
+    }
+    expect(workflowAgentCompletionIssues({})).toEqual([
+      "completion must declare files or checklist: true",
+    ]);
+    expect(
+      workflowAgentCompletionIssues({ files: [], checklist: true }),
+    ).not.toEqual([]);
+    expect(
+      workflowAgentCompletionIssues({ checklist: true, criteria: [] }),
+    ).not.toEqual([]);
+    expect(workflowAgentCompletionHasChecklist({ checklist: true })).toBe(true);
+    expect(workflowAgentCompletionHasChecklist({ checklist: false })).toBe(
+      false,
+    );
+  });
+
+  it("selects version 10 first for a checklist and falls back to the lowest remaining version", () => {
+    const base = firstAgentConfig();
+    expect(
+      workflowAgentConfigVersion({
+        ...base,
+        interactive: true,
+        completionSignal: "agent",
+        completion: { checklist: true },
+      }),
+    ).toBe(10);
+    expect(
+      workflowAgentConfigVersion({
+        ...base,
+        interactive: true,
+        completionSignal: "agent",
+        handoff: true,
+        failureBlock: { criteria: "checks pass" },
+        completion: { files: [{ path: "report.md" }], checklist: true },
+      }),
+    ).toBe(10);
+    // Closing the checklist falls back to the existing minimum-version rules.
+    expect(
+      workflowAgentConfigVersion({
+        ...base,
+        interactive: true,
+        completionSignal: "agent",
+        completion: { files: [{ path: "report.md" }] },
+      }),
+    ).toBe(4);
+    expect(
+      workflowAgentConfigVersion({
+        ...base,
+        interactive: true,
+        completionSignal: "agent",
+        handoff: true,
+        completion: { files: [{ path: "report.md" }] },
+      }),
+    ).toBe(6);
+  });
+
+  it("gates the checklist to v10 root interactive agents with an explicit agent signal", () => {
+    const base = firstAgentConfig();
+    const checklist = {
+      ...base,
+      schemaVersion: 10 as const,
+      interactive: true,
+      completionSignal: "agent" as const,
+      completion: { checklist: true },
+    };
+    expect(isDemoWorkflow(workflowWithAgentConfig(checklist))).toBe(true);
+    expect(workflowAgentChecklistIssue(checklist, "root")).toBeNull();
+
+    // Lower schema versions cannot carry the checklist.
+    for (const schemaVersion of [3, 4, 5, 6, 7, 8, 9] as const) {
+      expect(
+        isDemoWorkflow(
+          workflowWithAgentConfig({ ...checklist, schemaVersion }),
+        ),
+        String(schemaVersion),
+      ).toBe(false);
+    }
+    // `end_turn`, missing policy and non-interactive nodes cannot opt in.
+    for (const completionSignal of ["end_turn", undefined] as const) {
+      expect(
+        isDemoWorkflow(
+          workflowWithAgentConfig({ ...checklist, completionSignal }),
+        ),
+      ).toBe(false);
+    }
+    expect(
+      isDemoWorkflow(
+        workflowWithAgentConfig({ ...checklist, interactive: false }),
+      ),
+    ).toBe(false);
+  });
+
+  it("accepts v10 containers without a checklist and refuses a container checklist", () => {
+    const base = firstAgentConfig();
+    const containerWorkflow = (config: WorkflowAgentConfig) => {
+      const workflow = workflowWithAgentConfig(config);
+      return {
+        ...workflow,
+        nodes: workflow.nodes.map((node) =>
+          node.data.kind === "agent"
+            ? {
+                ...node,
+                parentId: "iter-1",
+                data: { ...node.data, containerId: "loop-1" },
+              }
+            : node,
+        ),
+      };
+    };
+    const v10 = {
+      ...base,
+      schemaVersion: 10 as const,
+      interactive: true,
+      completionSignal: "agent" as const,
+      handoff: true,
+      completion: { files: [{ path: "report.md" }] },
+      failureBlock: { criteria: "checks pass" },
+    };
+    expect(isDemoWorkflow(containerWorkflow(v10))).toBe(true);
+    expect(
+      isDemoWorkflow(
+        containerWorkflow({
+          ...v10,
+          completion: { checklist: true },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      workflowAgentChecklistIssue(
+        {
+          schemaVersion: 10,
+          interactive: true,
+          completionSignal: "agent",
+          completion: { checklist: true },
+        },
+        "loop",
+      ),
+    ).toContain("Loop or Iteration");
+  });
+
+  it("accepts the full 3 through 10 version range and rejects higher versions", () => {
+    expect(isWorkflowAgentConfigVersionSupported(3)).toBe(true);
+    expect(isWorkflowAgentConfigVersionSupported(10)).toBe(true);
+    expect(isWorkflowAgentConfigVersionSupported(11)).toBe(false);
+    expect(isWorkflowAgentConfigVersionSupported(3.5)).toBe(false);
+    expect(
+      isDemoWorkflow(
+        workflowWithAgentConfig({
+          ...firstAgentConfig(),
+          schemaVersion: 10 as const,
+          interactive: true,
+          completionSignal: "agent",
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isDemoWorkflow(
+        workflowWithAgentConfig({
+          ...firstAgentConfig(),
+          schemaVersion: 11 as unknown as 10,
+        }),
+      ),
+    ).toBe(false);
   });
 });

@@ -11,6 +11,25 @@ export function availableSkills(skills: readonly Skill[]): Skill[] {
   return skills.filter((skill) => skill.availability === "available");
 }
 
+/** Resolves export names from a Skill catalog response, falling back to visible local Skills. */
+export function resolveLocalSkillNamesForExport(
+  catalog:
+    | {
+        skills?: readonly Skill[];
+        localSkillNamesForExport?: Readonly<Record<string, string>>;
+      }
+    | undefined,
+): Record<string, string> {
+  return (
+    catalog?.localSkillNamesForExport ??
+    Object.fromEntries(
+      (catalog?.skills ?? [])
+        .filter((skill) => skill.source.kind === "local")
+        .map((skill) => [skill.id, skill.name]),
+    )
+  );
+}
+
 /** Shares the complete response while keeping existing picker consumers on visible entries. */
 export function useSkills(enabled = true) {
   const client = useContractsClient();
@@ -20,13 +39,7 @@ export function useSkills(enabled = true) {
     enabled,
   });
   const localSkillNamesForExport = useMemo(
-    () =>
-      query.data?.localSkillNamesForExport ??
-      Object.fromEntries(
-        (query.data?.skills ?? [])
-          .filter((skill) => skill.source.kind === "local")
-          .map((skill) => [skill.id, skill.name]),
-      ),
+    () => resolveLocalSkillNamesForExport(query.data),
     [query.data],
   );
   return {

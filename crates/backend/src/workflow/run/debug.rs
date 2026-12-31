@@ -67,6 +67,7 @@ pub(crate) struct WorkflowDebugCoordinator {
     engine: Arc<ConcreteWorkflowRunEngine>,
     transitions: Arc<WorkflowRunTransitions>,
     clock: SystemClock,
+    agent_signals: Arc<super::interactive::AgentSignalStore>,
 }
 
 impl WorkflowDebugCoordinator {
@@ -90,7 +91,18 @@ impl WorkflowDebugCoordinator {
             engine,
             transitions,
             clock,
+            agent_signals: Arc::new(super::interactive::AgentSignalStore::default()),
         }
+    }
+
+    /// Attaches the shared host-attempt token store so retracting an attempt revokes its checklist
+    /// token and pending declaration together with the committed status change.
+    pub(super) fn with_agent_signals(
+        mut self,
+        agent_signals: Arc<super::interactive::AgentSignalStore>,
+    ) -> Self {
+        self.agent_signals = agent_signals;
+        self
     }
 
     /// Uses the same live Skill catalog as workflow startup to freeze deferred debug dependencies.
@@ -176,6 +188,14 @@ impl WorkflowDebugCoordinator {
             let candidate = store
                 .effective_claim_dependencies(&request)
                 .map_err(store_error)?;
+            super::precheck::validate_executors(
+                candidate
+                    .graph
+                    .execution_scopes()
+                    .into_iter()
+                    .flat_map(WorkflowGraph::nodes)
+                    .filter(|node| candidate.node_ids.contains(&node.id)),
+            )?;
             check_scripts(&candidate.graph)?;
             let mut resolved = ora_application::WorkflowSkillReceipt::default();
             if let Some(initializer) = &self.skill_initializer {
@@ -237,6 +257,9 @@ impl WorkflowDebugCoordinator {
 
             // Cancel the affected attempts under the gate so their late callbacks and retries become
             // no-ops through the existing status guards, without failing the run or its siblings.
+            // The checklist token and pending declaration are revoked here, in the same gate as the
+            // status change: stopping the session happens outside the gate afterwards, and a
+            // declaration accepted in that window would otherwise survive the retraction.
             let now = self.clock.now_timestamp_millis();
             {
                 let repository = SqliteWorkflowRunEngineRepository::new(self.pool.clone());
@@ -249,6 +272,7 @@ impl WorkflowDebugCoordinator {
                             now,
                         )
                         .map_err(|source| ApplicationError::WorkflowRunRepository { source })?;
+                    self.agent_signals.checklists.revoke_node(id.as_ref());
                 }
             }
 

@@ -32,12 +32,14 @@ export function PackUninstallConfirm({
   onOpenChange,
   onConfirm,
   busy,
+  submitting = false,
 }: {
   packId: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onConfirm: (request: UninstallPackRequest) => void;
   busy: boolean;
+  submitting?: boolean;
 }) {
   const { t } = useTranslation();
   const client = useContractsClient();
@@ -90,7 +92,12 @@ export function PackUninstallConfirm({
   );
 
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
+    <AlertDialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!submitting) onOpenChange(next);
+      }}
+    >
       <RemovalDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
@@ -262,7 +269,9 @@ export function PackUninstallConfirm({
           </fieldset>
         )}
         <AlertDialogFooter>
-          <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+          <AlertDialogCancel disabled={submitting}>
+            {t("common.cancel")}
+          </AlertDialogCancel>
           <AlertDialogAction
             disabled={busy || planUnavailable || uninstallImpact.checking}
             onClick={(event) => {

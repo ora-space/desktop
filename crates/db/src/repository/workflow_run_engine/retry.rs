@@ -10,6 +10,7 @@ use ora_application::{
 };
 use ora_domain::{WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRunStatus};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 /// SQLite JSON path of the waiting marker (`payload.retry_wait`).
@@ -49,10 +50,10 @@ impl WorkflowRetryRepository for SqliteWorkflowRunEngineRepository {
                 if crate::workflow_debug::attempt_fenced(&transaction, failed_node_run_id.as_ref())? {
                     return Ok(ScheduleNodeRetryResult::NotRunning);
                 }
-                let Some((run_id, node_id, node_type, status, scope_id, input, iteration, payload, run_status)) = transaction
+                let Some((run_id, node_id, node_type, status, scope_id, input, iteration, payload, run_status, bound)) = transaction
                     .query_row(
                         "SELECT nr.run_id, nr.node_id, nr.node_type, nr.status, nr.scope_id, nr.input,
-                                nr.iteration, nr.payload, wr.run_status
+                                nr.iteration, nr.payload, wr.run_status, nr.session_id IS NOT NULL
                          FROM workflow_node_runs nr
                          JOIN workflow_runs wr ON wr.id = nr.run_id
                          WHERE nr.id = ?1 AND nr.is_deleted = 0 AND wr.is_deleted = 0",
@@ -68,6 +69,7 @@ impl WorkflowRetryRepository for SqliteWorkflowRunEngineRepository {
                                 row.get::<_, Option<u32>>(6)?,
                                 row.get::<_, Option<String>>(7)?,
                                 row.get::<_, i64>(8)?,
+                                row.get::<_, bool>(9)?,
                             ))
                         },
                     )
@@ -81,6 +83,7 @@ impl WorkflowRetryRepository for SqliteWorkflowRunEngineRepository {
                 if WorkflowRunStatus::from_database_value(run_status)? != WorkflowRunStatus::Running {
                     return Ok(ScheduleNodeRetryResult::RunNotActive);
                 }
+                if node_type == "agent" && bound { return Ok(ScheduleNodeRetryResult::AlreadyBound); }
                 // The failed attempt keeps its full failure record and leaves the live set the
                 // same way a resume clears it, so attempt numbering and the previous-failure
                 // lookup treat both paths alike.
@@ -165,9 +168,10 @@ impl WorkflowRetryRepository for SqliteWorkflowRunEngineRepository {
                 if crate::workflow_debug::attempt_fenced(&transaction, node_run_id.as_ref())? {
                     return Ok(BeginNodeRetryResult::NotWaiting);
                 }
-                let Some((status, payload, run_status)) = transaction
+                let Some((status, payload, run_status, started, created_at)) = transaction
                     .query_row(
-                        "SELECT nr.status, nr.payload, wr.run_status
+                        "SELECT nr.status, nr.payload, wr.run_status, nr.started_at IS NOT NULL,
+                                nr.created_at
                          FROM workflow_node_runs nr
                          JOIN workflow_runs wr ON wr.id = nr.run_id
                          WHERE nr.id = ?1 AND nr.is_deleted = 0 AND wr.is_deleted = 0",
@@ -177,6 +181,8 @@ impl WorkflowRetryRepository for SqliteWorkflowRunEngineRepository {
                                 row.get::<_, i64>(0)?,
                                 row.get::<_, Option<String>>(1)?,
                                 row.get::<_, i64>(2)?,
+                                row.get::<_, bool>(3)?,
+                                row.get::<_, i64>(4)?,
                             ))
                         },
                     )
@@ -189,17 +195,15 @@ impl WorkflowRetryRepository for SqliteWorkflowRunEngineRepository {
                     .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
                 {
                     Some(Value::Object(payload)) => payload,
-                    _ => return Ok(BeginNodeRetryResult::NotWaiting),
+                    _ => Map::new(),
                 };
-                let Some(wait) = payload
-                    .remove(RETRY_WAIT_KEY)
-                    .and_then(|wait| serde_json::from_value::<NodeRetryWait>(wait).ok())
-                else {
-                    return Ok(BeginNodeRetryResult::NotWaiting);
-                };
-                if WorkflowNodeStatus::from_database_value(status)? != WorkflowNodeStatus::Running {
+                if started
+                    || WorkflowNodeStatus::from_database_value(status)?
+                        != WorkflowNodeStatus::Running
+                {
                     return Ok(BeginNodeRetryResult::NotWaiting);
                 }
+                let raw_wait = payload.remove(RETRY_WAIT_KEY);
                 if WorkflowRunStatus::from_database_value(run_status)? != WorkflowRunStatus::Running
                 {
                     // Every path that ends a run settles its waits; this is the safety net for a
@@ -219,11 +223,43 @@ impl WorkflowRetryRepository for SqliteWorkflowRunEngineRepository {
                     transaction.commit()?;
                     return Ok(BeginNodeRetryResult::Abandoned);
                 }
-                if now < wait.due_at {
+                let raw_wait = raw_wait.unwrap_or(Value::Null);
+                let marker = payload
+                    .get(AUTO_RETRY_KEY)
+                    .and_then(|value| NodeAutoRetry::deserialize(value).ok());
+                let chain = payload
+                    .get(RETRY_CHAIN_KEY)
+                    .and_then(|value| Vec::<String>::deserialize(value).ok());
+                // A wait may fall back to one verified predecessor pointer, but dispatch also
+                // requires intact budget and chain metadata so retry accounting cannot reset.
+                let wait = NodeRetryWait::deserialize(&raw_wait).ok().filter(|wait| {
+                    wait.has_valid_deadline(created_at)
+                        && (1..=wait.max_retries).contains(&wait.retry)
+                        && marker
+                            == Some(NodeAutoRetry {
+                                retry: wait.retry,
+                                max_retries: wait.max_retries,
+                            })
+                        && chain.as_ref().and_then(|chain| chain.last())
+                            == Some(&wait.previous_node_run_id)
+                });
+                if let Some(wait) = &wait
+                    && now < wait.due_at
+                {
                     return Ok(BeginNodeRetryResult::NotDue {
                         due_at: wait.due_at,
                     });
                 }
+                let prior = recover_wait_failure(&transaction, node_run_id, &payload, &raw_wait)?
+                    .map(Box::new);
+                let Some(wait) = wait else {
+                    // Leave the marker in place until failure persistence removes it. The
+                    // per-run gate serializes settlement with other wakes and cancellation.
+                    return Ok(BeginNodeRetryResult::InvalidWait(prior));
+                };
+                let Some(prior) = prior else {
+                    return Ok(BeginNodeRetryResult::InvalidWait(None));
+                };
                 transaction.execute(
                     "UPDATE workflow_node_runs SET payload = ?2, started_at = ?3, updated_at = ?3
                      WHERE id = ?1",
@@ -237,10 +273,86 @@ impl WorkflowRetryRepository for SqliteWorkflowRunEngineRepository {
                     super::super::workflow_run::find_node_run_by_id(&transaction, node_run_id)?
                         .ok_or(crate::DatabaseError::IncompleteWorkflowRunContext)?;
                 transaction.commit()?;
-                Ok(BeginNodeRetryResult::Started(Box::new(started)))
+                Ok(BeginNodeRetryResult::Started(
+                    Box::new(started),
+                    wait,
+                    prior,
+                ))
             })
             .map_err(engine_repository_error_from_database)
     }
+}
+
+/// Recover only a failed predecessor in this exact run, node and round.
+fn recover_wait_failure(
+    tx: &Transaction<'_>,
+    id: &WorkflowNodeRunId,
+    payload: &Map<String, Value>,
+    wait: &Value,
+) -> Result<Option<NodeFailure>, crate::DatabaseError> {
+    let previous = wait.get("previous_node_run_id").and_then(Value::as_str);
+    let last = payload
+        .get(RETRY_CHAIN_KEY)
+        .and_then(Value::as_array)
+        .and_then(|chain| chain.last())
+        .and_then(Value::as_str);
+    if previous.is_some() && last.is_some() && previous != last {
+        return Ok(None);
+    }
+    let Some(previous) = previous.or(last) else {
+        return Ok(None);
+    };
+    let record = tx
+        .query_row(
+            "SELECT p.payload, p.output, w.run_id, w.node_id, w.iteration, w.scope_id, w.node_type FROM workflow_node_runs p
+         JOIN workflow_node_runs w ON w.run_id = p.run_id AND w.scope_id = p.scope_id
+           AND w.node_id = p.node_id AND w.iteration IS p.iteration AND w.node_type = p.node_type
+         WHERE w.id = ?1 AND p.id = ?2 AND p.is_deleted = 1 AND p.status = ?3",
+            params![
+                id.as_ref(),
+                previous,
+                WorkflowNodeStatus::Failed.database_value()
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?, row.get::<_, String>(3)?,
+                    row.get::<_, Option<u32>>(4)?, row.get::<_, String>(5)?, row.get::<_, String>(6)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((Some(raw), output, run, node, iteration, scope, node_type)) = record else {
+        return Ok(None);
+    };
+    let expected = deleted_attempt_count(tx, &run, &node, iteration, &scope)?;
+    let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+        return Ok(None);
+    };
+    let Ok(detail) = ora_application::NodeFailureDetail::deserialize(&value["error_detail"]) else {
+        return Ok(None);
+    };
+    if detail.attempt != expected {
+        return Ok(None);
+    }
+    let mut failure = NodeFailure::new(detail.kind, detail.message)
+        .with_source_chain(detail.source_chain)
+        .with_output(output);
+    if node_type == "script" {
+        failure.script_system_outputs = value["script_system_outputs"].as_object().map(|outputs| {
+            outputs
+                .iter()
+                .filter(|(key, v)| match key.as_str() {
+                    "stdout" | "stderr" => v.is_string(),
+                    "exitCode" => v.is_i64(),
+                    _ => false,
+                })
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        });
+    }
+    Ok(Some(failure))
 }
 
 /// Settles every waiting attempt of one run as `status`, inside a larger transaction.
@@ -256,10 +368,10 @@ pub(super) fn settle_retry_waits(
 ) -> Result<(), rusqlite::Error> {
     transaction.execute(
         "UPDATE workflow_node_runs
-         SET status = ?2, error = COALESCE(?3, error), payload = json_remove(payload, ?4),
+         SET status = ?2, error = COALESCE(?3, error), payload = CASE WHEN json_valid(payload) THEN json_remove(payload, ?4) ELSE NULL END,
              finished_at = ?5, updated_at = ?5
          WHERE run_id = ?1 AND status = ?6 AND is_deleted = 0
-           AND json_extract(CASE WHEN json_valid(payload) THEN payload END, ?4) IS NOT NULL",
+           AND started_at IS NULL",
         params![
             run_id,
             status.database_value(),

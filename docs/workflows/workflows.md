@@ -182,6 +182,23 @@ from the frozen snapshot without rewriting it.
 
 ## Agent node configuration
 
+New Agent nodes save a specific model from your personal default Agent. Desktop uses the last
+model you selected for that Agent if it is still available, then the Agent’s declared default.
+If neither is available, choose a model. Changing your personal default later leaves existing
+nodes unchanged. Older nodes with missing settings or an experimental `@auto` value need a new
+selection before you can run them. For a published workflow, fix the draft and publish it again.
+
+Select **Only use this agent** to prevent a node from switching Agents, or turn off Agent
+switching when creating a run to apply that restriction to the entire run. A replacement
+model from the same Agent is still allowed.
+
+Existing graphs keep their explicit selections as preferences. If a model retires, Desktop tries
+a usable default before the first prompt and shows a quiet notice after a switch. Run details show
+the actual binding and selection history. The graph, release and personal preferences stay intact.
+Other providers may receive project context and apply their own rates.
+
+Once a session is bound, Desktop does not automatically replay a failed workflow prompt. Check access, files and external effects before manually resuming.
+
 The Agent inspector edits the node's executor and model, role, prompt, Skill and MCP bindings,
 structured output, interactivity, retry and prompt inactivity. The runtime meaning of each is in
 [Workflow runs](workflow-runs.md#agent-nodes); the stored shapes are:
@@ -212,6 +229,26 @@ structured output, interactivity, retry and prompt inactivity. The runtime meani
   remain informational and do not block launch, but nodes using them fail when reached; check their
   status or configuration.
   Reports check Ora's global library, so import project-local Skills on the Skills page first.
+- **Retired local catalog IDs**: existing workflows store the local Skill's catalog UUID. When a
+  local Skill was deleted and re-imported before identity continuity existed, or when several
+  retired rows exist, the graph can still bind a retired ID while a current same-named local Skill
+  is available. Inspection reports these stale bindings across the whole graph (including disabled
+  bindings and unconnected standby Agent nodes) together with the current same-named local
+  candidate (ASCII case-insensitive). Creating a new run against the current published snapshot
+  with no unpublished draft edits automatically rewrites every retired local ID to the current
+  local catalog ID (never `local:<name>`), publishes atomically, starts the run, and shows a
+  non-blocking toast only when all stale bindings have a unique usable same-named local Skill and
+  no bare-name or multi-skill-plugin ambiguity coexists. No draft or publish happens when the
+  target is historical, the draft differs from the published snapshot, any same-named local target
+  is missing, duplicated, or unavailable, or ambiguity coexists; the error names the local Skill
+  instead of its UUID and opens the editor at the affected nodes. When ambiguity coexists, the
+  disambiguation dialog is not opened and the editor locates the union of stale-local and
+  ambiguity nodes. The editor inspector labels such a binding as `name · local · needs update` and
+  updates every node binding the retired ID (enabled or disabled) to the current local Skill in one
+  undoable step. When no usable same-named local Skill exists, the usual missing-local import and
+  plugin-replacement entries remain available. `workflow_skill_not_found` carries the optional
+  `localSkillName` for local references (including retired catalog IDs and `local:<name>`) so
+  surfaces never show the raw UUID; exact catalog IDs still never fall back to another Skill.
 - **Replacing a missing local Skill**: when available plugin Skills share its name, the import preview,
   the import result and the Agent inspector offer them, preselecting a single candidate. One
   confirmation rewrites every node that binds the Skill, including disabled bindings. Without a

@@ -175,6 +175,206 @@ describe("RunTheaterRegionContext", () => {
     ).toEqual(["第 1 轮"]);
   });
 
+  it("falls back to started item count across path rail, region navigator, and breadcrumb when foreach input is missing or non-array", () => {
+    const snapshotGraph = JSON.stringify({
+      nodes: [
+        {
+          id: "start",
+          type: "workflow",
+          position: { x: 0, y: 0 },
+          data: {
+            kind: "start",
+            title: "开始",
+            description: "",
+            inputVariables: [{ name: "items", valueType: "array[string]" }],
+          },
+        },
+        {
+          id: "iter",
+          type: "workflow",
+          position: { x: 200, y: 0 },
+          data: {
+            kind: "iteration",
+            title: "逐项处理",
+            description: "",
+            iterationConfig: {
+              iteratorSelector: ["start", "items"],
+              collectSelector: ["body-a", "output"],
+              errorStrategy: "continue",
+              maxIterations: 10,
+            },
+          },
+        },
+        {
+          id: "body-a",
+          type: "workflow",
+          parentId: "iter",
+          position: { x: 20, y: 20 },
+          data: { kind: "agent", title: "Agent 1", description: "" },
+        },
+        {
+          id: "body-b",
+          type: "workflow",
+          parentId: "iter",
+          position: { x: 20, y: 120 },
+          data: { kind: "agent", title: "Agent 2", description: "" },
+        },
+      ],
+      edges: [
+        { id: "s-i", source: "start", target: "iter" },
+        {
+          id: "i-a",
+          source: "iter",
+          sourceHandle: "iteration-entry",
+          target: "body-a",
+        },
+        {
+          id: "i-b",
+          source: "iter",
+          sourceHandle: "iteration-entry",
+          target: "body-b",
+        },
+      ],
+      viewport: { x: 0, y: 0, zoom: 1 },
+      description: "",
+    });
+    const cases: Array<{
+      variables: Array<{ selector: string[]; value: unknown }>;
+      iterationTotalItems?: Record<string, number>;
+    }> = [
+      // Input has not been produced: no array value exists yet.
+      { variables: [{ selector: ["iter", "index"], value: 1 }] },
+      // Input exists but is not an array.
+      {
+        variables: [
+          { selector: ["start", "items"], value: "not-an-array" },
+          { selector: ["iter", "index"], value: 1 },
+        ],
+      },
+      // A newer host omitted this container from the map, so the old frozen array must not be
+      // used and the view falls back to the started item count.
+      {
+        variables: [
+          { selector: ["start", "items"], value: ["a", "b", "c", "d", "e"] },
+          { selector: ["iter", "index"], value: 1 },
+        ],
+        iterationTotalItems: {},
+      },
+    ];
+    for (const testCase of cases) {
+      const run = buildDisplayRun(
+        {
+          run: {
+            id: "run-foreach-fallback",
+            workflowId: "definition",
+            snapshotId: "snapshot",
+            status: "running",
+            state: '{"current_nodes":["iter","body-a"]}',
+            input: null,
+            startedAt: 1n,
+            finishedAt: null,
+            createdAt: 1n,
+            updatedAt: 4n,
+          },
+          name: "Foreach fallback run",
+          projectId: "project",
+          variables: testCase.variables,
+          conditionDecisions: {},
+          ...(testCase.iterationTotalItems !== undefined
+            ? { iterationTotalItems: testCase.iterationTotalItems }
+            : {}),
+          nodes: [
+            {
+              nodeId: "start",
+              status: "succeeded",
+              startedAt: 1n,
+              finishedAt: 1n,
+              error: null,
+              output: null,
+              payload: null,
+            },
+            {
+              nodeId: "iter",
+              status: "running",
+              startedAt: 1n,
+              finishedAt: null,
+              error: null,
+              output: null,
+              payload: null,
+            },
+            {
+              nodeId: "body-a",
+              status: "succeeded",
+              startedAt: 2n,
+              finishedAt: 3n,
+              error: null,
+              output: "item-0",
+              payload: null,
+              iteration: 0,
+            },
+            {
+              nodeId: "body-a",
+              status: "running",
+              startedAt: 4n,
+              finishedAt: null,
+              error: null,
+              output: null,
+              payload: null,
+              iteration: 1,
+            },
+          ],
+        },
+        snapshotGraph,
+      );
+      expect(run.nodeStates.iter.totalItems).toBeUndefined();
+
+      const state = { ...createPluginMemory(), ...createAgentMemory() };
+      const client = createTestClient({
+        ...pluginHandlers(state),
+        ...agentHandlers(state),
+      });
+      const chat = createChatStore(client.session);
+
+      const { unmount } = render(
+        <RunTheater
+          run={run}
+          focusNodeId="body-a"
+          onFocusNode={vi.fn()}
+          artifacts={[]}
+          conversationByNodeId={new Map()}
+          revealedArtifactId={null}
+          onShowOverview={vi.fn()}
+        />,
+        { wrapper: createHookWrapper(client, createTestQueryClient(), chat) },
+      );
+
+      const topLevelPath = screen.getByRole("list", { name: "顶层执行路径" });
+      const iterChip = within(topLevelPath)
+        .getAllByRole("button")
+        .find((button) => button.getAttribute("data-path-node") === "iter");
+      expect(iterChip).toBeDefined();
+      expect(within(iterChip!).getByText("2 成员 · 2 轮")).toBeInTheDocument();
+
+      const navigator = screen.getByRole("region", {
+        name: "逐项处理，第 2/2 轮",
+      });
+      expect(
+        within(navigator).getByRole("button", { name: "选择迭代轮次" }),
+      ).toHaveTextContent("第 2/2 轮");
+      expect(
+        within(navigator).getByRole("button", { name: "上一轮" }),
+      ).toBeEnabled();
+      expect(
+        within(navigator).getByRole("button", { name: "下一轮" }),
+      ).toBeDisabled();
+
+      expect(
+        screen.getByRole("navigation", { name: "节点执行上下文" }),
+      ).toHaveTextContent("逐项处理/第 2/2 轮/并行 1/2/Agent 1");
+      unmount();
+    }
+  });
+
   it("shows revised foreach input totalItems across path rail, region navigator, and breadcrumb after debug resume", () => {
     const snapshotGraph = JSON.stringify({
       nodes: [

@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useId,
   useRef,
   useState,
   type KeyboardEvent,
@@ -9,6 +10,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { Button, cn } from "@ora/ui";
 import { IconAlertTriangle, IconCheck, IconCopy } from "@tabler/icons-react";
+import { RunMarkdown } from "./run-markdown";
 import {
   TextEditContextMenu,
   selectElementContents,
@@ -167,6 +169,118 @@ export function RunTextBlock({
         {empty ? "—" : text}
       </RunSelectableText>
       {!showLabel && copy}
+    </div>
+  );
+}
+
+interface RunMarkdownBlockProps {
+  /** Preview tall instructions without truncating the authored clipboard text. */
+  collapsible?: boolean;
+  /** Field name: names the block and the copy action. */
+  label: string;
+  text: string;
+  labelClassName?: string;
+  className?: string;
+}
+
+/**
+ * Instruction-scale text rendered as Markdown, with the same label, copy and selection
+ * chrome as `RunTextBlock`. Unlike the plain block it never scrolls inside itself: the
+ * stage owns the scroll, so a long instruction reads as one continuous surface.
+ */
+export function RunMarkdownBlock({
+  label,
+  text,
+  labelClassName,
+  className,
+  collapsible = false,
+}: RunMarkdownBlockProps) {
+  const empty = text.trim() === "";
+  const { t } = useTranslation();
+  const contentId = useId();
+  const content = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [overflows, setOverflows] = useState(false);
+  // Measure the full Markdown even when clipped. A short paragraph can wrap
+  // into a long one when the inspector takes space from the stage.
+  useEffect(() => {
+    const element = content.current;
+    if (!collapsible || !element || typeof ResizeObserver === "undefined")
+      return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry)
+        setOverflows(
+          entry.contentRect.height >
+            4 * parseFloat(getComputedStyle(element).lineHeight),
+        );
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [collapsible]);
+  const canToggle = collapsible && overflows;
+
+  return (
+    <div className="group/run-text relative min-w-0">
+      {/* Reserve the toggle's height even before the first measurement. */}
+      <div
+        className={cn(
+          "flex items-center justify-between gap-2",
+          collapsible ? "min-h-7" : "min-h-6",
+        )}
+      >
+        <p
+          className={cn(
+            "min-w-0 truncate text-[11px] text-muted-foreground",
+            labelClassName,
+          )}
+        >
+          {label}
+        </p>
+        <div className="flex shrink-0 items-center gap-1">
+          {canToggle && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2 text-xs"
+              aria-controls={contentId}
+              aria-expanded={expanded}
+              onClick={(event) => {
+                event.stopPropagation();
+                setExpanded((value) => !value);
+              }}
+            >
+              {expanded
+                ? t("workflowRun.theater.collapseInstruction")
+                : t("workflowRun.theater.expandInstruction")}
+            </Button>
+          )}
+          {!empty && <RunCopyButton text={text} field={label} />}
+        </div>
+      </div>
+      <RunSelectableText
+        scrollLabel={label}
+        className={cn("break-words", className)}
+      >
+        <div
+          id={contentId}
+          className={cn(
+            collapsible &&
+              typeof ResizeObserver !== "undefined" &&
+              !expanded &&
+              "max-h-[4lh] overflow-clip leading-6",
+            canToggle && !expanded && "mask-b-from-75%",
+          )}
+        >
+          <div ref={content} className="flow-root leading-6">
+            {empty ? (
+              "—"
+            ) : (
+              <RunMarkdown text={text} folded={canToggle && !expanded} />
+            )}
+          </div>
+        </div>
+      </RunSelectableText>
     </div>
   );
 }

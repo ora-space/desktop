@@ -39,6 +39,9 @@ mod schema_v0036;
 mod schema_v0037;
 mod schema_v0038;
 mod schema_v0039;
+mod schema_v0040;
+mod schema_v0041;
+mod schema_v0042;
 
 /// Distribution-specific data initialization, separate from durable bootstrap bookkeeping.
 /// Public builds ship no distribution data. Replacing this list cannot disable source seeding.
@@ -86,5 +89,8 @@ pub(super) fn migrations() -> Vec<Migration> {
         schema_v0037::migration(),
         schema_v0038::migration(),
         schema_v0039::migration(),
+        schema_v0040::migration(),
+        schema_v0041::migration(),
+        schema_v0042::migration(),
     ]
 }

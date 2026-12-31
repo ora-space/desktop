@@ -206,6 +206,14 @@ pub(super) const ENDPOINTS: &[FrontendEndpoint] = &[
         response_mode: FrontendResponseMode::Unary,
     },
     FrontendEndpoint {
+        operation_name: "confirmWorkflowNodeChecklist",
+        namespace: NAMESPACE,
+        member_name: "confirmChecklist",
+        request_type: "ConfirmWorkflowNodeChecklistRequest",
+        response_type: "ConfirmWorkflowNodeChecklistResponse",
+        response_mode: FrontendResponseMode::Unary,
+    },
+    FrontendEndpoint {
         operation_name: "diagnoseWorkflowNodeFailure",
         namespace: NAMESPACE,
         member_name: "diagnoseNodeFailure",

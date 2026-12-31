@@ -338,6 +338,8 @@ fn real_agent_prompt_reserves_worktree_until_late_cancelled_response() {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap()
@@ -567,6 +569,8 @@ fn late_script_fence_opens_while_same_checkout_agent_holds_exclusive_recovery() 
                     snapshot_id: None,
                     kickoff_input: None,
                     name: None,
+                    allow_agent_switch: None,
+                    preferred_agent: None,
                     inject_last_failure: None,
                 })
                 .unwrap()
