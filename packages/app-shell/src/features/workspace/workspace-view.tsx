@@ -812,7 +812,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
                 enabled: true,
               });
               useManagedPermissions.getState().set(currentKey, false);
-              useManagedPermissions.getState().set(sessionId, true);
+              void queryClient.invalidateQueries({ queryKey: managedChatKey });
             }
             queryClient.setQueryData<Session[]>(
               sessionKeys.sessions,

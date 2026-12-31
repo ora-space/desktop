@@ -355,6 +355,7 @@ describe("attention reminders", () => {
       {
         ...handlers(),
         listManaged: async () => ({
+          autoAllowSessionIds: [],
           chats: [],
           permissions: [
             {

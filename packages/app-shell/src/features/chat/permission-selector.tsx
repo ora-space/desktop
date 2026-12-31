@@ -125,13 +125,21 @@ function ManagedPermissionSelector({ disabled }: { disabled: boolean }) {
   const selection = useWorkspaceSelectionStore((s) => s.selection);
   const key = conversationKeyFor(selection);
   const session = useSessions().data?.find((s) => s.id === selection.sessionId);
-  const info = useManagedChats().data?.chats.find(
+  const managed = useManagedChats();
+  const info = managed.data?.chats.find(
     (c) => c.workspaceId === session?.workspaceId,
   );
   const pending = usePendingAgentStore(
     (s) => selection.sessionId && s.switches[selection.sessionId],
   );
-  const enabled = useManagedPermissions((s) => s.enabled.has(key)) && !pending;
+  const draftEnabled = useManagedPermissions((s) => s.enabled.has(key));
+  // A provider can be rebuilt under the same Ora session and agent IDs.
+  // Only the runtime knows whether the current binding still has a grant.
+  const enabled =
+    !pending &&
+    (selection.sessionId
+      ? managed.data?.autoAllowSessionIds.includes(selection.sessionId) === true
+      : draftEnabled);
   const choose = async (value: boolean) => {
     setBusy(true);
     try {
@@ -143,8 +151,10 @@ function ManagedPermissionSelector({ disabled }: { disabled: boolean }) {
           sessionId: selection.sessionId,
           enabled: value,
         });
+        await managed.refetch();
+      } else {
+        useManagedPermissions.getState().set(key, value);
       }
-      useManagedPermissions.getState().set(key, value);
     } catch {
       toast.error(t("errors.permission_request_not_pending"));
     } finally {

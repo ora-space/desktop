@@ -1,3 +1,4 @@
+import { managedChatKey } from "../../state/hooks/use-managed-chats";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createChatStore } from "@ora/chat";
@@ -15,6 +16,7 @@ import { PlatformProvider } from "../../platform";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppI18nProvider } from "../../i18n/i18n";
 import { useSessionSetupStore } from "../chat/session-setup";
+import { setDocuments } from "../chat/attachment-queue";
 import { appI18n } from "../../i18n/i18n-instance";
 import {
   createHookWrapper,
@@ -47,7 +49,11 @@ import {
 import { usePendingAgentStore } from "../../state/stores/pending-agent-store";
 import { useAgentModelPreferenceStore } from "../../state/stores/agent-model-preference-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
-import { useDraftSessionsStore } from "../../state/stores/draft-sessions-store";
+import {
+  useDraftSessionsStore,
+  persistManagedIntent,
+  SESSION_DRAFTS_STORAGE_KEY,
+} from "../../state/stores/draft-sessions-store";
 import { useComposerInputStore } from "../../state/stores/composer-input-store";
 import { useUiStore } from "../../state/stores/ui-store";
 import { startSessionDraft } from "../../state/session-drafts";
@@ -562,7 +568,11 @@ describe("WorkspaceView", () => {
       const remove = vi.fn();
       const client = createTestClient({
         ...base,
-        listManaged: async () => ({ chats: [...chats], permissions: [] }),
+        listManaged: async () => ({
+          autoAllowSessionIds: [],
+          chats: [...chats],
+          permissions: [],
+        }),
         setManagedAutoAllow: grants,
         startManaged: async ({ intentId, agentRef, model }) => {
           starts.push(intentId);
@@ -653,6 +663,97 @@ describe("WorkspaceView", () => {
     },
   );
 
+  it.each([false, true])(
+    "sends a PDF-only managed intent and requires reattachment after restart (restart=%s)",
+    async (restart) => {
+      const user = userEvent.setup();
+      const draft = startSessionDraft({ projectId: null, taskId: null });
+      const key = `draft:${draft}`;
+      const attach = () =>
+        setDocuments(key, [
+          {
+            id: "file",
+            name: "confidential.pdf",
+            size: 100,
+            extension: "pdf",
+            mode: "text",
+            result: {
+              text: "private PDF data",
+              warnings: [],
+              pdf: {
+                pages: ["private PDF data"],
+                start: 1,
+                end: 1,
+                total: 1,
+                selected: 1,
+              },
+            },
+          },
+        ]);
+      attach();
+      if (restart) {
+        useDraftSessionsStore.getState().beginSend(draft);
+        expect(persistManagedIntent(draft)).toBe(true);
+        useComposerInputStore.getState().clear(key);
+        await useDraftSessionsStore.persist.rehydrate();
+        expect(useDraftSessionsStore.getState().drafts).toMatchObject([
+          { id: draft, retainedDocuments: true, sendInFlight: false },
+        ]);
+      }
+      const handlers = createFixtureHandlers(createFixtureState());
+      const base = createTestClient(handlers);
+      const starts = vi.fn(async ({ agentRef, model }: StartSessionRequest) =>
+        base.session.start({ workspaceId: "mw", agentRef, model }),
+      );
+      const prompts: PromptSessionRequest[] = [];
+      const client = createTestClient({
+        ...handlers,
+        startManaged: ({ agentRef, model }) =>
+          starts({ agentRef, model, workspaceId: "mw" }),
+        promptSession: async function* (request) {
+          prompts.push(request);
+          yield* base.session.prompt(request);
+        },
+      });
+      const Wrapper = createHookWrapper(
+        client,
+        createTestQueryClient(),
+        createChatStore(client.session),
+      );
+      render(
+        <Wrapper>
+          <AppI18nProvider>
+            <PlatformProvider adapter={createStubPlatform()}>
+              <TooltipProvider>
+                <WorkspaceView userName="Eric" />
+              </TooltipProvider>
+            </PlatformProvider>
+          </AppI18nProvider>
+        </Wrapper>,
+      );
+      const input = await screen.findByRole("textbox");
+      const send = () =>
+        screen.getByRole("button", { name: /发送消息|Send message/ });
+      if (restart) {
+        expect(
+          await screen.findByText(/原附件已过期|Attachments expired/),
+        ).toBeInTheDocument();
+        await user.type(input, "follow up{Enter}");
+        expect(send()).toBeDisabled();
+        expect(starts).not.toHaveBeenCalled();
+        act(attach);
+      }
+      await waitFor(() => expect(send()).toBeEnabled());
+      await user.click(send());
+      await waitFor(() => expect(prompts).toHaveLength(1));
+      expect(starts).toHaveBeenCalledOnce();
+      expect(prompts[0]?.managedIntentId).toBe(draft);
+      expect(JSON.stringify(prompts[0])).toContain("private PDF data");
+      const saved = localStorage.getItem(SESSION_DRAFTS_STORAGE_KEY)!;
+      expect(saved).not.toContain("private PDF data");
+      expect(saved).not.toContain("confidential.pdf");
+    },
+  );
   it.each(["created", "unknown", "accepted"])(
     "restores managed intent after restart with %s delivery and never sends automatically",
     async (delivery) => {
@@ -671,11 +772,14 @@ describe("WorkspaceView", () => {
       });
       const prompts = vi.fn();
       const starts = vi.fn();
+      let autoAllowSessionIds: string[] = [];
+      const queryClient = createTestQueryClient();
       const client = createTestClient({
         ...base,
         startManaged: starts,
         promptSession: prompts,
         listManaged: async () => ({
+          autoAllowSessionIds,
           permissions: [],
           chats: [
             {
@@ -696,7 +800,7 @@ describe("WorkspaceView", () => {
       });
       const Wrapper = createHookWrapper(
         client,
-        createTestQueryClient(),
+        queryClient,
         createChatStore(client.session),
       );
       render(
@@ -735,10 +839,24 @@ describe("WorkspaceView", () => {
             await screen.findByText(/结果待核实|Delivery unknown/),
           ).toBeInTheDocument();
           expect(screen.getByText("original question")).toBeInTheDocument();
-        } else
+        } else {
           await waitFor(() =>
             expect(useDraftSessionsStore.getState().drafts).toHaveLength(0),
           );
+          // A provider rebuild keeps the session and agent IDs, but drops the grant.
+          autoAllowSessionIds = ["s1"];
+          await queryClient.invalidateQueries({ queryKey: managedChatKey });
+          expect(
+            await screen.findByText(
+              /本次会话自动允许|Auto-allow for this version/,
+            ),
+          ).toBeInTheDocument();
+          autoAllowSessionIds = [];
+          await queryClient.invalidateQueries({ queryKey: managedChatKey });
+          expect(
+            await screen.findByText(/每次询问|Ask every time/),
+          ).toBeInTheDocument();
+        }
       }
       expect(starts).not.toHaveBeenCalled();
       expect(prompts).not.toHaveBeenCalled();

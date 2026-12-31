@@ -637,6 +637,7 @@ it.each([true, false])(
     const client = createTestClient({
       ...createFixtureHandlers(state),
       listManaged: async () => ({
+        autoAllowSessionIds: [],
         chats: [
           {
             workspaceId: root.workspaceId,

@@ -580,7 +580,11 @@ describe("WorkspaceSidebar", () => {
     });
     const client = createTestClient({
       ...createFixtureHandlers(state),
-      listManaged: async () => ({ chats, permissions: [] }),
+      listManaged: async () => ({
+        autoAllowSessionIds: [],
+        chats,
+        permissions: [],
+      }),
     });
     renderSidebar(state, undefined, client);
     expect(await screen.findByText("Managed title 4")).toBeInTheDocument();
