@@ -1,3 +1,10 @@
+import { useQueryClient } from "@tanstack/react-query";
+import type { Workspace, AgentRuntimeStatus } from "@ora/contracts";
+import { workspaceKeys } from "../../state/data/workspace";
+import { agentRuntimeKeys } from "../../state/data/agent-runtime";
+import { missingWorkspaceDirectory } from "../../state/hooks/use-missing-workspace-directory";
+import { sessionKeys } from "../../state/data/sessions";
+import { usePendingAgentStore } from "../../state/stores/pending-agent-store";
 import { VersionContext } from "../chat/version-context";
 import type * as acp from "@agentclientprotocol/sdk";
 import type { ChatTurn } from "@ora/chat";
@@ -156,6 +163,7 @@ export function WorkspaceChatPane({
   const conversation = useStore(chatStore, (state) =>
     sessionId === null ? undefined : state.conversations[sessionId],
   );
+  const queryClient = useQueryClient();
   const canChat =
     targetAgentCli !== null &&
     (session
@@ -354,6 +362,37 @@ export function WorkspaceChatPane({
         contextBar={showContextBar ? <ComposerContextBar /> : undefined}
         // Failures land in chatError; the rejection also lets the composer
         // restore unsent text when the surface never left the draft.
+        onQueue={
+          session && sessionId === session.id
+            ? (text) => {
+                const { id, agentRef, workspaceId } = session;
+                const ready = () => {
+                  const latest = queryClient
+                    .getQueryData<Session[]>(sessionKeys.sessions)
+                    ?.find((row) => row.id === id);
+                  const pending = usePendingAgentStore.getState().switches[id];
+                  const workspace = queryClient
+                    .getQueryData<Workspace[]>(workspaceKeys.workspaces)
+                    ?.find((row) => row.id === workspaceId);
+                  const statuses = queryClient.getQueryData<
+                    AgentRuntimeStatus[]
+                  >(agentRuntimeKeys.agentRuntimeStatus);
+                  return (
+                    !missingWorkspaceDirectory(workspace) &&
+                    (!statuses ||
+                      statuses.some(
+                        (row) =>
+                          row.agentRef === agentRef && row.status === "ready",
+                      )) &&
+                    latest?.workspaceId === workspaceId &&
+                    latest?.agentRef === agentRef &&
+                    (!pending || pending === agentRef)
+                  );
+                };
+                return chatStore.getState().enqueue(id, text, ready);
+              }
+            : undefined
+        }
         onSend={onSend}
         // A pending send has no session to stop — abandoning it before its
         // handshake resolves is what stops it. The parent owns that token.

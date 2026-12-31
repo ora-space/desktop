@@ -785,6 +785,81 @@ describe("WorkspaceView", () => {
     ).toBeInTheDocument();
   });
 
+  it("edits and drains a queued follow-up without overwriting a newer draft", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    state.projects = [{ id: "p1", name: "Ora" }];
+    const baseClientHandlers: TestHandlers = createFixtureHandlers(state);
+    const baseClient = createTestClient(baseClientHandlers);
+    const calls: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const client: ContractsClient = createTestClient({
+      ...baseClientHandlers,
+      startSession: async (request, options) => {
+        calls.push("start");
+        return baseClient.session.start(request, options);
+      },
+      promptSession: async function* (request, options) {
+        calls.push(JSON.stringify(request.prompt));
+        if (calls.length === 2) await gate;
+        yield* baseClient.session.prompt(request, options);
+      },
+    });
+    const chatStore = createChatStore(client.session);
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      chatStore,
+    );
+    useWorkspaceSelectionStore.getState().selectProject("p1");
+
+    render(
+      <Wrapper>
+        <AppI18nProvider>
+          <PlatformProvider adapter={createStubPlatform()}>
+            <TooltipProvider>
+              <WorkspaceView userName="Eric" />
+            </TooltipProvider>
+          </PlatformProvider>
+        </AppI18nProvider>
+      </Wrapper>,
+    );
+
+    const composer = await screen.findByRole("textbox");
+    await waitFor(() => expect(composer).toBeEnabled());
+
+    await user.type(composer, "first{Enter}");
+    const queue = await screen.findByRole("button", { name: /^排队$|^Queue$/ });
+    await user.type(composer, "second");
+    await user.click(queue);
+    const list = within(
+      await screen.findByRole("region", { name: /排队中|Queued/ }),
+    );
+    await user.click(list.getByRole("button", { name: /编辑|Edit/ }));
+    const edit = list.getByRole("textbox");
+    await user.clear(edit);
+    await user.type(edit, "revised");
+    await user.click(list.getByRole("button", { name: /保存|Save/ }));
+    await user.type(composer, "third{Enter}");
+    const remove = list.getAllByRole("button", { name: /移除|Remove/ });
+    expect(remove).toHaveLength(2);
+    await user.click(remove[1]!);
+    await user.type(composer, "draft");
+    release();
+    await waitFor(() =>
+      expect(chatStore.getState().conversations.s1?.isResponding).toBe(false),
+    );
+    expect(calls).toHaveLength(2);
+    await user.click(list.getByRole("button", { name: /继续|Resume/ }));
+    await waitFor(() => expect(calls).toHaveLength(3));
+    expect(calls[2]).toContain("revised");
+    expect(composer).toHaveTextContent("draft");
+    expect(chatStore.getState().queues.s1).toBeUndefined();
+  });
+
   it("sends an ordinary chat through the project's main workspace", async () => {
     const user = userEvent.setup();
     const state = createFixtureState();

@@ -109,6 +109,7 @@ interface ComposerProps {
     skillPicks?: SkillPicks,
     files?: { summary: string; payload: string; userImageCount?: number },
   ) => void | Promise<void>;
+  onQueue?: (text: string) => boolean;
   onStop?: () => void;
   isResponding: boolean;
   /**
@@ -179,6 +180,7 @@ export function Composer({
   projectId,
   workspaceId,
   onSend,
+  onQueue,
   onStop,
   isResponding,
   isStreaming = false,
@@ -601,6 +603,13 @@ export function Composer({
   // While a turn is live the button is the stop control, so a send hint must
   // never attach to it even when the agent dropped out mid-turn.
   const sendBlocked = !isResponding && sendDisabledHint !== undefined;
+  const canQueue =
+    isResponding &&
+    onQueue &&
+    !disabled &&
+    hasText &&
+    !readingImages &&
+    !sendDisabledHint;
   const canSend =
     (hasText || attachments.length > 0 || documents.length > 0) &&
     !expired &&
@@ -660,7 +669,38 @@ export function Composer({
     }, SEND_HINT_PINNED_MS);
   };
 
+  function containsFile(node?: JSONContent): boolean {
+    return node?.type === "composerFile" || !!node?.content?.some(containsFile);
+  }
+
   const submit = () => {
+    if (isResponding && onQueue) {
+      if (!hasText && !attachments.length && !documents.length) return;
+      const text = editorRef.current?.getText().trim() ?? "";
+      if (
+        !canQueue ||
+        containsFile(editorRef.current?.getJSON()) ||
+        attachments.length ||
+        documents.length ||
+        editorRef.current?.getSkillPicks() ||
+        !onQueue(text)
+      ) {
+        setAttachmentError(sendDisabledHint ?? t("chat.queueInvalid"));
+        return;
+      }
+      submitGenerationRef.current += 1;
+      lastSubmitByConversationRef.current.set(
+        conversationKey,
+        submitGenerationRef.current,
+      );
+      applyComposerContent("", []);
+      setQuery(EMPTY_COMPOSER_QUERY);
+      setAttachmentError(null);
+      useComposerInputStore.getState().clear(conversationKey);
+      closeActionMenu();
+      editorRef.current?.focus();
+      return;
+    }
     // One gate for button and Enter alike: the editor forwards Enter even on an
     // empty document, which previously reached onSend("") and spent a fresh
     // handshake on a message nothing could deliver.
@@ -734,6 +774,7 @@ export function Composer({
     // sidebar title survives until attach replaces the row.
     useComposerInputStore.getState().clear(conversationKey);
     closeActionMenu();
+    editorRef.current?.focus();
     // If the send rejects while still on this surface, put the message back.
     // Abandoned sends (Stop / navigated away) already repark stores — restore the
     // reused composer UI only when we never left, so a later surface is not
@@ -753,7 +794,7 @@ export function Composer({
         const existing = useComposerInputStore.getState().byKey[failedKey];
         // Check for newer input before restoring documents creates a fresh array.
         if (
-          isSelectedSkillRefusal(error) &&
+          (sendSessionId !== null || isSelectedSkillRefusal(error)) &&
           existing &&
           composerInputHasContent(existing)
         )
@@ -1585,6 +1626,18 @@ export function Composer({
                   sessionId={modelSelectorSessionId}
                 />
               </>
+            )}
+            {isResponding && onQueue && (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                className="h-8 rounded-full px-3"
+                disabled={!canQueue}
+                onClick={submit}
+              >
+                {t("chat.queue")}
+              </Button>
             )}
             <Tooltip
               // Controlled so the refusal can pin it open. `onOpenChange` is

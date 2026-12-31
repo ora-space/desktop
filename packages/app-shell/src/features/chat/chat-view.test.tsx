@@ -1780,6 +1780,37 @@ describe("Composer", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
   });
 
+  it("queues text during a response and preserves the draft on refusal", async () => {
+    const user = userEvent.setup();
+    const send = vi.fn();
+    const queue = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    const stop = vi.fn();
+    renderWithI18n(
+      <Composer
+        onQueue={queue}
+        onSend={send}
+        isResponding
+        isStreaming
+        onStop={stop}
+      />,
+    );
+    const editor = screen.getByRole("textbox");
+    await user.type(editor, "next");
+    fireEvent.keyDown(editor, {
+      key: "Enter",
+      isComposing: true,
+      keyCode: 229,
+    });
+    expect(queue).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(queue).toHaveBeenCalledWith("next");
+    expect(composerText(editor)).toBe("");
+    await user.type(editor, "keep{Enter}");
+    expect(composerText(editor)).toBe("keep");
+    expect(send).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+  });
+
   it("keeps a document pasted into the next draft during an agent response", async () => {
     const user = userEvent.setup();
     const send = vi.fn();

@@ -11,6 +11,12 @@ document covers how the [agent runtime](agent-runtime.md) uses them.
 Ora owns the transcript; the agent owns the model context. The transcript is portable between agents
 and the context is not, which is why a switch replays nothing and injects instead.
 
+## Queuing follow-ups
+
+Once an ordinary session exists, press Enter or click Queue during a reply. Each session holds up to 20 plain-text messages of at most 32,000 UTF-16 code units each. Send attachments, file references, roles and skills after the turn ends. Pending messages live in window memory and are lost on reload or exit.
+
+Pending items stay out of history. After an explicit `end_turn` and operation cleanup, messages run one at a time in order, even after switching sessions. Editing pauses the queue. Select Resume after saving. After a stop, abnormal ending or target change, check the session and attempted turns before continuing. Attempted messages never automatically rejoin the queue.
+
 ## Recording
 
 ### On-demand binding diagnostics

@@ -7,6 +7,7 @@ import {
 } from "@tabler/icons-react";
 import type { AgentDiscoveryScope } from "../../state/data/agent-runtime";
 import type { DiscoveredCommands } from "./agent-commands";
+import { FollowUpList } from "./follow-up-list";
 import { Composer } from "./composer";
 import { LandingHeading } from "./empty-state";
 import { MessageList } from "./message-list";
@@ -67,6 +68,7 @@ interface ChatViewProps {
     skillPicks?: SkillPicks,
     files?: { summary: string; payload: string; userImageCount?: number },
   ) => void;
+  onQueue?: (text: string) => boolean;
   onStop?: () => void;
   onRespondToPermission?: (
     permissionRequestId: string,
@@ -154,6 +156,7 @@ export function ChatView({
   discoveryScope = "modelsAndCommands",
   composerVisible = true,
   onSend,
+  onQueue,
   onStop,
   onRespondToPermission,
   contextBar,
@@ -427,6 +430,13 @@ export function ChatView({
               </div>
             </section>
           ))}
+          {onQueue && sessionId && (
+            <FollowUpList
+              key={sessionId}
+              sessionId={sessionId}
+              blocked={disabled || sendDisabledHint !== undefined}
+            />
+          )}
           {contextBar && (
             <div
               data-slot="composer-context"
@@ -459,6 +469,7 @@ export function ChatView({
                   workspaceId={workspaceId}
                   autoFocus
                   onSend={onSend}
+                  onQueue={onQueue}
                   onStop={onStop}
                   isResponding={isResponding}
                   isStreaming={isStreaming}
