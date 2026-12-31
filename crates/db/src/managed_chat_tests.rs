@@ -244,6 +244,68 @@ fn managed_chat_intent_and_recovery_survive_reopen_and_deletion() {
 }
 
 #[test]
+fn managed_chat_acknowledgement_is_scoped_durable_and_never_replays_the_intent() {
+    with_trace_logging(|| {
+        let dir = TempDir::new().unwrap();
+        let location = DatabaseLocation::path(dir.path().join("ack.sqlite"));
+        let open = || {
+            DatabaseBootstrapper::new(SystemTimestampSource)
+                .bootstrap_repository_pool(&location, &default_migration_catalog().unwrap())
+                .unwrap()
+        };
+        {
+            let pool = open();
+            let ws = SqliteWorkspaceRepository::new(pool.clone());
+            let sessions = SqliteSessionRepository::new(pool);
+            for (intent, workspace, id) in [
+                ("one", "w1", "s1"),
+                ("two", "w2", "s2"),
+                ("three", "w3", "s3"),
+            ] {
+                ws.create_managed(intent, workspace, &format!("{workspace}/work"), workspace)
+                    .unwrap();
+                sessions.create_session(session(id, workspace)).unwrap();
+                assert!(!ws.acknowledge_managed(intent, id).unwrap());
+                assert!(!ws.release_managed_delivery(intent, id).unwrap());
+                assert!(ws.mark_managed_sending(intent, id).unwrap());
+            }
+            assert!(!ws.release_managed_delivery("one", "s2").unwrap());
+            assert!(!ws.release_managed_delivery("two", "s1").unwrap());
+            assert!(ws.release_managed_delivery("one", "s1").unwrap());
+            assert_eq!(ws.find_managed("w1").unwrap().unwrap().delivery, "created");
+            assert!(!ws.release_managed_delivery("one", "s1").unwrap());
+            assert!(ws.mark_managed_sending("one", "s1").unwrap());
+            assert!(!ws.acknowledge_managed("one", "s2").unwrap());
+            assert!(!ws.acknowledge_managed("two", "s1").unwrap());
+            assert!(ws.acknowledge_managed("one", "s1").unwrap());
+            assert!(!ws.acknowledge_managed("one", "s1").unwrap());
+            assert!(
+                sessions
+                    .soft_delete_session(&SessionId::new("s2"), 60)
+                    .unwrap()
+            );
+            assert!(!ws.acknowledge_managed("two", "s2").unwrap());
+            assert!(!ws.release_managed_delivery("two", "s2").unwrap());
+            ws.mark_managed_accepted("three", "s3").unwrap();
+            assert!(!ws.acknowledge_managed("three", "s3").unwrap());
+            assert!(!ws.release_managed_delivery("three", "s3").unwrap());
+        }
+        let ws = SqliteWorkspaceRepository::new(open());
+        assert_eq!(
+            ws.managed_for_intent("one").unwrap().unwrap().delivery,
+            "acknowledged"
+        );
+        assert!(!ws.mark_managed_sending("one", "s1").unwrap());
+        assert!(!ws.release_managed_delivery("one", "s1").unwrap());
+        assert!(ws.mark_managed_accepted("one", "s1").is_err());
+        assert_eq!(
+            ws.find_managed("w1").unwrap().unwrap().delivery,
+            "acknowledged"
+        );
+    });
+}
+
+#[test]
 fn managed_chat_branches_keep_their_directory_and_never_reclassify_a_deleted_project() {
     use ora_domain::{SessionForkKind, SessionForkMode, SessionLineage};
     with_trace_logging(|| {

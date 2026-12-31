@@ -183,6 +183,43 @@ impl SqliteWorkspaceRepository {
         })
     }
 
+    /// The user reviewed an ambiguous delivery and wants to continue with a new turn.
+    /// This neither certifies receipt nor makes the original intent dispatchable again.
+    pub fn acknowledge_managed(
+        &self,
+        intent: &str,
+        session_id: &str,
+    ) -> Result<bool, DatabaseError> {
+        self.resolve_unknown_delivery(intent, session_id, "acknowledged")
+    }
+
+    /// Only the dispatch owner with proof that nothing reached the wire may
+    /// restore an explicit retry on the original session and directory.
+    pub fn release_managed_delivery(
+        &self,
+        intent: &str,
+        session_id: &str,
+    ) -> Result<bool, DatabaseError> {
+        self.resolve_unknown_delivery(intent, session_id, "created")
+    }
+
+    fn resolve_unknown_delivery(
+        &self,
+        intent: &str,
+        session_id: &str,
+        delivery: &str,
+    ) -> Result<bool, DatabaseError> {
+        self.pool.with_connection(|db| {
+            Ok(db.execute(
+                "UPDATE managed_chats SET delivery=?3
+                 WHERE intent_id=?1 AND session_id=?2 AND delivery='unknown'
+                 AND EXISTS(SELECT 1 FROM sessions s WHERE s.id=?2 AND s.is_deleted=0
+                            AND s.workspace_id=managed_chats.workspace_id)",
+                params![intent, session_id, delivery],
+            )? == 1)
+        })
+    }
+
     /// Only a positive receipt can turn an uncertain first delivery into acceptance.
     pub fn mark_managed_accepted(
         &self,

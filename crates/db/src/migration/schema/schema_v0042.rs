@@ -40,7 +40,7 @@ const UP: &[&str] = &[
         intent_id TEXT NOT NULL UNIQUE CHECK(length(intent_id) > 0),
         session_id TEXT UNIQUE REFERENCES sessions(id),
         delivery TEXT NOT NULL DEFAULT 'allocated'
-            CHECK(delivery IN ('allocated', 'created', 'unknown', 'accepted')),
+            CHECK(delivery IN ('allocated', 'created', 'unknown', 'accepted', 'acknowledged')),
         CHECK ((delivery = 'allocated') = (session_id IS NULL))
     );
     CREATE TABLE managed_locations (
