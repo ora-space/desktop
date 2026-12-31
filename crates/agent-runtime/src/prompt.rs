@@ -221,13 +221,14 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         let prompt = request.prompt;
         let record_prompt = RecordedTurn {
             queued: request.queued,
-            allow_rebuild: matches!(
-                source,
-                PromptSource::Ordinary
-                    | PromptSource::WorkflowFollowUp {
-                        allow_rebuild: true
-                    }
-            ),
+            allow_rebuild: !request.queued
+                && matches!(
+                    source,
+                    PromptSource::Ordinary
+                        | PromptSource::WorkflowFollowUp {
+                            allow_rebuild: true
+                        }
+                ),
             workflow: !matches!(source, PromptSource::Ordinary),
             blocks: request.record_prompt,
             message_id,
