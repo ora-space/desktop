@@ -958,6 +958,92 @@ describe("WorkspaceFilesView project scope", () => {
 });
 
 describe("WorkspaceFilesView explorer tree", () => {
+  it.each(["modified", "rescanRequired", "reselect"] as const)(
+    "reads the completed source after an incomplete first read (%s)",
+    async (trigger) => {
+      const user = userEvent.setup();
+      const handlers = createFixtureHandlers(createFixtureState());
+      const path = "main.cpp";
+      let startChange!: () => void;
+      const changed = new Promise<void>((resolve) => {
+        startChange = resolve;
+      });
+      let finishFirst!: () => void;
+      const first = new Promise<void>((resolve) => {
+        finishFirst = resolve;
+      });
+      let listings = 0;
+      let reads = 0;
+      handlers.getTaskWorkspace = () => ({
+        workspace: { rootPath: "C:/repo", branchName: "task/task-1" },
+      });
+      handlers.listWorkspaceDirectory = () => {
+        // The second listing proves the change reached the cache while
+        // the initial preview was still in flight.
+        if (++listings === 2) finishFirst();
+        return {
+          path: "",
+          entries: [{ name: path, path, kind: "file", isSymbolicLink: false }],
+        };
+      };
+      handlers.watchWorkspace = async function* (_, options) {
+        const signal = options?.signal;
+        if (!signal) throw new Error("Expected a cancellable watcher");
+        await changed;
+        if (trigger !== "reselect")
+          yield {
+            changes: [
+              trigger === "modified"
+                ? { kind: trigger, path }
+                : { kind: trigger },
+            ],
+          };
+        await new Promise<void>((resolve) => {
+          if (signal.aborted) resolve();
+          else
+            signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+      };
+      handlers.readWorkspaceFile = async (request) => {
+        if (++reads === 1) {
+          startChange();
+          if (trigger !== "reselect") await first;
+          throw new RemoteContractError(
+            {
+              code: "invalid_request",
+              params: {},
+              requestId: "eb093a72-6961-4e9f-966a-3d5187958476",
+            },
+            null,
+          );
+        }
+        return {
+          path: request.path,
+          content: "// ready",
+          version: "2",
+          sizeBytes: 8,
+        };
+      };
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+      });
+      render(
+        <WorkspaceFilesView projectId="project-1" taskId="task-1" hideHeader />,
+        {
+          wrapper: withFilesProviders(createTestClient(handlers), queryClient),
+        },
+      );
+      const select = () => screen.findByRole("button", { name: /main\.cpp/ });
+      await user.click(await select());
+      if (trigger === "reselect") {
+        await screen.findByText(/请求内容无效|The request is invalid/);
+        await user.click(await select());
+      }
+      expect(await screen.findByText("// ready")).toBeTruthy();
+      expect(reads).toBe(2);
+    },
+  );
+
   it("still opens a file for read-only viewing from a tree click", async () => {
     const user = userEvent.setup();
     const clientHandlers: TestHandlers =
