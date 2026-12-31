@@ -11,6 +11,7 @@ export {
   createChatStore,
   loadSessionConversation,
   type ChatContent,
+  type ChatHostNote,
   type ChatMessage,
   type ChatMessageRole,
   type ChatModelChange,

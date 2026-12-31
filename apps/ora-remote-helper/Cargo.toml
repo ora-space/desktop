@@ -22,14 +22,16 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+futures = { workspace = true }
 ora-db = { workspace = true }
 ora-domain = { workspace = true }
 ora-logging = { workspace = true }
 ora-remote = { workspace = true, features = ["test-support"] }
 ora-remote-operations = { workspace = true }
+ora-remote-tools = { workspace = true }
 pretty_assertions = { workspace = true }
 rusqlite = { workspace = true }
 rustix = { workspace = true, features = ["process"] }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["macros", "process", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }

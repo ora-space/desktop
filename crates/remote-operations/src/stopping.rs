@@ -164,7 +164,7 @@ impl RemoteOperations {
     }
 
     /// Ends everything of a connection that is about to be deleted, and then removes what the
-    /// server keeps for it. Its projects and sessions are gone by now.
+    /// server keeps for it. Its projects and sessions may stay; none of them can use it again.
     pub async fn remove_from_server(
         &self,
         connection: &RemoteConnectionId,

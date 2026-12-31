@@ -157,7 +157,7 @@ impl Driver {
                 let block = ContentBlock::Text(TextContent::new(input.text));
                 let (result, seq) = actor
                     .recorder
-                    .record_identified_prompt(std::slice::from_ref(&block), id.clone());
+                    .record_prompt(std::slice::from_ref(&block), &id);
                 actor.settle_record(result);
                 if let Some(seq) = seq {
                     use agent_client_protocol_schema::v1::{ContentChunk, SessionUpdate};

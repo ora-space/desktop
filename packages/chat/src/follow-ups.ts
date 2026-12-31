@@ -128,7 +128,10 @@ function restore(storage?: FollowUpStorage): Queues {
   return fits(queues) ? queues : {};
 }
 
-/** The prompt operation owns the only automatic advancement edge. Replay never advances a queue. */
+/**
+ * The prompt operation owns the only automatic advancement edge. Replay never advances a queue by
+ * itself; it only lets through the advance of a prompt that ended while the replay had begun.
+ */
 export function createFollowUps(
   get: StoreApi<ChatState>["getState"],
   set: StoreApi<ChatState>["setState"],
@@ -140,6 +143,8 @@ export function createFollowUps(
   const held = new Map<string, Map<string, () => void>>();
   const suppressed = new Set<string>();
   const awaiting = new Map<string, string>();
+  /** Sessions whose turn ended while something else had begun to read them. */
+  const owed = new Set<string>();
   function release(key: string, accepted = false) {
     const fact = awaiting.get(key);
     awaiting.delete(key);
@@ -191,6 +196,7 @@ export function createFollowUps(
     return true;
   }
   function pause(key: string) {
+    owed.delete(key);
     release(key);
     const queue = get().queues[key];
     if (queue && !queue.paused)
@@ -198,7 +204,12 @@ export function createFollowUps(
   }
   function advance(key: string, automatic = false) {
     const queue = get().queues[key];
-    if (!queue || queue.paused || busy(key)) return;
+    if (!queue || queue.paused) return;
+    if (busy(key)) {
+      // A turn that Ora began is being followed. The message waits for it, and `caughtUp` sends it.
+      if (automatic) owed.add(key);
+      return;
+    }
     const conversation = get().conversations[key];
     const [head, ...items] = queue.items;
     if (
@@ -264,6 +275,7 @@ export function createFollowUps(
       });
   }
   function settle(key: string, normal: boolean, queueSafe: boolean) {
+    owed.delete(key);
     const queue = get().queues[key];
     if (awaiting.has(key) || !queue) release(key);
     if (!queue) return;
@@ -439,8 +451,20 @@ export function createFollowUps(
   return {
     state,
     settle,
+    /**
+     * The read that kept a session busy when its turn ended is over.
+     *
+     * `normal` is whether everything it read ended the way a turn must for the next message to
+     * follow by itself. Only a message that a turn already owed is sent; a read alone sends none.
+     */
+    caughtUp(key: string, normal: boolean) {
+      if (!owed.delete(key)) return;
+      if (normal) advance(key, true);
+      else pause(key);
+    },
     unstarted,
     forget: (key: string) => {
+      owed.delete(key);
       release(key);
       return save(key);
     },

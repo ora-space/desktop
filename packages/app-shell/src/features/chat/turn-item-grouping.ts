@@ -5,6 +5,7 @@ import type {
   ChatTurnStatus,
 } from "@ora/chat";
 import type { ActivityItem } from "./activity-group";
+import { presentRemoteCalls } from "./remote-call";
 import { groupSubagentItems, type SubagentGroupItem } from "./subagent-items";
 import {
   toolCallGroupKind,
@@ -66,7 +67,7 @@ export function buildTurnDisplayItems(
     );
     rootItems = [];
   };
-  for (const item of groupSubagentItems(items)) {
+  for (const item of groupSubagentItems(presentRemoteCalls(items))) {
     if (item.kind === "subagentGroup") {
       flush();
       result.push(item);

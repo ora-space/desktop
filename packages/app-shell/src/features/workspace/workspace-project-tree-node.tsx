@@ -197,7 +197,9 @@ export const ProjectTreeNode = memo(function ProjectTreeNode({
             ? t("sidebar.projectDirectoryMissing")
             : remote?.connection !== undefined
               ? `${remote.connection.name} · ${t(`remote.state.${remote.connection.state.kind}`)}`
-              : undefined
+              : remote?.isConnectionDeleted
+                ? t("remoteProject.machine.deleted")
+                : undefined
         }
         persistentMeta={remote !== null}
         expanded={projectOpen}

@@ -13,6 +13,7 @@ import type { ChatTurn } from "@ora/chat";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@ora/ui";
 import { ConversationPreviewMarkdown } from "./conversation-preview-markdown";
 import type { ConversationAnchor } from "./conversation-navigation";
+import { isWrittenByUser } from "./latest-operations";
 
 export interface ConversationNavigationPresentation {
   /** Centers the rail in either the browser viewport or its nearest relative container. */
@@ -601,7 +602,8 @@ function conversationAnchors(
   const anchors: TurnAnchor[] = [];
   turns.forEach((turn, index) => {
     const number = index + 1;
-    if (!hideInitialUserMessage || index > 0) {
+    // A turn that Ora started has nothing the user wrote, so only its response is a stop.
+    if ((!hideInitialUserMessage || index > 0) && isWrittenByUser(turn)) {
       anchors.push({ id: `${turn.id}:user`, turn, number, role: "user" });
     }
     if (turn.items.length || turn.status !== "streaming") {

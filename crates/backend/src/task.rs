@@ -1,7 +1,9 @@
 use crate::clock::SystemClock;
 use crate::git_cleanup::{GatedWorktreeProvisioner, GitCleanupHandle, KeyedResourceLocks};
 use crate::repository_work::spawn_repository_work;
-use crate::workspace::{LocalDirectory, WorkspaceExecution, probe_local_directory};
+use crate::workspace::{
+    LocalDirectory, RemoteWorkspace, WorkspaceExecution, probe_local_directory,
+};
 use crate::{BackendError, ErrorClassification};
 use gitlancer::git::worktree::ResolveWorktreeByBranchRequest;
 use gitlancer::{CliGitRunner, Git, GitlancerError, RepoRoot, Repository};
@@ -431,6 +433,28 @@ pub(crate) fn workspace_execution(
         return Err(workspace_unavailable());
     }
     WorkspaceExecution::from_location(workspace.location)
+}
+
+/// Where a Workspace is on a server. `None` for one on this computer, even if it cannot be used
+/// any more.
+pub(crate) fn remote_workspace(
+    pool: &RepositoryPool,
+    workspace_id: &WorkspaceId,
+) -> Result<Option<RemoteWorkspace>, BackendError> {
+    let workspace = SqliteWorkspaceRepository::new(pool.clone())
+        .find_workspace(workspace_id)
+        .map_err(workspace_unavailable_with)?
+        .ok_or_else(workspace_unavailable)?;
+    if matches!(
+        workspace.location,
+        WorkspaceLocation::LocalFilesystem { .. }
+    ) {
+        return Ok(None);
+    }
+    match workspace_execution(pool, workspace_id)? {
+        WorkspaceExecution::Local(_) => Ok(None),
+        WorkspaceExecution::Remote(remote) => Ok(Some(remote)),
+    }
 }
 
 /// Resolves the task-owned worktree root and its branch for the task workspace endpoint.

@@ -24,6 +24,7 @@ import {
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type {
   ChatContent,
+  ChatHostNote,
   ChatMessage,
   ChatThought,
   ChatModelChange,
@@ -33,6 +34,7 @@ import type {
   ChatTurn,
   SessionConversation,
 } from "./types.ts";
+import { hostNote, withRecorded } from "./followed-turns.ts";
 import { currentModel } from "./model-option.ts";
 import { observeDiagnostics, type RunDiagnostics } from "./diagnostics.ts";
 import {
@@ -54,6 +56,7 @@ import {
 
 export type {
   ChatContent,
+  ChatHostNote,
   ChatMessage,
   ChatMessageRole,
   ChatModelChange,
@@ -175,6 +178,13 @@ export interface ChatState extends FollowUpState, SteeringState {
   removeConversation(oraSessionId: string): void;
   /** Reload an existing session without deleting its pending follow-ups. */
   evictConversation(oraSessionId: string): void;
+  /**
+   * Adds the turns that were begun without this store, and stays with one that is running.
+   *
+   * Unlike a load it keeps everything on screen, so nothing jumps and markers stay in place. A
+   * session that is busy here is followed once it is free; one that is not loaded is left alone.
+   */
+  followTurns(oraSessionId: string): Promise<void>;
   /**
    * Hears that a session's options may have changed, or that it has no provider now.
    *
@@ -568,6 +578,269 @@ export function createChatStore(
     return marked;
   };
 
+  /** Sessions with a turn that was begun elsewhere while they were busy here. */
+  const toFollow = new Set<string>();
+
+  /** Makes up for a turn that could not be followed when it began. */
+  const followIfAsked = (oraSessionId: string) => {
+    if (toFollow.delete(oraSessionId))
+      void store.getState().followTurns(oraSessionId);
+  };
+
+  /**
+   * Reads what is recorded of a session, and stays with a turn that is still running.
+   *
+   * `append` leaves everything on screen where it is and only adds the turns after it.
+   */
+  const readSession = async (
+    oraSessionId: string,
+    mode: "replace" | "append",
+  ): Promise<void> => {
+    if (operations.has(oraSessionId)) return;
+    const previous =
+      store.getState().conversations[oraSessionId] ?? EMPTY_CONVERSATION;
+    const reloadedUsage = createReloadedSessionUsage(previous.turns.length > 0);
+    const controller = new AbortController();
+    /** Puts what the session has and the screen has not below everything on screen. */
+    const appended = (
+      conversation: SessionConversation,
+      loaded: SessionConversation,
+    ): SessionConversation => ({
+      ...withoutActiveTurnId(conversation),
+      turns: withRecorded(previous.turns, loaded.turns),
+      isResponding: loaded.isResponding,
+      historyNotices: loaded.historyNotices,
+      availableCommands:
+        loaded.availableCommands ?? conversation.availableCommands,
+      ...(loaded.activeTurnId === undefined
+        ? {}
+        : { activeTurnId: loaded.activeTurnId }),
+    });
+    const staged = new HistoryBuilder(createId, now);
+    let completed = false;
+    let pendingPreviewTimer: ReturnType<typeof setTimeout> | null = null;
+
+    /**
+     * Reads the options the conversation is on now rather than staging them with the transcript.
+     *
+     * A load can last as long as a running turn, and a model the user picks meanwhile reaches the
+     * conversation without passing through this stream.
+     */
+    const liveConfigOptions = () =>
+      store.getState().conversations[oraSessionId]?.configOptions ??
+      previous.configOptions;
+    /** Whether the session is known to have no provider now; only options and reads change it. */
+    const liveProviderLost = () =>
+      store.getState().conversations[oraSessionId]?.providerLost ??
+      previous.providerLost;
+
+    /** Publishes the active replay turn without repainting once per provider text token. */
+    const flushPendingPreview = () => {
+      if (pendingPreviewTimer !== null) {
+        clearTimeout(pendingPreviewTimer);
+        pendingPreviewTimer = null;
+      }
+      const preview = staged.preview(liveConfigOptions());
+      if (preview.isResponding) {
+        updateConversation(store.setState, oraSessionId, (conversation) =>
+          mode === "append"
+            ? appended(conversation, preview)
+            : {
+                ...preview,
+                pendingPermissions: conversation.pendingPermissions,
+                providerLost: liveProviderLost(),
+              },
+        );
+        return;
+      }
+      // Historical turns look open between their first chunk and turn_ended.
+      // Always clear a previously published live flag when the turn settles;
+      // otherwise the sidebar keeps the working icon until the whole load ends.
+      updateConversation(store.setState, oraSessionId, (conversation) => {
+        if (
+          !conversation.isResponding &&
+          conversation.activeTurnId === preview.activeTurnId
+        ) {
+          return conversation;
+        }
+        const rest = withoutActiveTurnId(conversation);
+        return {
+          ...rest,
+          isResponding: false,
+          ...(preview.activeTurnId === undefined
+            ? {}
+            : { activeTurnId: preview.activeTurnId }),
+        };
+      });
+    };
+
+    /** Coalesces replay bursts without delaying live tool or permission boundaries. */
+    const schedulePendingPreview = () => {
+      if (pendingPreviewTimer !== null) return;
+      pendingPreviewTimer = setTimeout(() => {
+        pendingPreviewTimer = null;
+        flushPendingPreview();
+      }, 16);
+    };
+
+    operations.set(oraSessionId, controller);
+    openOptionsStream(oraSessionId);
+    if (mode === "replace") {
+      updateConversation(store.setState, oraSessionId, () => ({
+        ...withoutActiveTurnId(previous),
+        turns: [],
+        usage: reloadedUsage,
+        ...(previous.diagnostics ? { diagnostics: undefined } : {}),
+        isLoading: true,
+        error: null,
+        errorSource: undefined,
+      }));
+    }
+    try {
+      for await (const event of staged.read(
+        client,
+        oraSessionId,
+        controller.signal,
+        describeError,
+      )) {
+        let batchPreview = false;
+        if (event.type === "session_update") {
+          // Session-scoped updates are split out before the turn accumulator
+          // sees them; they describe the conversation, not any one turn.
+          const configOptions = sessionScopedConfigOptions(event.update);
+          if (configOptions) {
+            takeStreamOptions(oraSessionId, configOptions);
+          } else {
+            staged.applyUpdate(
+              event.update,
+              recordedAtMillis(event.recordedAt),
+              event.toolTiming,
+              event.seq,
+            );
+            // Recorded tools arrive in bursts. Publishing every partial turn
+            // repeatedly mounts and indexes an unfinished tool timeline.
+            const settledReplayTool =
+              event.recordedAt != null &&
+              (event.update.sessionUpdate === "tool_call" ||
+                event.update.sessionUpdate === "tool_call_update") &&
+              (event.update.status === "completed" ||
+                event.update.status === "failed");
+            batchPreview =
+              settledReplayTool ||
+              ((event.update.sessionUpdate === "user_message_chunk" ||
+                event.update.sessionUpdate === "agent_message_chunk" ||
+                event.update.sessionUpdate === "agent_thought_chunk") &&
+                event.update.content.type === "text");
+          }
+        } else if (event.type === "permission_request") {
+          // Replies can arrive between previews. Keep live requests out of replay snapshots.
+          appendPermission(store.setState, oraSessionId, event);
+        } else if (event.type === "turn_started") {
+          staged.setActiveTurnId(event.turnId);
+        } else if (event.type === "turn_ended") {
+          // Preserve the final text batch while the turn is still live; ending it first would
+          // make preview deliberately decline to publish a non-responding intermediate state.
+          if (pendingPreviewTimer !== null) {
+            // A recorded boundary already settles this snapshot. Do not mount
+            // a streaming timeline just to replace it with its final state.
+            if (event.recordedAt == null) flushPendingPreview();
+            else {
+              clearTimeout(pendingPreviewTimer);
+              pendingPreviewTimer = null;
+            }
+          }
+          if (
+            store.getState().conversations[oraSessionId]?.pendingPermissions
+              .length
+          ) {
+            clearPendingPermissions(store.setState, oraSessionId);
+          }
+          staged.endTurn(
+            event.stopReason,
+            recordedAtMillis(event.recordedAt),
+            event.seq,
+          );
+        } else if (event.type === "history_notice") {
+          staged.addHistoryNotice(event.notice);
+        } else {
+          completed = true;
+        }
+        if (!completed) {
+          // A workflow-owned prompt may already be active when load starts. Publish only that
+          // open turn incrementally; completed-history loads remain staged until completion.
+          if (batchPreview) schedulePendingPreview();
+          else flushPendingPreview();
+        }
+      }
+      if (!completed) {
+        throw new Error("agent session load ended before completion");
+      }
+      if (mode === "append") {
+        const loaded = staged.finish();
+        updateConversation(store.setState, oraSessionId, (conversation) =>
+          appended(conversation, loaded),
+        );
+        steering.reconcile(oraSessionId);
+        return;
+      }
+      updateConversation(store.setState, oraSessionId, () => ({
+        ...staged.finish(),
+        // An agent that reports nothing on load leaves whatever session
+        // creation already established, rather than blanking the picker.
+        configOptions: liveConfigOptions(),
+        providerLost: liveProviderLost(),
+        // Replay rebuilds the transcript from the provider, which knows
+        // nothing about Ora's markers, so any earlier ones cannot be placed
+        // against the new turns and are dropped rather than misplaced.
+        modelChanges: [],
+      }));
+      steering.reconcile(oraSessionId);
+    } catch (error) {
+      if (mode === "append") {
+        // What was shown before is still right, and what came since stays as far as it got.
+        updateConversation(store.setState, oraSessionId, (conversation) => ({
+          ...conversation,
+          isResponding: false,
+          pendingPermissions: [],
+        }));
+        return;
+      }
+      const aborted = isAbortError(error);
+      updateConversation(store.setState, oraSessionId, () => ({
+        ...previous,
+        configOptions: liveConfigOptions(),
+        providerLost: liveProviderLost(),
+        usage: reloadedUsage,
+        ...(previous.diagnostics ? { diagnostics: undefined } : {}),
+        error: aborted ? previous.error : describeError(error),
+        errorSource: aborted ? previous.errorSource : "load",
+      }));
+      if (!aborted) throw error;
+    } finally {
+      if (pendingPreviewTimer !== null) {
+        clearTimeout(pendingPreviewTimer);
+        pendingPreviewTimer = null;
+      }
+      operations.delete(oraSessionId);
+      updateConversation(store.setState, oraSessionId, (conversation) => ({
+        ...withoutActiveTurnId(conversation),
+        isLoading: false,
+      }));
+      closeOptionsStream(oraSessionId);
+      followIfAsked(oraSessionId);
+      // A turn of the user's that ended while this read was starting could not hand over to the
+      // queue. It does now, unless what was read since did not end the way a turn has to.
+      followUps.caughtUp(
+        oraSessionId,
+        mode === "append" &&
+          completed &&
+          !controller.signal.aborted &&
+          store.getState().conversations[oraSessionId]?.turns.at(-1)
+            ?.stopReason === "end_turn",
+      );
+    }
+  };
+
   const followUps = createFollowUps(
     (): ChatState => store.getState(),
     (update) => store.setState(update),
@@ -655,199 +928,15 @@ export function createChatStore(
       }
     },
 
-    loadSession: async (oraSessionId) => {
-      if (operations.has(oraSessionId)) return;
-      const previous = get().conversations[oraSessionId] ?? EMPTY_CONVERSATION;
-      const reloadedUsage = createReloadedSessionUsage(
-        previous.turns.length > 0,
-      );
-      const controller = new AbortController();
-      const staged = new HistoryBuilder(createId, now);
-      let completed = false;
-      let pendingPreviewTimer: ReturnType<typeof setTimeout> | null = null;
+    loadSession: (oraSessionId) => readSession(oraSessionId, "replace"),
 
-      /**
-       * Reads the options the conversation is on now rather than staging them with the transcript.
-       *
-       * A load can last as long as a running turn, and a model the user picks meanwhile reaches the
-       * conversation without passing through this stream.
-       */
-      const liveConfigOptions = () =>
-        get().conversations[oraSessionId]?.configOptions ??
-        previous.configOptions;
-      /** Whether the session is known to have no provider now; only options and reads change it. */
-      const liveProviderLost = () =>
-        get().conversations[oraSessionId]?.providerLost ??
-        previous.providerLost;
-
-      /** Publishes the active replay turn without repainting once per provider text token. */
-      const flushPendingPreview = () => {
-        if (pendingPreviewTimer !== null) {
-          clearTimeout(pendingPreviewTimer);
-          pendingPreviewTimer = null;
-        }
-        const preview = staged.preview(liveConfigOptions());
-        if (preview.isResponding) {
-          updateConversation(set, oraSessionId, (conversation) => ({
-            ...preview,
-            pendingPermissions: conversation.pendingPermissions,
-            providerLost: liveProviderLost(),
-          }));
-          return;
-        }
-        // Historical turns look open between their first chunk and turn_ended.
-        // Always clear a previously published live flag when the turn settles;
-        // otherwise the sidebar keeps the working icon until the whole load ends.
-        updateConversation(set, oraSessionId, (conversation) => {
-          if (
-            !conversation.isResponding &&
-            conversation.activeTurnId === preview.activeTurnId
-          ) {
-            return conversation;
-          }
-          const rest = withoutActiveTurnId(conversation);
-          return {
-            ...rest,
-            isResponding: false,
-            ...(preview.activeTurnId === undefined
-              ? {}
-              : { activeTurnId: preview.activeTurnId }),
-          };
-        });
-      };
-
-      /** Coalesces replay bursts without delaying live tool or permission boundaries. */
-      const schedulePendingPreview = () => {
-        if (pendingPreviewTimer !== null) return;
-        pendingPreviewTimer = setTimeout(() => {
-          pendingPreviewTimer = null;
-          flushPendingPreview();
-        }, 16);
-      };
-
-      operations.set(oraSessionId, controller);
-      openOptionsStream(oraSessionId);
-      updateConversation(set, oraSessionId, () => ({
-        ...withoutActiveTurnId(previous),
-        turns: [],
-        usage: reloadedUsage,
-        ...(previous.diagnostics ? { diagnostics: undefined } : {}),
-        isLoading: true,
-        error: null,
-        errorSource: undefined,
-      }));
-      try {
-        for await (const event of staged.read(
-          client,
-          oraSessionId,
-          controller.signal,
-          describeError,
-        )) {
-          let batchPreview = false;
-          if (event.type === "session_update") {
-            // Session-scoped updates are split out before the turn accumulator
-            // sees them; they describe the conversation, not any one turn.
-            const configOptions = sessionScopedConfigOptions(event.update);
-            if (configOptions) {
-              takeStreamOptions(oraSessionId, configOptions);
-            } else {
-              staged.applyUpdate(
-                event.update,
-                recordedAtMillis(event.recordedAt),
-                event.toolTiming,
-                event.seq,
-              );
-              // Recorded tools arrive in bursts. Publishing every partial turn
-              // repeatedly mounts and indexes an unfinished tool timeline.
-              const settledReplayTool =
-                event.recordedAt != null &&
-                (event.update.sessionUpdate === "tool_call" ||
-                  event.update.sessionUpdate === "tool_call_update") &&
-                (event.update.status === "completed" ||
-                  event.update.status === "failed");
-              batchPreview =
-                settledReplayTool ||
-                ((event.update.sessionUpdate === "user_message_chunk" ||
-                  event.update.sessionUpdate === "agent_message_chunk" ||
-                  event.update.sessionUpdate === "agent_thought_chunk") &&
-                  event.update.content.type === "text");
-            }
-          } else if (event.type === "permission_request") {
-            // Replies can arrive between previews. Keep live requests out of replay snapshots.
-            appendPermission(set, oraSessionId, event);
-          } else if (event.type === "turn_started") {
-            staged.setActiveTurnId(event.turnId);
-          } else if (event.type === "turn_ended") {
-            // Preserve the final text batch while the turn is still live; ending it first would
-            // make preview deliberately decline to publish a non-responding intermediate state.
-            if (pendingPreviewTimer !== null) {
-              // A recorded boundary already settles this snapshot. Do not mount
-              // a streaming timeline just to replace it with its final state.
-              if (event.recordedAt == null) flushPendingPreview();
-              else {
-                clearTimeout(pendingPreviewTimer);
-                pendingPreviewTimer = null;
-              }
-            }
-            if (get().conversations[oraSessionId]?.pendingPermissions.length) {
-              clearPendingPermissions(set, oraSessionId);
-            }
-            staged.endTurn(
-              event.stopReason,
-              recordedAtMillis(event.recordedAt),
-              event.seq,
-            );
-          } else if (event.type === "history_notice") {
-            staged.addHistoryNotice(event.notice);
-          } else {
-            completed = true;
-          }
-          if (!completed) {
-            // A workflow-owned prompt may already be active when load starts. Publish only that
-            // open turn incrementally; completed-history loads remain staged until completion.
-            if (batchPreview) schedulePendingPreview();
-            else flushPendingPreview();
-          }
-        }
-        if (!completed) {
-          throw new Error("agent session load ended before completion");
-        }
-        updateConversation(set, oraSessionId, () => ({
-          ...staged.finish(),
-          // An agent that reports nothing on load leaves whatever session
-          // creation already established, rather than blanking the picker.
-          configOptions: liveConfigOptions(),
-          providerLost: liveProviderLost(),
-          // Replay rebuilds the transcript from the provider, which knows
-          // nothing about Ora's markers, so any earlier ones cannot be placed
-          // against the new turns and are dropped rather than misplaced.
-          modelChanges: [],
-        }));
-        steering.reconcile(oraSessionId);
-      } catch (error) {
-        const aborted = isAbortError(error);
-        updateConversation(set, oraSessionId, () => ({
-          ...previous,
-          configOptions: liveConfigOptions(),
-          providerLost: liveProviderLost(),
-          usage: reloadedUsage,
-          ...(previous.diagnostics ? { diagnostics: undefined } : {}),
-          error: aborted ? previous.error : describeError(error),
-          errorSource: aborted ? previous.errorSource : "load",
-        }));
-        if (!aborted) throw error;
-      } finally {
-        if (pendingPreviewTimer !== null) {
-          clearTimeout(pendingPreviewTimer);
-          pendingPreviewTimer = null;
-        }
-        operations.delete(oraSessionId);
-        updateConversation(set, oraSessionId, (conversation) => ({
-          ...withoutActiveTurnId(conversation),
-          isLoading: false,
-        }));
-        closeOptionsStream(oraSessionId);
+    followTurns: async (oraSessionId) => {
+      if (operations.has(oraSessionId)) {
+        toFollow.add(oraSessionId);
+        return;
       }
+      if (get().conversations[oraSessionId]?.isLoaded === true)
+        await readSession(oraSessionId, "append");
     },
 
     optionsChanged: (oraSessionId) => {
@@ -1022,12 +1111,15 @@ export function createChatStore(
 
       const createdAt = now();
       const turnId = createId();
+      // Goes with the message into the record, so that the turn is recognized there.
+      const messageId = createId();
       const turn: ChatTurn = {
         id: turnId,
         sentLocally: true,
         userMessage: {
           kind: "message",
-          id: createId(),
+          id: messageId,
+          protocolMessageId: messageId,
           role: "user",
           content,
           ...(images.length === 0
@@ -1159,6 +1251,7 @@ export function createChatStore(
             sessionId: key,
             ...(queued ? { queued: true } : {}),
             prompt,
+            messageId,
             ...(recordPrompt === undefined ? {} : { recordPrompt }),
             ...(managedIntentId === undefined ? {} : { managedIntentId }),
             ...(selectedSkills.length === 0 ? {} : { selectedSkills }),
@@ -1170,7 +1263,15 @@ export function createChatStore(
             // The user turn is already materialized, so the echoed prompt chunk
             // would only duplicate it; every other update belongs to this turn.
             const update = event.update;
-            if (update.sessionUpdate === "user_message_chunk") continue;
+            if (update.sessionUpdate === "user_message_chunk") {
+              const note = hostNote(update);
+              if (note !== undefined)
+                updateTurn(set, key, turnId, (current) => ({
+                  ...current,
+                  userMessage: withHostNote(current.userMessage, note),
+                }));
+              continue;
+            }
             if (!(
               (update.sessionUpdate === "agent_message_chunk" ||
                 update.sessionUpdate === "agent_thought_chunk") &&
@@ -1371,12 +1472,20 @@ export function createChatStore(
             error: message,
             errorSource: "action",
           }));
+          // Ora was faster and began a turn of its own. The message goes back to where it was
+          // written, so it must not stay here as well.
+          if (isSessionBusyError(error))
+            updateConversation(set, key, (conversation) => ({
+              ...conversation,
+              turns: conversation.turns.filter(({ id }) => id !== turnId),
+            }));
           throw error;
         }
       } finally {
         flushPendingTextChunk();
         operations.delete(key);
         closeOptionsStream(key);
+        followIfAsked(key);
         updateConversation(set, key, (conversation) =>
           conversation.diagnostics?.provider
             ? {
@@ -1608,18 +1717,19 @@ class HistoryBuilder {
       this.activeTurnId = undefined;
     }
     if (last === undefined) return;
+    // Only a turn that is followed live ends without a recorded time, and it ends now.
+    const startedAt =
+      this.recordedTurnStarts.get(last.id) ??
+      (recordedAt === undefined ? last.createdAt : undefined);
     const settled: ChatTurn = {
       ...last,
       status: stopReason === "cancelled" ? "cancelled" : "completed",
       stopReason,
       ...(seq === undefined ? {} : { turnEndedSeq: seq }),
-      ...(recordedAt === undefined || !this.recordedTurnStarts.has(last.id)
+      ...(startedAt === undefined
         ? {}
         : {
-            durationMs: elapsedDuration(
-              this.recordedTurnStarts.get(last.id)!,
-              recordedAt,
-            ),
+            durationMs: elapsedDuration(startedAt, this.timestamp(recordedAt)),
           }),
     };
     this.replaceLast(
@@ -1633,22 +1743,10 @@ class HistoryBuilder {
 
   /** Produces a complete loaded conversation after the finite replay stream ends. */
   finish(): SessionConversation {
-    const turns = this.turns.map((turn) =>
-      turn.status === "streaming"
-        ? settleActiveToolCalls(
-            { ...turn, status: "completed" as const },
-            "cancelled",
-            this.now(),
-          )
-        : turn,
-    );
+    this.closeInterrupted();
+    const { turns } = this;
     return {
       ...this.snapshot(),
-      // A turn still streaming here never reached its boundary in the record,
-      // which is what an interrupted process leaves behind. Its tools close with
-      // it as interrupted too, so replay neither restores work that appears to
-      // still be running nor credits it with an outcome the record never held.
-      turns,
       usage: createReloadedSessionUsage(turns.length > 0),
       isLoaded: true,
     };
@@ -1681,6 +1779,24 @@ class HistoryBuilder {
     };
   }
 
+  /**
+   * Closes a turn that never reached its boundary in the record, which is what an interrupted
+   * process leaves behind. Its tools close with it as interrupted too, so replay neither restores
+   * work that appears to still be running nor credits it with an outcome the record never held.
+   */
+  private closeInterrupted(): void {
+    const last = this.turns.at(-1);
+    this.hasOpenTurn = false;
+    if (last?.status !== "streaming") return;
+    this.replaceLast(
+      settleActiveToolCalls(
+        { ...last, status: "completed" },
+        "cancelled",
+        this.now(),
+      ),
+    );
+  }
+
   private appendUserChunk(
     chunk: acp.ContentChunk,
     recordedAt?: number,
@@ -1695,6 +1811,14 @@ class HistoryBuilder {
       last.userMessage.role === "user" &&
       (protocolMessageId === undefined ||
         last.userMessage.protocolMessageId === protocolMessageId);
+    const note = hostNote(chunk);
+    if (continuesUser && last && note !== undefined) {
+      this.replaceLast({
+        ...last,
+        userMessage: withHostNote(last.userMessage, note),
+      });
+      return;
+    }
     if (continuesUser && last) {
       this.replaceLast({
         ...last,
@@ -1717,6 +1841,7 @@ class HistoryBuilder {
       });
       return;
     }
+    this.closeInterrupted();
     const createdAt = this.timestamp(recordedAt);
     this.turns.push({
       id: this.createId(),
@@ -1724,10 +1849,14 @@ class HistoryBuilder {
         kind: "message",
         id: this.createId(),
         role: "user",
-        content: chunk.content.type === "text" ? chunk.content.text : "",
+        content:
+          chunk.content.type === "text" && note === undefined
+            ? chunk.content.text
+            : "",
         ...(chunk.content.type === "text"
           ? {}
           : { structuredContent: [chunk.content] }),
+        ...(note === undefined ? {} : { hostNotes: [note] }),
         createdAt,
         ...(protocolMessageId === undefined ? {} : { protocolMessageId }),
       },
@@ -2388,6 +2517,11 @@ function isAgentTimedOutError(error: unknown): boolean {
   );
 }
 
+/** Reports whether a failure is the backend refusing a second turn beside a running one. */
+function isSessionBusyError(error: unknown): boolean {
+  return error instanceof RemoteContractError && error.code === "session_busy";
+}
+
 /** Reports whether a failure is the backend refusing a session that holds no live route. */
 function isSessionStoppedError(error: unknown): boolean {
   return (
@@ -2450,6 +2584,11 @@ export async function loadSessionConversation(
     configOptions: staged.configOptions ?? conversation.configOptions,
     modelChanges: [],
   };
+}
+
+/** Adds what Ora told the agent along with this message. */
+function withHostNote(message: ChatMessage, note: ChatHostNote): ChatMessage {
+  return { ...message, hostNotes: [...(message.hostNotes ?? []), note] };
 }
 
 /** Applies an immutable update to one response turn. */

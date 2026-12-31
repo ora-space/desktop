@@ -14,7 +14,7 @@ import {
   useMcpHealth,
   useProbeMcpHealth,
 } from "../../state/hooks/use-mcp-health";
-import { useWorkspaceCwd } from "../../state/hooks/use-workspace-cwd";
+import { useWorkspaceRoot } from "../../state/hooks/use-workspace-cwd";
 import { useUiStore } from "../../state/stores/ui-store";
 
 /**
@@ -32,8 +32,10 @@ export function SessionMcpHealthBanner({
   session: Session | undefined;
 }) {
   // A Session's MCP view is bound to its workspace directory; without one the card view would
-  // answer a different question, so the banner waits instead of querying with `null`.
-  const cwd = useWorkspaceCwd(session?.workspaceId).data;
+  // answer a different question, so the banner waits instead of querying with `null`. A project on a
+  // server has none on this computer.
+  const { root, onServer } = useWorkspaceRoot(session?.workspaceId);
+  const cwd = onServer ? undefined : root;
   const health = useMcpHealth(cwd);
   const plugins = useInstalledPlugins();
   // Exclude card data, but retain workspace data across failed refreshes so the same

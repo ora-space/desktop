@@ -115,7 +115,10 @@ export function remoteProjectHandlers(
       return {};
     };
   return {
-    listRemoteConnections: async () => ({ connections: remote.connections }),
+    listRemoteConnections: async () => ({
+      connections: remote.connections,
+      drafts: [],
+    }),
     connectRemote: moveTo("connect", CONNECTED),
     disconnectRemote: moveTo("disconnect", { kind: "disconnected" }),
     renameRemoteConnection: async ({ id, name }) => {
@@ -124,12 +127,12 @@ export function remoteProjectHandlers(
       );
       return {};
     },
-    deleteRemoteConnection: async ({ id }) => {
-      remote.calls.push(`delete ${id}`);
+    deleteRemoteConnection: async ({ id, cleanServer }) => {
+      remote.calls.push(`delete ${id}${cleanServer ? " and clean" : ""}`);
       remote.connections = remote.connections.filter(
         (connection) => connection.id !== id,
       );
-      return { kind: "deleted", credentialRemoved: true };
+      return { kind: "deleted", credentialRemoved: true, mayRun: [] };
     },
     openRemoteWorkspace: async ({ workspaceId }) => {
       remote.calls.push(`open ${workspaceId}`);

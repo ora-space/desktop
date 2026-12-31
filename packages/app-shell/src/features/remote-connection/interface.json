@@ -29,6 +29,10 @@
       "exports": ["ConnectionStateLabel", "FailureText"],
       "purpose": "Connection states and failures read the same wherever a server is shown."
     },
+    "./running-on-server": {
+      "exports": ["RunningOnServer"],
+      "purpose": "Every deletion that ends commands on a server announces them in the same words."
+    },
     "./test-report": {
       "exports": ["TestReport"],
       "purpose": "A test started from the machine badge reports the same steps as Settings."

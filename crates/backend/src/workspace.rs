@@ -36,13 +36,13 @@ mod git_capability_tests;
 mod local_directory;
 
 pub(crate) use agent_directory::AgentDirectories;
-pub(crate) use execution::location_unsupported;
 pub use execution::{
     BrowsedDirectory, ConfirmedDirectory, FoundProjects, RemoteDirectory, RemoteEntry,
     RemoteEntryKind, RemoteExecutionError, RemoteExecutor, RemoteFuture, RemoteSearchMatch,
     RemoteSearchQuery, RemoteSearchResults, RemoteSearchTarget, RemoteTextFile, RemoteWorkspace,
     WorkspaceExecution,
 };
+pub(crate) use execution::{connection_deleted, location_unsupported};
 use git_capability::{probe_workspace_git, require_workspace_git};
 pub(crate) use local_directory::{LocalDirectory, probe_local_directory};
 

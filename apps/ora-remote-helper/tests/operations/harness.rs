@@ -269,6 +269,12 @@ impl World {
         Ok(())
     }
 
+    /// What everybody else sees of the connection.
+    #[allow(dead_code, reason = "used by the tests of the agent tools")]
+    pub fn status(&self) -> watch::Receiver<ConnectionStatus> {
+        self.status.subscribe()
+    }
+
     /// Changes Ora's database behind its back.
     pub fn alter_database(&self, statement: &str) -> TestResult {
         let database = rusqlite::Connection::open(self.root.path().join(&self.database))?;
@@ -276,10 +282,15 @@ impl World {
     }
 
     fn show(&self, state: ConnectionState) {
-        self.status.send_replace(ConnectionStatus {
+        self.show_status(ConnectionStatus {
             state,
             ..ConnectionStatus::default()
         });
+    }
+
+    /// Makes everybody see the connection like this, whatever there really is.
+    pub fn show_status(&self, status: ConnectionStatus) {
+        self.status.send_replace(status);
     }
 
     pub fn home(&self) -> TestResult<PathBuf> {

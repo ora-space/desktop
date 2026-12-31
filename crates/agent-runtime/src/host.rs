@@ -33,6 +33,7 @@ pub trait AgentRuntimeHost: Send + Sync + 'static {
     type Skills: SkillCatalogSource;
     type Events: RuntimeEvents;
     type Directory: WorkspaceDirectory;
+    type Tools: crate::HostTools;
 }
 
 /// Durable storage for Ora Session rows.

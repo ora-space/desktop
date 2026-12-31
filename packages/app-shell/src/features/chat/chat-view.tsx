@@ -87,6 +87,8 @@ interface ChatViewProps {
   contextBar?: ReactNode;
   /** One line below the heading of an empty chat, about where the work happens. */
   landingHint?: string;
+  /** Shown right above the composer, at the end of the line that opens the session information. */
+  composerStatus?: ReactNode;
   /** Actions beside session information, leaving the full width for the composer. */
   composerActions?: ReactNode;
   /**
@@ -95,6 +97,10 @@ interface ChatViewProps {
    * Falls back to a slot above the composer when the composer itself is hidden.
    */
   trailing?: ReactNode;
+  /** An operation whose card is to be shown; each request counts once. */
+  locatedOperation?: { operationId: string; request: number } | null;
+  /** Optional content at the end of the transcript that scrolls with it. */
+  transcriptFooter?: ReactNode;
   /** Optional placement and visibility threshold for the shared conversation navigator. */
   conversationNavigation?: ConversationNavigationPresentation;
   /** Optional branch bar pinned above the thread. */
@@ -173,8 +179,11 @@ export function ChatView({
   onRespondToPermission,
   contextBar,
   landingHint,
+  composerStatus,
   composerActions,
   trailing,
+  transcriptFooter,
+  locatedOperation,
   conversationNavigation,
   disabledHint,
   sendDisabledHint,
@@ -340,6 +349,8 @@ export function ChatView({
           workspaceId={workspaceId}
           availableCommands={availableCommands ?? NO_COMMANDS}
           conversationNavigation={conversationNavigation}
+          located={locatedOperation}
+          footer={transcriptFooter}
           branchDivider={branchDivider}
           actions={messageActions}
         />
@@ -396,17 +407,21 @@ export function ChatView({
               )}
             </div>
           )}
+          {/* Too narrow for both, the line wraps and the status keeps the place at the composer. */}
           <div
             className={
-              composerActions
-                ? "flex items-center justify-between gap-2"
-                : "contents"
+              composerStatus
+                ? "flex flex-wrap items-center gap-x-2"
+                : composerActions
+                  ? "flex items-center justify-between gap-2"
+                  : "contents"
             }
           >
             <SessionInformation
               key={sessionId ?? "new"}
               sessionId={sessionId}
             />
+            {composerStatus && <div className="ml-auto">{composerStatus}</div>}
             {composerActions && (
               <div
                 data-slot="composer-actions"

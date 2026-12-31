@@ -49,6 +49,7 @@ impl AgentRuntimeHost for ReplacementHost {
     type Skills = NoSkillCatalog;
     type Events = RecordedEvents;
     type Directory = Directory;
+    type Tools = crate::NoHostTools;
 }
 
 struct Directory(PathBuf);
@@ -419,6 +420,7 @@ async fn replacement_case(load_supported: bool) {
         store: MemorySessionStore::default(),
         directory: Directory(directory.path().to_path_buf()),
         session_setup: NoSessionMcp::default(),
+        host_tools: crate::NoHostTools,
         skill_catalog: NoSkillCatalog,
         events: RecordedEvents::default(),
         home_directory: directory.path().to_path_buf(),
@@ -632,6 +634,7 @@ mod default_mcp {
         type Skills = NoSkillCatalog;
         type Events = RecordedEvents;
         type Directory = Directory;
+        type Tools = crate::NoHostTools;
     }
 
     /// A target that keeps moving cannot turn one start or refresh into an unbounded spawn loop.
@@ -656,6 +659,7 @@ mod default_mcp {
                             store: MemorySessionStore::default(),
                             directory: Directory(directory.path().to_path_buf()),
                             session_setup: setup.clone(),
+                            host_tools: crate::NoHostTools,
                             skill_catalog: NoSkillCatalog,
                             events: RecordedEvents::default(),
                             home_directory: directory.path().to_path_buf(),
@@ -745,6 +749,7 @@ mod default_mcp {
                             store: MemorySessionStore::default(),
                             directory: Directory(directory.path().to_path_buf()),
                             session_setup: setup.clone(),
+                            host_tools: crate::NoHostTools,
                             skill_catalog: NoSkillCatalog,
                             events: RecordedEvents::default(),
                             home_directory: directory.path().to_path_buf(),
@@ -844,6 +849,7 @@ mod default_mcp {
                         store: store.clone(),
                         directory: Directory(directory.path().to_path_buf()),
                         session_setup: setup.clone(),
+                        host_tools: crate::NoHostTools,
                         skill_catalog: NoSkillCatalog,
                         events: RecordedEvents::default(),
                         home_directory: directory.path().to_path_buf(),
@@ -952,6 +958,7 @@ impl AgentRuntimeHost for SentinelHost {
     type Skills = NoSkillCatalog;
     type Events = RecordedEvents;
     type Directory = Directory;
+    type Tools = crate::NoHostTools;
 }
 
 /// `session/new` registers the resolved MCP String values before the agent receives the setup.
@@ -993,6 +1000,7 @@ fn session_new_registers_mcp_values_before_delivery() {
                     store: MemorySessionStore::default(),
                     directory: Directory(directory.path().to_path_buf()),
                     session_setup: SentinelMcp::default(),
+                    host_tools: crate::NoHostTools,
                     skill_catalog: NoSkillCatalog,
                     events: RecordedEvents::default(),
                     home_directory: directory.path().to_path_buf(),
@@ -1047,6 +1055,7 @@ fn session_load_registers_mcp_values_before_delivery() {
                     store: MemorySessionStore::default(),
                     directory: Directory(directory.path().to_path_buf()),
                     session_setup: SentinelMcp::default(),
+                    host_tools: crate::NoHostTools,
                     skill_catalog: NoSkillCatalog,
                     events: RecordedEvents::default(),
                     home_directory: directory.path().to_path_buf(),
@@ -1157,6 +1166,7 @@ fn session_refresh_registers_mcp_values_before_delivery() {
                     store: MemorySessionStore::default(),
                     directory: Directory(directory.path().to_path_buf()),
                     session_setup: session_setup.clone(),
+                    host_tools: crate::NoHostTools,
                     skill_catalog: NoSkillCatalog,
                     events: RecordedEvents::default(),
                     home_directory: directory.path().to_path_buf(),
@@ -1265,6 +1275,7 @@ fn agent_start_registers_the_model_token_before_delivery() {
                     store: MemorySessionStore::default(),
                     directory: Directory(directory.path().to_path_buf()),
                     session_setup: SentinelMcp::default(),
+                    host_tools: crate::NoHostTools,
                     skill_catalog: NoSkillCatalog,
                     events: RecordedEvents::default(),
                     home_directory: directory.path().to_path_buf(),

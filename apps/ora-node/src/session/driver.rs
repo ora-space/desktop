@@ -586,6 +586,7 @@ where
         store: MemorySessionStore::default(),
         directory: CheckoutDirectory(checkout.clone()),
         session_setup,
+        host_tools: ora_agent_runtime::NoHostTools,
         skill_catalog: ora_agent_runtime::NoSkillCatalog,
         events: mirror.clone(),
         home_directory: agent_home,

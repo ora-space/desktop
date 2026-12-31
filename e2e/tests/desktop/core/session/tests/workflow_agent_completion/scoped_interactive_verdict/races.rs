@@ -24,6 +24,7 @@ fn competing_actions(container: Container) -> TestResult {
         let stream = backend
             .sessions()
             .prompt(PromptSessionRequest {
+                message_id: None,
                 queued: false,
                 managed_intent_id: None,
                 session_id,

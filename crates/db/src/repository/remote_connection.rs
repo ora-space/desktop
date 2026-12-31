@@ -24,12 +24,12 @@ pub enum DeleteRemoteConnection {
         had_credential: bool,
     },
     NotFound,
-    /// Nothing was changed because these still use the connection.
+    /// Nothing was changed because these use the connection and it was not to be deleted then.
     InUse(Vec<RemoteConnectionDependent>),
 }
 
 const SELECT: &str = "SELECT id, name, host, port, user_name, login_method, key_path, ssh_program,
-        host_confirmed, host_key, credential_state, known_epoch, created_at, updated_at, is_deleted
+        host_confirmed, host_key, credential_state, known_epoch, is_draft, created_at, updated_at, is_deleted
      FROM remote_connections";
 
 impl SqliteRemoteConnectionRepository {
@@ -38,7 +38,7 @@ impl SqliteRemoteConnectionRepository {
         Self { pool }
     }
 
-    /// Lists every connection in the order they were added.
+    /// Lists every connection in the order they were added, drafts included.
     pub fn list(&self) -> Result<Vec<RemoteConnection>, DatabaseError> {
         self.pool.with_connection(|connection| {
             let mut statement = connection.prepare(&format!(
@@ -70,8 +70,8 @@ impl SqliteRemoteConnectionRepository {
             database.execute(
                 "INSERT INTO remote_connections (id, name, host, port, user_name, login_method,
                     key_path, ssh_program, host_confirmed, host_key, credential_state,
-                    known_epoch, created_at, updated_at, is_deleted)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0)",
+                    known_epoch, is_draft, created_at, updated_at, is_deleted)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0)",
                 params![
                     connection.id.as_ref(),
                     connection.name,
@@ -85,11 +85,24 @@ impl SqliteRemoteConnectionRepository {
                     host_key,
                     connection.credential.database_value(),
                     connection.known_epoch as i64,
+                    connection.is_draft,
                     connection.audit_fields.created_at,
                     connection.audit_fields.updated_at,
                 ],
             )?;
             Ok(())
+        })
+    }
+
+    /// Makes a draft a saved connection, and tells whether there was one.
+    pub fn keep(&self, id: &RemoteConnectionId, now: i64) -> Result<bool, DatabaseError> {
+        self.pool.with_connection(|connection| {
+            let changed = connection.execute(
+                "UPDATE remote_connections SET is_draft = 0, updated_at = ?2
+                 WHERE id = ?1 AND is_draft = 1 AND is_deleted = 0",
+                params![id.as_ref(), now],
+            )?;
+            Ok(changed > 0)
         })
     }
 
@@ -248,19 +261,24 @@ impl SqliteRemoteConnectionRepository {
             .with_connection(|connection| dependents(connection, id))
     }
 
-    /// Deletes the connection unless something still uses it. The check and the change share one
-    /// write transaction, so nothing can start using the connection in between. A remembered
-    /// credential is out of use from then on and listed by [`Self::leftover_credentials`].
+    /// Deletes the connection. One that projects or sessions use is deleted only with
+    /// `even_if_in_use`; they keep pointing at it and can do nothing any more. The check and the
+    /// change share one write transaction, so nothing can start using the connection in between.
+    /// A remembered credential is out of use from then on and listed by
+    /// [`Self::leftover_credentials`].
     pub fn delete(
         &self,
         id: &RemoteConnectionId,
         now: i64,
+        even_if_in_use: bool,
     ) -> Result<DeleteRemoteConnection, DatabaseError> {
         self.pool.with_connection_mut(|connection| {
             let transaction = Transaction::new(connection, TransactionBehavior::Immediate)?;
-            let dependents = dependents(&transaction, id)?;
-            if !dependents.is_empty() {
-                return Ok(DeleteRemoteConnection::InUse(dependents));
+            if !even_if_in_use {
+                let dependents = dependents(&transaction, id)?;
+                if !dependents.is_empty() {
+                    return Ok(DeleteRemoteConnection::InUse(dependents));
+                }
             }
             let had_credential = transaction
                 .query_row(
@@ -386,6 +404,7 @@ fn map_row(row: &Row<'_>) -> Result<RemoteConnection, DatabaseError> {
             &row.get::<_, String>("credential_state")?,
         )?,
         known_epoch: row.get::<_, i64>("known_epoch")?.unsigned_abs(),
+        is_draft: row.get("is_draft")?,
         audit_fields: AuditFields::new(
             row.get("created_at")?,
             row.get("updated_at")?,

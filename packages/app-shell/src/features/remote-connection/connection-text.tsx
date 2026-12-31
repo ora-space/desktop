@@ -1,11 +1,13 @@
 import { useTranslation } from "react-i18next";
 import { cn } from "@ora/ui";
+import { IconFolder, IconMessageCircle } from "@tabler/icons-react";
 import type {
   RemoteConnectionDependent,
   RemoteConnectionFailure,
   RemoteConnectionState,
   RemoteServer,
 } from "@ora/contracts";
+import { OverflowText } from "../../components/overflow-text";
 
 const STATE_COLOR: Record<RemoteConnectionState["kind"], string> = {
   disconnected: "bg-muted-foreground/40",
@@ -95,7 +97,41 @@ export function LogoutCleanupHint({ server }: { server: RemoteServer }) {
   );
 }
 
-/** Names what uses a connection. */
+/** A project that uses a connection, with those of its sessions that do. */
+interface DependentProject {
+  id: string;
+  name: string;
+  sessions: { id: string; title: string | null }[];
+}
+
+/** Puts each session under its project, in the order in which the host names them. */
+function dependentProjects(
+  dependents: RemoteConnectionDependent[],
+): DependentProject[] {
+  const projects = new Map<string, DependentProject>();
+  const projectOf = (id: string, name: string) => {
+    const known = projects.get(id);
+    if (known !== undefined) return known;
+    const added = { id, name, sessions: [] };
+    projects.set(id, added);
+    return added;
+  };
+  for (const dependent of dependents) {
+    if (dependent.kind === "project") projectOf(dependent.id, dependent.name);
+    else
+      projectOf(dependent.projectId, dependent.projectName).sessions.push({
+        id: dependent.id,
+        title: dependent.title,
+      });
+  }
+  return [...projects.values()];
+}
+
+/**
+ * Names what uses a connection: each project, and under it the sessions. A long list scrolls
+ * inside its frame, and each entry keeps to one line so that several show at once; the whole of
+ * a long name appears on hover.
+ */
 export function DependentList({
   dependents,
 }: {
@@ -103,15 +139,39 @@ export function DependentList({
 }) {
   const { t } = useTranslation();
   return (
-    <ul className="max-h-40 list-disc space-y-1 overflow-y-auto pl-4 text-sm">
-      {dependents.map((dependent) => (
-        <li key={`${dependent.kind}:${dependent.id}`} className="break-words">
-          {dependent.kind === "project"
-            ? t("remote.dependent.project", { name: dependent.name })
-            : t("remote.dependent.session", {
-                title: dependent.title ?? t("remote.dependent.untitled"),
-                project: dependent.projectName,
-              })}
+    <ul
+      aria-label={t("remote.dependent.list")}
+      className="max-h-40 space-y-1.5 overflow-y-auto rounded-md border border-border px-2.5 py-2 text-sm"
+    >
+      {dependentProjects(dependents).map((project) => (
+        <li key={project.id}>
+          <div className="flex min-w-0 items-center gap-1.5 font-medium">
+            <IconFolder
+              className="size-4 shrink-0 text-muted-foreground"
+              role="img"
+              aria-label={t("remote.dependent.project")}
+            />
+            <OverflowText text={project.name} />
+          </div>
+          {project.sessions.length > 0 && (
+            <ul className="mt-1 ml-2 space-y-1 border-l border-border pl-3.5">
+              {project.sessions.map((session) => (
+                <li
+                  key={session.id}
+                  className="flex min-w-0 items-center gap-1.5 text-muted-foreground"
+                >
+                  <IconMessageCircle
+                    className="size-3.5 shrink-0"
+                    role="img"
+                    aria-label={t("remote.dependent.session")}
+                  />
+                  <OverflowText
+                    text={session.title ?? t("remote.dependent.untitled")}
+                  />
+                </li>
+              ))}
+            </ul>
+          )}
         </li>
       ))}
     </ul>

@@ -45,7 +45,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
     /// Drop state tied to this binding when the next send will attach on demand.
     /// A previous refresh target must not look like a change during that restore.
     fn detach_channel(&mut self) -> Option<SessionChannel> {
-        self.forget_announced_skills();
+        self.forget_announcements();
         if !self.session_mcp.preserve_provider_identity() {
             self.live_mcp = LiveMcpState::Inactive;
         }

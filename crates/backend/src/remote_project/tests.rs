@@ -11,10 +11,11 @@ use crate::workspace::{
 };
 use crate::{Backend, CredentialStore, CredentialStoreError};
 use ora_contracts::{
-    CreateRemoteConnectionRequest, CreateRemoteProjectRequest, DeleteProjectRequest,
-    EmptyErrorParams, ListProjectsRequest, ListWorkspaceDirectoryResponse, ListWorkspacesRequest,
-    PublicError, RemoteLoginMethod, SearchWorkspaceResponse, WorkspaceDirectory, WorkspaceEntry,
-    WorkspaceEntryKind, WorkspaceEntryProblem, WorkspaceSearchKind, WorkspaceSearchResult,
+    CreateRemoteProjectRequest, DeleteProjectRequest, DeleteRemoteConnectionRequest,
+    DraftRemoteConnectionRequest, EmptyErrorParams, ListProjectsRequest,
+    ListWorkspaceDirectoryResponse, ListWorkspacesRequest, PublicError, RemoteLoginMethod,
+    SearchWorkspaceResponse, WorkspaceDirectory, WorkspaceEntry, WorkspaceEntryKind,
+    WorkspaceEntryProblem, WorkspaceSearchKind, WorkspaceSearchResult,
 };
 use ora_domain::{RemoteConnectionId, RemotePath, WorkspaceId};
 use ora_remote::{AskpassProgram, HelperPackages, Secret, SshClient, Timing};
@@ -160,6 +161,18 @@ impl CredentialStore for NoStore {
     }
 }
 
+fn draft(host: &str) -> DraftRemoteConnectionRequest {
+    DraftRemoteConnectionRequest {
+        replaces: None,
+        name: "Build".to_owned(),
+        host: host.to_owned(),
+        port: None,
+        user: "alice".to_owned(),
+        login: RemoteLoginMethod::Password,
+        ssh_program: None,
+    }
+}
+
 struct Fixture {
     backend: Backend,
     connections: RemoteConnections,
@@ -181,17 +194,14 @@ impl Fixture {
             timing: Timing::default(),
         });
         let connection_id = connections
-            .create(CreateRemoteConnectionRequest {
-                name: "Build".to_owned(),
-                host: "build.invalid".to_owned(),
-                port: None,
-                user: "alice".to_owned(),
-                login: RemoteLoginMethod::Password,
-                ssh_program: None,
-            })
+            .draft(draft("build.invalid"))
             .await
-            .expect("save connection")
+            .expect("draft connection")
             .id;
+        connections
+            .keep_draft(&connection_id)
+            .await
+            .expect("save connection");
         let projects = RemoteProjects {
             executor: Arc::new(OneDirectory),
             ..backend.remote_projects(connections.clone())
@@ -283,6 +293,26 @@ async fn a_project_is_stored_only_for_a_confirmed_directory() {
     assert_eq!(projects.expect("list projects").projects, Vec::new());
 
     fixture.create().await;
+}
+
+/// A server that is only being added may be gone the next moment, together with what the login left
+/// there.
+#[tokio::test]
+async fn a_server_that_is_not_added_yet_gets_no_project() {
+    let mut fixture = Fixture::new().await;
+    fixture.connection_id = fixture
+        .connections
+        .draft(draft("new.invalid"))
+        .await
+        .expect("draft connection")
+        .id;
+    let refused = fixture.projects.create(fixture.request("/srv/app")).await;
+    assert_eq!(
+        refused.expect_err("refused").public_error(),
+        &PublicError::InvalidRequest(EmptyErrorParams {})
+    );
+    let projects = fixture.backend.projects().list(ListProjectsRequest {});
+    assert_eq!(projects.expect("list projects").projects, Vec::new());
 }
 
 /// Deleting a server project tells where files of its Agent remain, and takes an empty directory
@@ -389,6 +419,23 @@ async fn the_panel_is_told_what_it_does_not_show() {
             PublicError::FileSystemPathOutsideWorkspace(empty),
             PublicError::RemoteConnectionUnavailable(empty),
         ],
+    );
+
+    // The project stays when its connection is deleted, and then there is nothing to connect.
+    let deletion = DeleteRemoteConnectionRequest {
+        id: fixture.connection_id.clone(),
+        clean_server: false,
+        even_if_in_use: true,
+    };
+    fixture
+        .connections
+        .delete(deletion)
+        .await
+        .expect("delete the connection");
+    let error = fixture.projects.read_file(&workspace, "other").await;
+    assert_eq!(
+        error.expect_err("refused").public_error(),
+        &PublicError::RemoteConnectionDeleted(empty)
     );
 }
 

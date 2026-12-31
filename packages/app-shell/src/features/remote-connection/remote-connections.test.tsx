@@ -3,9 +3,12 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { expect, it, vi } from "vitest";
+import { createChatStore } from "@ora/chat";
 import { toast } from "@ora/ui";
 import type {
   AnswerRemotePromptRequest,
+  ListRunningRemoteOperationsResponse,
+  RemoteCleaningProblem,
   RemoteConnection,
   RemoteConnectionDependent,
   RemoteConnectionFailure,
@@ -15,12 +18,14 @@ import type {
 } from "@ora/contracts";
 import { AppI18nProvider } from "../../i18n/i18n";
 import { appI18n } from "../../i18n/i18n-instance";
+import { ChatStoreContext } from "../../chat-store-context";
 import { ContractsClientContext } from "../../contracts-client-context";
 import { remoteConnectionKeys } from "../../state/data/remote-connections";
 import {
   createTestClient,
   type TestHandlers,
 } from "../../test/contracts-transport";
+import { serverCommand } from "../../test/memory/remote-operations";
 import { LoginPromptDialog } from "./login-prompt-dialog";
 import { offerPassword } from "./typed-passwords";
 import { RemoteConnectionSettings } from "./remote-connection-settings";
@@ -94,9 +99,16 @@ function connectionOf(changes: Partial<RemoteConnection>): RemoteConnection {
 function createHost(initial: RemoteConnection[]) {
   const host = {
     connections: initial,
+    drafts: [] as RemoteConnection[],
     dependents: [] as RemoteConnectionDependent[],
     reports: [] as TestRemoteConnectionResponse[],
     calls: [] as string[],
+    running: {
+      operations: [],
+      isCertain: true,
+    } as ListRunningRemoteOperationsResponse,
+    problems: [] as RemoteCleaningProblem[],
+    mayRun: [] as string[],
     removesCredentials: true,
     answers: [] as AnswerRemotePromptRequest[],
     /** How many answers still get lost on the way, and those that did. */
@@ -111,26 +123,62 @@ function createHost(initial: RemoteConnection[]) {
     return {};
   };
   const handlers: TestHandlers = {
-    listRemoteConnections: async () => ({ connections: host.connections }),
-    createRemoteConnection: async (request) => {
+    listRemoteConnections: async () => ({
+      connections: host.connections,
+      drafts: host.drafts,
+    }),
+    draftRemoteConnection: async ({ replaces, ...request }) => {
       created += 1;
-      const connection = connectionOf({ ...request, id: `new-${created}` });
-      host.connections = [...host.connections, connection];
-      return connection;
+      const draft = connectionOf({ ...request, id: `new-${created}` });
+      if (replaces !== null) host.calls.push(`replace ${replaces}`);
+      host.drafts = [draft];
+      return draft;
+    },
+    keepRemoteConnectionDraft: async ({ id }) => {
+      host.calls.push(`keep ${id}`);
+      const [draft] = host.drafts;
+      if (draft?.id !== id) throw new Error(`no draft ${id}`);
+      host.connections = [...host.connections, draft];
+      host.drafts = [];
+      return draft;
+    },
+    discardRemoteConnectionDraft: async ({ id }) => {
+      host.calls.push(`discard ${id}`);
+      host.drafts = host.drafts.filter((draft) => draft.id !== id);
+      return {};
     },
     testRemoteConnection: async ({ id }) => {
       host.calls.push(`test ${id}`);
       if (host.asks !== null) await host.asks(id);
       return host.reports.shift() ?? reportOf(null);
     },
-    deleteRemoteConnection: async ({ id }) => {
-      host.calls.push(`delete ${id}`);
+    listRunningRemoteOperations: async () => host.running,
+    deleteRemoteConnection: async ({ id, cleanServer, evenIfInUse }) => {
+      host.calls.push(
+        `delete ${id}${cleanServer ? " and clean" : ""}${evenIfInUse ? " although in use" : ""}`,
+      );
+      if (host.dependents.length > 0 && !evenIfInUse)
+        return { kind: "inUse", dependents: host.dependents };
+      const problem = host.problems.shift();
+      if (problem !== undefined) return { kind: "notCleaned", problem };
       host.connections = host.connections.filter((entry) => entry.id !== id);
-      return { kind: "deleted", credentialRemoved: true };
+      return {
+        kind: "deleted",
+        credentialRemoved: true,
+        mayRun: host.mayRun,
+      };
     },
     listRemoteConnectionDependents: async () => ({
       dependents: host.dependents,
     }),
+    deleteSession: async ({ sessionId }) => {
+      host.calls.push(`delete session ${sessionId}`);
+      return { sessionId };
+    },
+    deleteProject: async ({ projectId }) => {
+      host.calls.push(`delete project ${projectId}`);
+      return { projectId };
+    },
     setRemoteLogin: async ({ id, login }) => {
       host.calls.push(`login ${id} ${login.kind}`);
       return { credentialRemoved: host.removesCredentials };
@@ -156,11 +204,12 @@ function createHost(initial: RemoteConnection[]) {
         throw new Error("lost");
       }
       host.answers.push(request);
-      host.connections = host.connections.map((connection) =>
+      const answered = (connection: RemoteConnection) =>
         connection.id === request.connectionId
           ? { ...connection, prompt: null }
-          : connection,
-      );
+          : connection;
+      host.connections = host.connections.map(answered);
+      host.drafts = host.drafts.map(answered);
       return {};
     },
   };
@@ -175,10 +224,13 @@ async function renderPage(initial: RemoteConnection[]) {
   render(
     <QueryClientProvider client={queryClient}>
       <ContractsClientContext.Provider value={client}>
-        <AppI18nProvider>
-          <RemoteConnectionSettings />
-          <LoginPromptDialog />
-        </AppI18nProvider>
+        {/* Deleting a session along with a connection also drops what waits in its chat. */}
+        <ChatStoreContext.Provider value={createChatStore(client.session)}>
+          <AppI18nProvider>
+            <RemoteConnectionSettings />
+            <LoginPromptDialog />
+          </AppI18nProvider>
+        </ChatStoreContext.Provider>
       </ContractsClientContext.Provider>
     </QueryClientProvider>,
   );
@@ -215,7 +267,13 @@ it("saves a server only after its test passed", async () => {
   await user.click(within(dialog).getByRole("button", { name: "保存" }));
 
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(host.calls).toEqual(["test new-1", "delete new-1", "test new-2"]);
+  // The host is told what is replaced, so it can clean up and knows the server already.
+  expect(host.calls).toEqual([
+    "test new-1",
+    "replace new-1",
+    "test new-2",
+    "keep new-2",
+  ]);
   expect(
     host.connections.map(({ id, name, port }) => ({ id, name, port })),
   ).toEqual([{ id: "new-2", name: "gpu.example", port: 2222 }]);
@@ -248,9 +306,12 @@ it("leaves nothing behind when a tested server is not saved", async () => {
   const dialog = await fillNewServer(user);
   await user.click(within(dialog).getByRole("button", { name: "测试连接" }));
   await within(dialog).findByRole("button", { name: "保存" });
+  // It is no server of the list while it is only being added.
+  expect(screen.getByText("还没有添加服务器。")).toBeInTheDocument();
   await user.click(within(dialog).getByRole("button", { name: "取消" }));
-  await waitFor(() => expect(host.connections).toEqual([]));
-  await screen.findByText("还没有添加服务器。");
+  await waitFor(() => expect(host.drafts).toEqual([]));
+  expect(host.calls).toEqual(["test new-1", "discard new-1"]);
+  expect(host.connections).toEqual([]);
 });
 
 it("points to the connection that already exists and still adds another", async () => {
@@ -262,8 +323,10 @@ it("points to the connection that already exists and still adds another", async 
 
   // After a server was set up anew, adding its address again is the only way back to it.
   await user.click(within(dialog).getByRole("button", { name: "测试连接" }));
-  await within(dialog).findByRole("button", { name: "保存" });
-  expect(host.connections.map(({ id }) => id)).toEqual(["c1", "new-1"]);
+  await user.click(await within(dialog).findByRole("button", { name: "保存" }));
+  await waitFor(() =>
+    expect(host.connections.map(({ id }) => id)).toEqual(["c1", "new-1"]),
+  );
 });
 
 it("asks for a password without offering to keep it by default", async () => {
@@ -311,11 +374,10 @@ function askForPassword(
 ) {
   host.asks = async (id) => {
     const answered = host.answers.length + 1;
-    host.connections = host.connections.map((connection) =>
-      connection.id === id
-        ? { ...connection, prompt: { ...PASSWORD_PROMPT, id: `ask-${id}` } }
-        : connection,
-    );
+    host.drafts = host.drafts.map((draft) => ({
+      ...draft,
+      prompt: { ...PASSWORD_PROMPT, id: `ask-${id}` },
+    }));
     await queryClient.invalidateQueries({
       queryKey: remoteConnectionKeys.list,
     });
@@ -530,42 +592,147 @@ it("says what comes next according to the state of the connection", async () => 
   ]);
 });
 
-// Deleting it after a confirmation is not built yet; until then the dialog only lists them.
-it("lists what uses a connection, which cannot be deleted yet", async () => {
-  const { host, user } = await renderPage([connectionOf({})]);
-  host.dependents = [
-    { kind: "project", id: "p", name: "App" },
-    {
-      kind: "session",
-      id: "s",
-      title: "Fix the build",
-      projectId: "p",
-      projectName: "App",
-    },
-  ];
-  const openDelete = async () => {
-    await user.click(screen.getByRole("button", { name: /更多操作/ }));
-    await user.click(await screen.findByRole("menuitem", { name: "删除连接" }));
-    return screen.findByRole("alertdialog");
-  };
-  let dialog = await openDelete();
-  await within(dialog).findByText("项目：App");
-  expect(
-    within(dialog).getByText("会话：Fix the build（项目 App）"),
-  ).toBeVisible();
-  expect(within(dialog).queryByRole("button", { name: "删除连接" })).toBeNull();
-  await user.click(within(dialog).getByRole("button", { name: "关闭" }));
-  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+const IN_USE: RemoteConnectionDependent[] = [
+  { kind: "project", id: "p", name: "App" },
+  {
+    kind: "session",
+    id: "s",
+    title: "Fix the build",
+    projectId: "p",
+    projectName: "App",
+  },
+];
 
-  host.dependents = [];
-  dialog = await openDelete();
-  const confirm = await within(dialog).findByRole("button", {
-    name: "删除连接",
-  });
-  await waitFor(() => expect(confirm).toBeEnabled());
+it("deletes a connection in use after naming what can no longer be used", async () => {
+  const { host, user } = await renderPage([connectionOf({})]);
+  host.dependents = IN_USE;
+  const { dialog, confirm } = await openDeletion(user);
+  expect(
+    within(dialog).getByText(
+      /还有 1 个项目、1 个会话在用这个连接。删除后它们会保留，但不能再对话/,
+    ),
+  ).toBeVisible();
+  // Each session is named under its project.
+  const [projects, sessions] = within(dialog).getAllByRole("list");
+  expect(within(projects).getByRole("img", { name: "项目" })).toBeVisible();
+  expect(within(projects).getByText("App")).toBeVisible();
+  expect(within(sessions).getByRole("img", { name: "会话" })).toBeVisible();
+  expect(within(sessions).getByText("Fix the build")).toBeVisible();
+  // They are kept unless the person says otherwise.
+  expect(
+    within(dialog).getByRole("checkbox", {
+      name: "同时删除这些项目、会话和相关记录",
+    }),
+  ).not.toBeChecked();
+
   await user.click(confirm);
   await screen.findByText("还没有添加服务器。");
-  expect(host.calls).toEqual(["delete c1"]);
+  expect(host.calls).toEqual(["delete c1 although in use"]);
+});
+
+it("deletes everything that goes with a connection when asked", async () => {
+  const { host, user } = await renderPage([
+    connectionOf({ state: { kind: "connected", server: SERVER } }),
+  ]);
+  host.dependents = IN_USE;
+  const { dialog, confirm } = await openDeletion(user);
+  // One choice for the projects, the sessions and what Ora keeps on the server.
+  const all = within(dialog).getByRole("checkbox");
+  expect(all).not.toBeChecked();
+  expect(within(dialog).getByText(/Ora 在服务器上的记录会留在/)).toBeVisible();
+  await user.click(all);
+  expect(
+    within(dialog).getByText("服务器上的项目文件不会删除。"),
+  ).toBeVisible();
+  await user.click(confirm);
+  await screen.findByText("还没有添加服务器。");
+  // The connection first, so that a refusal costs nothing; a session before its project.
+  expect(host.calls).toEqual([
+    "delete c1 and clean although in use",
+    "delete session s",
+    "delete project p",
+  ]);
+});
+
+it("leaves the server alone with the projects and sessions of a connection", async () => {
+  const { host, user } = await renderPage([
+    connectionOf({ state: { kind: "connected", server: SERVER } }),
+  ]);
+  host.dependents = IN_USE;
+  const { confirm } = await openDeletion(user);
+  await user.click(confirm);
+  await screen.findByText("还没有添加服务器。");
+  expect(host.calls).toEqual(["delete c1 although in use"]);
+});
+
+it("deletes the projects and sessions of a server that cannot be reached", async () => {
+  const { host, user } = await renderPage([connectionOf({})]);
+  host.dependents = IN_USE;
+  const { dialog, confirm } = await openDeletion(user);
+  await user.click(within(dialog).getByRole("checkbox"));
+  expect(within(dialog).getByText(/现在没有连接/)).toBeVisible();
+  await user.click(confirm);
+  await screen.findByText("还没有添加服务器。");
+  expect(host.calls).toEqual([
+    "delete c1 although in use",
+    "delete session s",
+    "delete project p",
+  ]);
+});
+
+it("offers nothing to delete along while nothing uses a connection", async () => {
+  const { user } = await renderPage([connectionOf({})]);
+  const { dialog } = await openDeletion(user);
+  expect(within(dialog).queryByRole("checkbox")).toBeNull();
+});
+
+/** Opens the dialog that deletes the only connection. */
+async function openDeletion(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole("button", { name: /更多操作/ }));
+  await user.click(await screen.findByRole("menuitem", { name: "删除连接" }));
+  const dialog = await screen.findByRole("alertdialog");
+  const confirm = within(dialog).getByRole("button", { name: "删除连接" });
+  await waitFor(() => expect(confirm).toBeEnabled());
+  return { dialog, confirm };
+}
+
+it("deletes nothing while the server could not be cleaned, unless told to leave it", async () => {
+  const { host, user } = await renderPage([
+    connectionOf({ state: { kind: "connected", server: SERVER } }),
+  ]);
+  const unreadable = serverCommand({
+    id: "operation-2",
+    subject: { kind: "command", command: "", directory: "/", background: true },
+  });
+  host.running = { operations: [serverCommand(), unreadable], isCertain: true };
+  host.problems = [
+    { kind: "stillRunning", commands: ["make test"], unreadable: 1 },
+  ];
+  const { dialog, confirm } = await openDeletion(user);
+  expect(within(dialog).getByText(/删除会直接终止它们/)).toBeVisible();
+  // A command whose record cannot be read is still named as something that ends.
+  expect(within(dialog).getByText("命令内容不可读")).toBeVisible();
+
+  await user.click(confirm);
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+    /没有删除：不能确认这些命令已经停止.*make test.*另有 1 条操作的记录已损坏/,
+  );
+  await user.click(within(dialog).getByRole("checkbox"));
+  expect(within(dialog).queryByRole("alert")).toBeNull();
+  await user.click(confirm);
+  await screen.findByText("还没有添加服务器。");
+  expect(host.calls).toEqual(["delete c1 and clean", "delete c1"]);
+});
+
+it("says what is unknown when a server without a connection is deleted", async () => {
+  const { host, user } = await renderPage([connectionOf({})]);
+  host.running = { operations: [serverCommand()], isCertain: false };
+  const { dialog } = await openDeletion(user);
+  expect(
+    within(dialog).getByText(/无法确认这些命令是否仍在运行/),
+  ).toBeVisible();
+  expect(within(dialog).getByText(/现在没有连接/)).toBeVisible();
+  expect(within(dialog).queryByRole("checkbox")).toBeNull();
 });
 
 it("keeps the address dialog open when another machine answered", async () => {

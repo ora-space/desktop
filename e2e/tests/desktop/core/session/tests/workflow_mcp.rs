@@ -114,6 +114,7 @@ async fn follow_up(backend: &Backend, session_id: &str) -> TestResult {
         managed_intent_id: None,
         session_id: session_id.to_string(),
         model: None,
+        message_id: None,
         record_prompt: None,
         selected_skills: Vec::new(),
         prompt: vec![ContentBlock::Text(TextContent::new("continue"))],

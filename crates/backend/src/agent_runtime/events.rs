@@ -38,11 +38,16 @@ impl LateRuntimeHandle {
     pub(crate) fn attach(&self, manager: &Arc<AgentRuntimeManager>) {
         let _ = self.0.set(Arc::downgrade(manager));
     }
+
+    /// The manager, unless Ora is still starting or already ending.
+    pub(crate) fn manager(&self) -> Option<Arc<AgentRuntimeManager>> {
+        self.0.get()?.upgrade()
+    }
 }
 
 impl UnpublishedWorkflowSessions for LateRuntimeHandle {
     fn contains(&self, session_id: &SessionId) -> Option<bool> {
-        let manager = self.0.get()?.upgrade()?;
+        let manager = self.manager()?;
         let unpublished = manager.unpublished_workflow_session_ids().ok()?;
         Some(unpublished.contains(session_id.as_ref()))
     }

@@ -15,6 +15,8 @@ import {
   ChatLinkContext,
   type ChatLinkContextValue,
 } from "./chat-link/context";
+import { HostNotes } from "./host-notes";
+import { isWrittenByUser } from "./latest-operations";
 import { MessageBubble } from "./message-bubble";
 import {
   DisplayTurnItemView,
@@ -105,6 +107,7 @@ export const MessageListRowView = memo(function MessageListRowView({
       return (
         <div data-turn-anchor={turn.id}>
           <div data-turn-user data-conversation-anchor={`${turn.id}:user`}>
+            <HostNotes notes={turn.userMessage.hostNotes ?? []} />
             {editing && onCancelEdit && onSubmitEdit ? (
               <InlineMessageEditor
                 original={turn.userMessage}
@@ -121,21 +124,24 @@ export const MessageListRowView = memo(function MessageListRowView({
                 onSubmit={onSubmitEdit}
               />
             ) : (
-              <MessageBubble
-                message={turn.userMessage}
-                userName={userName}
-                availableCommands={availableCommands}
-                onEdit={
-                  onStartEdit &&
-                  (turn.userMessageSeq !== undefined ||
-                    turn.status !== "streaming")
-                    ? () => onStartEdit(turn)
-                    : undefined
-                }
-                editDisabled={actionsDisabled}
-              />
+              isWrittenByUser(turn) && (
+                <MessageBubble
+                  message={turn.userMessage}
+                  userName={userName}
+                  availableCommands={availableCommands}
+                  onEdit={
+                    onStartEdit &&
+                    (turn.userMessageSeq !== undefined ||
+                      turn.status !== "streaming")
+                      ? () => onStartEdit(turn)
+                      : undefined
+                  }
+                  editDisabled={actionsDisabled}
+                />
+              )
             )}
-            {!editing && (
+            {/* A turn that only brought news of Ora has no message to edit, and so no versions. */}
+            {!editing && isWrittenByUser(turn) && (
               <VersionSwitcher
                 turn={row.turnIndex + 1}
                 seq={turn.userMessageSeq}
@@ -169,6 +175,7 @@ export const MessageListRowView = memo(function MessageListRowView({
       }
       return (
         <ResponseRow
+          rowKey={row.key}
           turn={turn}
           chatLink={chatLinkForTurn(row.turnIndex)}
           responseAnchor={row.responseAnchor}
@@ -205,6 +212,7 @@ export const MessageListRowView = memo(function MessageListRowView({
       const lastPhase = row.displayIndex === row.display.items.length - 1;
       return (
         <ResponseRow
+          rowKey={row.key}
           turn={turn}
           chatLink={chatLinkForTurn(row.turnIndex)}
           responseAnchor={row.responseAnchor}
@@ -224,6 +232,7 @@ export const MessageListRowView = memo(function MessageListRowView({
       }
       return (
         <ResponseRow
+          rowKey={row.key}
           turn={turn}
           chatLink={chatLinkForTurn(row.turnIndex)}
           responseAnchor={row.responseAnchor}
@@ -290,11 +299,14 @@ function SessionSetupIndicator({ setup }: { setup: SessionSetupPresentation }) {
 }
 
 function ResponseRow({
+  rowKey,
   turn,
   chatLink,
   responseAnchor,
   children,
 }: {
+  /** Finds the row again to jump to it. */
+  rowKey: string;
   turn: ChatTurn;
   chatLink: ChatLinkContextValue | null;
   responseAnchor: boolean;
@@ -303,6 +315,7 @@ function ResponseRow({
   const { t } = useTranslation();
   const framed = responseAnchor ? (
     <section
+      data-row={rowKey}
       aria-label={t("chat.assistantReplied")}
       data-turn-response
       data-conversation-anchor={`${turn.id}:response`}
@@ -312,7 +325,9 @@ function ResponseRow({
       <div className="min-w-0 space-y-2.5">{children}</div>
     </section>
   ) : (
-    <div className="min-w-0 space-y-2.5 py-1.5">{children}</div>
+    <div data-row={rowKey} className="min-w-0 space-y-2.5 py-1.5">
+      {children}
+    </div>
   );
   return (
     <ChatLinkContext.Provider value={chatLink}>

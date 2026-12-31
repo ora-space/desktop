@@ -168,6 +168,7 @@ describe("chat interaction MVP", () => {
       expect(scriptedSession.promptRequests).toEqual([
         {
           sessionId: "s1",
+          messageId: expect.any(String),
           prompt: [
             {
               type: "text",

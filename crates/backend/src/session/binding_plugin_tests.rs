@@ -401,6 +401,7 @@ fn real_agent_prompt_reserves_worktree_until_late_cancelled_response() {
         let mut stream = fixture
             .sessions
             .prompt(PromptSessionRequest {
+                message_id: None,
                 queued: false,
                 managed_intent_id: None,
                 session_id: id.clone(),
@@ -485,6 +486,7 @@ fn real_agent_prompt_reserves_worktree_until_late_cancelled_response() {
         let rejected = fixture
             .sessions
             .prompt(PromptSessionRequest {
+                message_id: None,
                 queued: false,
                 managed_intent_id: None,
                 session_id: id.clone(),
@@ -623,6 +625,7 @@ fn late_script_fence_opens_while_same_checkout_agent_holds_exclusive_recovery() 
         let mut stream = fixture
             .sessions
             .prompt(PromptSessionRequest {
+                message_id: None,
                 queued: false,
                 managed_intent_id: None,
                 session_id: agent.clone(),
@@ -793,6 +796,7 @@ fn managed_chat_duplicate_after_acceptance_does_not_send_a_second_prompt() {
         let request = PromptSessionRequest {
             queued: false,
             managed_intent_id: Some(start.intent_id.clone()),
+            message_id: None,
             session_id: first.session.id.clone(),
             prompt: vec![agent_client_protocol_schema::v1::ContentBlock::Text(
                 agent_client_protocol_schema::v1::TextContent::new("first turn"),
@@ -898,6 +902,7 @@ fn managed_chat_reconciles_only_proven_replies_and_closes_ambiguous_intents_with
         let request = PromptSessionRequest {
             queued: false,
             managed_intent_id: None,
+            message_id: None,
             session_id: id.clone(),
             prompt: vec![agent_client_protocol_schema::v1::ContentBlock::Text(
                 agent_client_protocol_schema::v1::TextContent::new("reply for receipt"),

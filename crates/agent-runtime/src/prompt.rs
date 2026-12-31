@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::AgentRuntimeHost;
+use crate::host_tools::TurnOrigin;
 
 /// Supplies host-only instructions for a single provider send, including automatic resends.
 pub type AttemptInstruction = Box<dyn Fn() -> ContentBlock + Send + Sync>;
@@ -50,8 +51,12 @@ impl ParkedAdmission {
 
 enum PromptSource<'a> {
     Ordinary,
+    /// Nobody sent a message: the turn exists for the news of the host.
+    Host,
     WorkflowOpening(&'a ora_domain::WorkflowRunId),
-    WorkflowFollowUp { allow_rebuild: bool },
+    WorkflowFollowUp {
+        allow_rebuild: bool,
+    },
 }
 
 /// What Ora records as the user turn of one prompt.
@@ -65,11 +70,13 @@ pub(crate) struct RecordedTurn {
     pub(crate) allow_rebuild: bool,
     /// The blocks to record when they differ from the prompt the agent receives.
     pub(crate) blocks: Option<Vec<ContentBlock>>,
-    /// The host's identity for this user message, written as the ACP `messageId` of every
-    /// recorded user block so the file itself says which turn a message was.
-    pub(crate) message_id: Option<MessageId>,
+    /// The number of this turn, written as the ACP `messageId` of every recorded user block. The
+    /// record alone then says where a turn begins, also after one that Ora did not live to end, and
+    /// whoever sent the message recognizes it there.
+    pub(crate) message_id: MessageId,
     pub(crate) attempt_instruction: Option<AttemptInstruction>,
     pub(crate) reservation: Option<Arc<dyn crate::PromptReservation>>,
+    pub(crate) origin: TurnOrigin,
 }
 
 impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
@@ -204,6 +211,36 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         .await
     }
 
+    /// Starts a turn that nobody sent a message for, so that the agent gets the host's news.
+    ///
+    /// `commit` runs like that of [`Self::prompt_session_with_admission`] and is the last moment
+    /// to give up. The turn fails if [`HostTools::news`](crate::HostTools::news) has nothing.
+    pub async fn continue_session(
+        &self,
+        session_id: &SessionId,
+        commit: impl FnOnce() -> Result<(), RuntimeError> + Send + Sync + 'static,
+    ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
+        let request = PromptSessionRequest {
+            message_id: None,
+            queued: false,
+            managed_intent_id: None,
+            session_id: session_id.to_string(),
+            prompt: Vec::new(),
+            record_prompt: None,
+            selected_skills: Vec::new(),
+            model: None,
+        };
+        self.send_prompt(
+            request,
+            /*message_id*/ None,
+            PromptInactivityPolicy::Timeout,
+            Some(Box::new(commit)),
+            None,
+            PromptSource::Host,
+        )
+        .await
+    }
+
     /// Validates and admits one prompt on its session's actor.
     async fn send_prompt(
         &self,
@@ -223,6 +260,10 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             ));
         }
         let prompt = request.prompt;
+        let origin = match source {
+            PromptSource::Host => TurnOrigin::Host,
+            _ => TurnOrigin::Message,
+        };
         let record_prompt = RecordedTurn {
             managed_model: request
                 .managed_intent_id
@@ -235,22 +276,26 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 && matches!(
                     source,
                     PromptSource::Ordinary
+                        | PromptSource::Host
                         | PromptSource::WorkflowFollowUp {
                             allow_rebuild: true
                         }
                 ),
-            workflow: !matches!(source, PromptSource::Ordinary),
+            workflow: !matches!(source, PromptSource::Ordinary | PromptSource::Host),
             blocks: request.record_prompt,
-            message_id,
+            // The sender's own number for its message, or a new one.
+            message_id: message_id
+                .or_else(|| request.message_id.as_deref().map(MessageId::new))
+                .unwrap_or_else(|| MessageId::new(uuid::Uuid::new_v4().to_string())),
             attempt_instruction,
             reservation: None,
+            origin,
         };
         let model = request.model;
-        if prompt.is_empty()
-            || prompt.iter().all(|content| {
-                matches!(content, ContentBlock::Text(text) if text.text.trim().is_empty())
-            })
-        {
+        let is_empty = prompt.iter().all(
+            |content| matches!(content, ContentBlock::Text(text) if text.text.trim().is_empty()),
+        );
+        if is_empty && origin == TurnOrigin::Message {
             return Err(RuntimeError::new(
                 ErrorClassification::InvalidRequest,
                 PublicError::PromptEmpty(EmptyErrorParams {}),

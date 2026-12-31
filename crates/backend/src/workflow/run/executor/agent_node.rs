@@ -379,6 +379,7 @@ pub(super) async fn drive_agent_node(
         // is already visible to cancellation. A chat load cannot overtake the owning actor
         // command because it is still being processed.
         let request = PromptSessionRequest {
+                message_id: None,
                 queued: false,
                 managed_intent_id: None,
                 session_id: session_id.to_string(),

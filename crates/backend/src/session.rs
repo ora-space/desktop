@@ -4,12 +4,14 @@ use crate::agent_runtime::{AgentRuntimeManager, SessionEventStream};
 use crate::app_event::AppEventPublisher;
 use crate::clock::SystemClock;
 use crate::error::BackendError;
+use crate::remote_agent::{RemoteAgents, refuse_deleted_connection};
 use crate::workflow::run::interactive::WorkflowSessionTurns;
 use ora_application::{
     GetSessionHandler, ListSessionsHandler, RenameSessionHandler, SessionOwner, SessionRepository,
 };
 use ora_contracts::*;
 use ora_db::{RepositoryPool, SqliteSessionRepository, SqliteSkillRepository};
+use ora_domain::{SessionId, WorkspaceId};
 use std::sync::Arc;
 
 pub(crate) mod bindings;
@@ -33,23 +35,38 @@ pub struct Sessions {
     list: ListSessionsHandler<SqliteSessionRepository>,
     rename: RenameSessionHandler<SqliteSessionRepository, SystemClock>,
     agent_runtime: Arc<AgentRuntimeManager>,
+    remote_agents: RemoteAgents,
     workflow_turns: WorkflowSessionTurns,
     app_events: AppEventPublisher,
     skill_repository: SqliteSkillRepository,
     skills_root: std::path::PathBuf,
 }
 
+/// What the composition hands to [`Sessions`].
+pub(crate) struct SessionsSetup {
+    pub(crate) pool: RepositoryPool,
+    pub(crate) skills_root: std::path::PathBuf,
+    pub(crate) sessions_root: std::path::PathBuf,
+    pub(crate) agent_runtime: Arc<AgentRuntimeManager>,
+    pub(crate) remote_agents: RemoteAgents,
+    pub(crate) workflow_turns: WorkflowSessionTurns,
+    pub(crate) managed: crate::managed_chat::ManagedDirectories,
+    pub(crate) app_events: AppEventPublisher,
+}
+
 impl Sessions {
     /// Captures the shared runtime and restricted workflow-turn coordination from composition.
-    pub(crate) fn new(
-        pool: RepositoryPool,
-        skills_root: std::path::PathBuf,
-        sessions_root: std::path::PathBuf,
-        agent_runtime: Arc<AgentRuntimeManager>,
-        workflow_turns: WorkflowSessionTurns,
-        managed: crate::managed_chat::ManagedDirectories,
-        app_events: AppEventPublisher,
-    ) -> Self {
+    pub(crate) fn new(setup: SessionsSetup) -> Self {
+        let SessionsSetup {
+            pool,
+            skills_root,
+            sessions_root,
+            agent_runtime,
+            remote_agents,
+            workflow_turns,
+            managed,
+            app_events,
+        } = setup;
         let repository = SqliteSessionRepository::new(pool.clone());
         let skill_repository = SqliteSkillRepository::new(pool.clone());
         Self {
@@ -61,6 +78,7 @@ impl Sessions {
             list: ListSessionsHandler::new(repository.clone()),
             rename: RenameSessionHandler::new(repository, SystemClock),
             agent_runtime,
+            remote_agents,
             workflow_turns,
             app_events,
             skill_repository,
@@ -102,6 +120,7 @@ impl Sessions {
         &self,
         request: StartSessionRequest,
     ) -> Result<StartSessionResponse, BackendError> {
+        refuse_deleted_connection(&self.pool, &WorkspaceId::new(&request.workspace_id))?;
         if self
             .managed_repo()
             .find_managed(&request.workspace_id)
@@ -181,6 +200,18 @@ impl Sessions {
         Ok(self.agent_runtime.load_session(request).await?.into())
     }
 
+    /// A session of a project whose SSH connection was deleted can be read, but not continued.
+    fn refuse_without_server(&self, session: &SessionId) -> Result<(), BackendError> {
+        let session = self
+            .repository
+            .find_session(session)
+            .map_err(|error| BackendError::internal("read the session of a message", error))?;
+        match session {
+            Some(session) => refuse_deleted_connection(&self.pool, &session.workspace_id),
+            None => Ok(()),
+        }
+    }
+
     /// Streams a human prompt with workflow admission and drop cleanup owned by the run module.
     ///
     /// Picked Skills resolve before admission, so a message refused over one leaves an awaiting
@@ -189,6 +220,7 @@ impl Sessions {
         &self,
         request: PromptSessionRequest,
     ) -> Result<SessionEventStream<PromptSessionEvent>, BackendError> {
+        self.refuse_without_server(&SessionId::new(&request.session_id))?;
         // Reject stale first sends before writing a local transcript. The runtime repeats
         // the check atomically at the provider boundary to cover overlapping requests.
         if let Some(intent) = request.managed_intent_id.as_deref() {
@@ -301,15 +333,26 @@ impl Sessions {
     ) -> Result<DeleteSessionResponse, BackendError> {
         self.ensure_managed_removal_safe(&request.session_id)?;
         if let Some(expected) = request.expected_versions {
-            return Ok(self
+            // Every version of the entry goes with it, so the commands of each of them end.
+            let versions = expected
+                .iter()
+                .map(|(id, _)| ora_domain::SessionId::new(id))
+                .collect();
+            let deleted = self
                 .agent_runtime
                 .delete_entry(&request.session_id, expected)
-                .await?);
+                .await?;
+            self.remote_agents.discard_sessions(versions).await;
+            return Ok(deleted);
         }
-        Ok(self
+        let deleted = self
             .agent_runtime
             .delete_session(&request.session_id)
-            .await?)
+            .await?;
+        // Its agent has stopped, so nothing new can begin while this ends its commands.
+        let session = ora_domain::SessionId::new(&deleted.session_id);
+        self.remote_agents.discard_sessions(vec![session]).await;
+        Ok(deleted)
     }
 
     /// Creates an independent branch session from an existing standalone conversation.

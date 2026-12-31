@@ -153,6 +153,9 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             end_report.record(PromptEndCause::StreamDropped);
             return;
         }
+        let _turn = self
+            .host_tools
+            .begin_turn(&self.session.id, record_prompt.origin, &end_report);
         self.run_prompt_attempt(
             operation_id,
             turn_id,

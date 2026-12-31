@@ -1,6 +1,18 @@
 //! Arbitrate transport events, steering and inactivity without extending either deadline.
 use super::*;
 
+/// What a running turn turns to next.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "consumed at once like the ActiveInput inside; boxing would allocate every routed ACP update"
+)]
+pub(super) enum Next {
+    /// From the provider, the client or the actor's own queue; `None` once the wait has expired.
+    Input(Option<ActiveInput>),
+    /// The host reported a call of one of its own tools.
+    HostCall(crate::host_calls::HostCall),
+}
+
 impl<H: AgentRuntimeHost> RuntimeActor<H> {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn next_prompt_input(
@@ -12,7 +24,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         liveness: &mut PromptLiveness,
         inactivity_policy: PromptInactivityPolicy,
         priority_stop: &mut Option<ActiveInput>,
-    ) -> Option<ActiveInput> {
+    ) -> Next {
         loop {
             // At expiry, drain only the inputs already ready at the boundary. A flowing
             // queue of unrelated notifications must not postpone a timeout indefinitely.
@@ -71,6 +83,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         biased;
                         () = tokio::time::sleep_until(deadline) => continue,
                         input = input_state.recv(&mut channel.events, &mut channel.controls, &mut self.commands) => Some(input),
+                        call = self.host_tools.calls.next() => return Next::HostCall(call),
                         wake = driver.wait() => {
                             driver.dispatch(wake, &channel.connection.client, self.provider_session_id(), &self.turn_cancel).await;
                             if driver.sent { liveness.forbid_retry(); }
@@ -82,6 +95,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 tokio::select! {
                     () = liveness.wait(), if inactivity_policy == PromptInactivityPolicy::Timeout => None,
                     input = input_state.recv(&mut channel.events, &mut channel.controls, &mut self.commands) => Some(input),
+                    call = self.host_tools.calls.next() => return Next::HostCall(call),
                     wake = driver.wait() => {
                         driver.dispatch(wake, &channel.connection.client, self.provider_session_id(), &self.turn_cancel).await;
                         if driver.sent { liveness.forbid_retry(); }
@@ -90,7 +104,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 }
             };
 
-            return input;
+            return Next::Input(input);
         }
     }
 }

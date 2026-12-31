@@ -147,6 +147,7 @@ async fn send_human_prompt(
             prompt: vec![ContentBlock::Text(TextContent::new(format!(
                 "carry on {marker}"
             )))],
+            message_id: None,
             record_prompt: None,
             selected_skills: Vec::new(),
             model: None,

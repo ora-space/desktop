@@ -17,6 +17,7 @@ import type {
 import { localizeContractError } from "../../i18n/contract-error";
 import {
   useRemoteConnectionAction,
+  useRemoteConnectionDrafts,
   useRemoteConnections,
 } from "../../state/hooks/use-remote-connections";
 import { connectionAddress } from "./connection-model";
@@ -30,7 +31,8 @@ import { hasTypedPassword, takePassword } from "./typed-passwords";
  */
 export function LoginPromptDialog() {
   const connections = useRemoteConnections();
-  const asking = connections.data?.find(
+  const drafts = useRemoteConnectionDrafts();
+  const asking = [...(drafts.data ?? []), ...(connections.data ?? [])].find(
     (connection) => connection.prompt !== null,
   );
   if (asking === undefined || asking.prompt === null) return null;

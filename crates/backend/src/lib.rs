@@ -15,6 +15,7 @@ mod plugin_gateway;
 mod plugin_origins;
 mod project;
 mod proxy;
+mod remote_agent;
 mod remote_connection;
 mod remote_project;
 mod repository_work;
@@ -49,6 +50,7 @@ pub use ora_db::DatabaseOrigin;
 pub use plugin::{AdmittedSync, Plugins};
 pub use plugin_gateway::{GatewayError, PluginGateway};
 pub use project::ProjectApi;
+pub use remote_agent::RemoteAgents;
 pub use remote_connection::{
     CredentialStore, CredentialStoreError, RemoteConnectionSetup, RemoteConnections,
 };

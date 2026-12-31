@@ -6,10 +6,11 @@ use crate::error::BackendError;
 use crate::native_session::NativeSessions;
 use crate::plugin::{PluginApi, Plugins};
 use crate::project::ProjectApi;
+use crate::remote_agent::RemoteAgents;
 use crate::remote_connection::{RemoteConnectionSetup, RemoteConnections};
 use crate::remote_project::RemoteProjects;
 use crate::scheduled_task::{ScheduledTaskApi, ScheduledTaskSetup};
-use crate::session::Sessions;
+use crate::session::{Sessions, SessionsSetup};
 use crate::settings::Settings;
 use crate::skill::SkillApi;
 use crate::skill_reconciliation::{
@@ -106,6 +107,7 @@ pub struct Backend {
     database_origin: DatabaseOrigin,
     update_admission: crate::worktree_admission::WorktreeAdmission,
     update_metadata_pool: ora_db::RepositoryPool,
+    remote_agents: RemoteAgents,
     /// Keeps the loopback completion MCP server alive for this backend composition.
     _completion_server: Arc<crate::workflow::run::interactive::CompletionMcpServer>,
 }
@@ -134,11 +136,19 @@ impl Backend {
 
     /// Opens the saved SSH connections with what the host provides for them. Contacts no server.
     pub fn open_remote_connections(&self, setup: RemoteConnectionSetup) -> RemoteConnections {
-        RemoteConnections::open(
+        let connections = RemoteConnections::open(
             self.update_metadata_pool.clone(),
             self.app_events.publisher(),
             setup,
-        )
+        );
+        self.remote_agents.attach(connections.clone());
+        connections
+    }
+
+    /// Provides what agents have done on servers, and lets them go on. Somebody has to run
+    /// [`RemoteAgents::watch`], or results that come after a turn are never passed on.
+    pub fn remote_agents(&self) -> RemoteAgents {
+        self.remote_agents.clone()
     }
 
     /// Provides creating, browsing and reading projects on servers over the given connections.
@@ -242,6 +252,8 @@ impl Backend {
             ),
         )];
         let runtime_handle = crate::agent_runtime::LateRuntimeHandle::default();
+        let remote_agents =
+            RemoteAgents::new(pool.clone(), app_events.publisher(), runtime_handle.clone());
         // Compose one physical coordinator for every execution and mutation entry point.
         let git_cleanup_worker =
             crate::git_cleanup::GitCleanupWorker::new(pool.clone(), worktree_root.clone(), clock)
@@ -257,6 +269,7 @@ impl Backend {
                 skill_revision: skill_revision.clone(),
                 relative_path_base: relative_path_base.clone(),
                 agent_directories: agent_directories.clone(),
+                remote_agents: remote_agents.clone(),
                 sessions_root: sessions_root.clone(),
                 scheduler: scheduler.clone(),
                 app_events: app_events.publisher(),
@@ -369,15 +382,16 @@ impl Backend {
             admission: admission.clone(),
             base: relative_path_base.clone(),
         };
-        let session = Arc::new(Sessions::new(
-            pool.clone(),
-            skills_root.clone(),
-            sessions_root.clone(),
-            agent_runtime.clone(),
-            workflow_run.session_turns(),
+        let session = Arc::new(Sessions::new(SessionsSetup {
+            pool: pool.clone(),
+            skills_root: skills_root.clone(),
+            sessions_root: sessions_root.clone(),
+            agent_runtime: agent_runtime.clone(),
+            remote_agents: remote_agents.clone(),
+            workflow_turns: workflow_run.session_turns(),
             managed,
-            app_events.publisher(),
-        ));
+            app_events: app_events.publisher(),
+        }));
 
         // Native-session ownership reads the same session rows and binding histories the
         // session domain owns; the handle stays read-only over both.
@@ -415,6 +429,7 @@ impl Backend {
                 agent_directories,
                 clock,
                 git_cleanup.clone(),
+                remote_agents.clone(),
             )),
             task,
             workspace: WorkspaceApi::new(
@@ -455,6 +470,7 @@ impl Backend {
             database_origin,
             update_admission: admission,
             update_metadata_pool: pool,
+            remote_agents,
             _completion_server: completion_server,
         })
     }

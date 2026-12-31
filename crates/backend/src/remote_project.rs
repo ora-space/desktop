@@ -9,7 +9,7 @@ use crate::remote_connection::RemoteConnections;
 use crate::repository_work::spawn_repository_work;
 use crate::workspace::{
     RemoteEntryKind, RemoteExecutionError, RemoteExecutor, RemoteSearchMatch, RemoteSearchQuery,
-    RemoteSearchTarget, RemoteWorkspace, WorkspaceExecution,
+    RemoteSearchTarget, RemoteWorkspace, WorkspaceExecution, connection_deleted,
 };
 use crate::{BackendError, ErrorClassification, ProjectApi, WorkspaceApi};
 use executor::ServerExecutor;
@@ -55,12 +55,13 @@ impl RemoteProjects {
     }
 
     /// Confirms the directory on the server, then stores the project. Nothing is stored for a
-    /// directory that could not be confirmed.
+    /// directory that could not be confirmed, or on a server that is only being added.
     pub async fn create(
         &self,
         request: CreateRemoteProjectRequest,
     ) -> Result<CreateProjectResponse, BackendError> {
         let connection_id = RemoteConnectionId::new(request.connection_id);
+        self.connections.expect_saved(&connection_id).await?;
         let directory = self
             .executor
             .resolve_directory(&connection_id, request.path.trim())
@@ -150,17 +151,36 @@ impl RemoteProjects {
             })
     }
 
+    /// Tells a project whose connection was deleted from one that waits for its connection. Only
+    /// a project can outlive its connection, so nothing else asks.
+    async fn in_project<T>(
+        &self,
+        workspace: &RemoteWorkspace,
+        result: Result<T, RemoteExecutionError>,
+    ) -> Result<T, BackendError> {
+        let error = match result {
+            Ok(done) => return Ok(done),
+            Err(error) => error,
+        };
+        if matches!(error, RemoteExecutionError::Disconnected) {
+            let id = workspace.connection_id.as_ref();
+            if let Err(error) = self.connections.get(id).await
+                && error.classification() == ErrorClassification::NotFound
+            {
+                return Err(connection_deleted());
+            }
+        }
+        Err(execution_failed(error))
+    }
+
     /// Lists one directory of a project for the file panel.
     pub async fn list_directory(
         &self,
         workspace: &RemoteWorkspace,
         path: &str,
     ) -> Result<ListWorkspaceDirectoryResponse, BackendError> {
-        let listed = self
-            .executor
-            .list_directory(workspace, path)
-            .await
-            .map_err(execution_failed)?;
+        let listed = self.executor.list_directory(workspace, path).await;
+        let listed = self.in_project(workspace, listed).await?;
         let mut entries: Vec<WorkspaceEntry> = listed
             .entries
             .into_iter()
@@ -213,8 +233,8 @@ impl RemoteProjects {
         let file = self
             .executor
             .read_text_file(workspace, path, MAX_FILE_BYTES)
-            .await
-            .map_err(execution_failed)?;
+            .await;
+        let file = self.in_project(workspace, file).await?;
         Ok(ReadWorkspaceFileResponse {
             path: path.to_owned(),
             content: file.content,
@@ -238,11 +258,8 @@ impl RemoteProjects {
             },
             max_matches: MAX_SEARCH_RESULTS,
         };
-        let found = self
-            .executor
-            .search(workspace, &query)
-            .await
-            .map_err(execution_failed)?;
+        let found = self.executor.search(workspace, &query).await;
+        let found = self.in_project(workspace, found).await?;
         Ok(SearchWorkspaceResponse {
             results: found
                 .matches

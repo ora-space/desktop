@@ -8,10 +8,12 @@ pub(super) struct Prepared {
     pub(super) catalog_commit: Option<Option<SkillCatalogInjection>>,
 }
 impl<H: AgentRuntimeHost> RuntimeActor<H> {
+    /// `place` puts the catalog text into the message; the caller knows what else goes there.
     pub(super) fn prepare_prompt_skills(
         &self,
         blocks: Vec<ContentBlock>,
         prefix_len: usize,
+        place: impl Fn(Vec<ContentBlock>, String) -> Vec<ContentBlock>,
     ) -> Prepared {
         let mut title_skills = Vec::new();
         let (blocks, catalog_commit) = match self
@@ -36,11 +38,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     prefix_len,
                 );
                 let blocks = match &skill_injection {
-                    Some(injection) => crate::skill_catalog::insert_catalog_block(
-                        blocks,
-                        injection.block_text.clone(),
-                        prefix_len,
-                    ),
+                    Some(injection) => place(blocks, injection.block_text.clone()),
                     None => blocks,
                 };
                 (blocks, Some(skill_injection))

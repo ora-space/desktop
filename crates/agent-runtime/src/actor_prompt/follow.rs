@@ -1,6 +1,7 @@
 //! Admits a load of the session whose prompt is running.
 
 use super::*;
+use crate::host_calls::HostCall;
 
 /// Whether the owner stopped receiving or its bounded queue could not accept the update.
 pub(super) enum OwnerDeliveryError {
@@ -76,6 +77,33 @@ pub(super) fn send_owner_update(
 }
 
 impl<H: AgentRuntimeHost> RuntimeActor<H> {
+    /// Records and shows what the host reported about calls of its own tools: `first`, and
+    /// whatever else has arrived. The record and the other views get all of it; the error says
+    /// that the owner of the turn did not.
+    pub(super) fn show_host_calls(
+        &mut self,
+        first: Option<HostCall>,
+        followers: &mut SessionFollowers,
+        events: &mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
+        tool_timings: &mut ToolTimings,
+    ) -> Result<(), OwnerDeliveryError> {
+        let mut delivered = Ok(());
+        let mut next = first.or_else(|| self.host_tools.calls.ready());
+        while let Some(call) = next {
+            let update = self.host_tools.calls.show(call);
+            let timing = tool_timings.observe(&update);
+            let outcome = match &timing {
+                Some(timing) => self.recorder.record_timed_update(&update, timing),
+                None => self.recorder.record_update(&update),
+            };
+            self.settle_record(outcome);
+            followers.send_update(&update, timing.clone());
+            delivered = delivered.and(send_owner_update(events, update, timing));
+            next = self.host_tools.calls.ready();
+        }
+        delivered
+    }
+
     /// Ends a running prompt after the owner closed its stream or its output queue filled.
     pub(super) async fn finish_owner_delivery_failure(
         &mut self,

@@ -18,17 +18,24 @@ import type * as acp from "@agentclientprotocol/sdk";
 import type { ChatTurn, SendMessageRequest } from "@ora/chat";
 import type {
   Agent,
+  RemoteInstructionsProblem,
+  RemoteOperation,
   BranchSessionWarning,
   Session,
   SessionHistoryNotice,
   Skill,
 } from "@ora/contracts";
 import type { SkillPicks } from "@ora/editor/composer";
+import { useContext, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import { useChatStore } from "../../chat-store-context";
 import type { AgentReadiness } from "../../state/hooks/use-target-agent-readiness";
 import type { RemoteWorkspace } from "../../state/hooks/use-remote-workspace";
+import {
+  useFilesAfterRemoteWork,
+  useRemoteOperations,
+} from "../../state/hooks/use-remote-operations";
 import { useSteering } from "./use-steering";
 import { ChatView } from "../chat/chat-view";
 import { BranchBar } from "../chat/branch-bar";
@@ -41,10 +48,21 @@ import {
   SessionUsageIndicator,
   shouldShowSessionUsage,
 } from "../chat/session-usage-surface";
+import { withLatestOperations } from "../chat/latest-operations";
 import { useDiscoveredCommands } from "../chat/use-discovered-commands";
+import { OperationsUnconfirmed } from "../chat/operation-notes";
+import { BackgroundTasksContext, isUnconfirmed } from "./background-tasks";
+import { BackgroundTasksButton } from "./background-tasks-button";
+import { UnknownOutcomes } from "../chat/unknown-outcomes";
+import {
+  RemoteProblemNotice,
+  RemoteResultsNotice,
+} from "./remote-results-notice";
 
 const NO_HISTORY_NOTICES: SessionHistoryNotice[] = [];
 const NO_SETUPS: SessionSetupPresentation[] = [];
+const NO_TURNS: ChatTurn[] = [];
+const NO_OPERATIONS: RemoteOperation[] = [];
 
 /**
  * Usage arrives on the same conversation object as each streamed token.
@@ -306,9 +324,11 @@ export function WorkspaceChatPane({
         ? t("chat.workspaceDirectoryMissing")
         : canChat && targetAgentReadiness === "blocked"
           ? t("chat.pickAvailableAgent")
-          : canChat && remote?.connection?.state.kind === "reconnecting"
-            ? t("remoteProject.sendWaits")
-            : undefined);
+          : canChat && remote?.isConnectionDeleted
+            ? t("remoteProject.deleted.hint")
+            : canChat && remote?.connection?.state.kind === "reconnecting"
+              ? t("remoteProject.sendWaits")
+              : undefined);
   // A failed background session-create settles onto the draft conversation, so
   // the conversation error already covers the start-up failure path. A pending
   // send has no conversation to settle onto and carries its own.
@@ -316,10 +336,12 @@ export function WorkspaceChatPane({
   // The pending turn is appended rather than pushed into the store, since the
   // session it would be keyed under does not exist while it is on screen. It is
   // what flips `ChatView` out of the landing layout on the send itself.
-  const turns =
-    pendingTurn === null
-      ? (conversation?.turns ?? [])
-      : [...(conversation?.turns ?? []), pendingTurn];
+  const recordedTurns = conversation?.turns ?? NO_TURNS;
+  const turns = useMemo(
+    () =>
+      pendingTurn === null ? recordedTurns : [...recordedTurns, pendingTurn],
+    [pendingTurn, recordedTurns],
+  );
   // Session setup owns its own status row; once prompting begins, the ordinary
   // response indicator starts from the turn's later response-phase timestamp.
   const isResponding =
@@ -331,6 +353,41 @@ export function WorkspaceChatPane({
         ? NO_SETUPS
         : [pendingSetup]
       : sessionSetups;
+  const operations = useRemoteOperations(remote === null ? null : sessionId);
+  const remoteWork = operations.data;
+  const tasksPanel = useContext(BackgroundTasksContext);
+  useFilesAfterRemoteWork(remoteWork?.operations, projectId);
+  const remoteOperations = remoteWork?.operations ?? NO_OPERATIONS;
+  const serverName = remoteWork?.server ?? remote?.connection?.name ?? "";
+  const problems = [
+    remoteWork?.checkProblem &&
+      t("chat.remoteCheck.failing", {
+        server: serverName,
+        problem: remoteWork.checkProblem,
+      }),
+    remoteWork?.toolsMissed &&
+      t("chat.remoteTools.missed", { server: serverName }),
+    remoteWork?.instructionsProblem &&
+      t("chat.remoteInstructions.failing", {
+        server: serverName,
+        problem: describeInstructionsProblem(remoteWork.instructionsProblem, t),
+      }),
+  ].filter((text) => typeof text === "string");
+  const waitsForUser = remoteWork?.waitsForUser === true && !isResponding;
+  const unknownOutcomes = remoteOperations.filter((operation) =>
+    remoteWork?.untoldUnknown.includes(operation.id),
+  );
+  const currentTurns = useMemo(
+    () => withLatestOperations(turns, remoteOperations),
+    [remoteOperations, turns],
+  );
+  // The host may have begun turns while nobody was listening to its announcements.
+  const isLoaded = conversation?.isLoaded === true;
+  const followsHost = remote !== null && isLoaded;
+  useEffect(() => {
+    if (followsHost && sessionId !== null)
+      void chatStore.getState().followTurns(sessionId);
+  }, [chatStore, followsHost, sessionId]);
   const lastTurn = conversation?.turns.at(-1);
   // Output has begun once the live turn carries any item; until then the turn is
   // still starting up (session creation or the wait for the first token).
@@ -398,7 +455,7 @@ export function WorkspaceChatPane({
         }
       : undefined;
 
-  return (
+  const chat = (
     <VersionContext.Provider
       value={
         session && onSelectSession
@@ -449,7 +506,7 @@ export function WorkspaceChatPane({
         taskId={taskId}
         projectId={projectId}
         workspaceId={workspaceId}
-        turns={turns}
+        turns={currentTurns}
         modelChanges={conversation?.modelChanges}
         userName={userName}
         isResponding={isResponding}
@@ -495,17 +552,41 @@ export function WorkspaceChatPane({
               : t("chat.pickProject")
         }
         sendDisabledHint={sendDisabledHint}
+        trailing={
+          sessionId !== null && (problems.length > 0 || waitsForUser) ? (
+            <div className="flex flex-col gap-1">
+              {problems.map((text) => (
+                <RemoteProblemNotice key={text} text={text} />
+              ))}
+              {waitsForUser && <RemoteResultsNotice sessionId={sessionId} />}
+            </div>
+          ) : undefined
+        }
+        composerStatus={
+          sessionId !== null && remote !== null ? (
+            <BackgroundTasksButton work={remoteWork} />
+          ) : undefined
+        }
+        locatedOperation={tasksPanel?.located}
+        transcriptFooter={
+          unknownOutcomes.length > 0 ? (
+            <UnknownOutcomes server={serverName} operations={unknownOutcomes} />
+          ) : undefined
+        }
         // A persisted or optimistic session already fixes its project and
         // execution context, so the pickers only belong to a blank composer.
         contextBar={showContextBar ? <ComposerContextBar /> : undefined}
         landingHint={
           remote === null
             ? undefined
-            : t("remoteProject.mode.landing", {
-                name:
-                  remote.connection?.name ?? t("remoteProject.machine.server"),
-                path: remote.path,
-              })
+            : remote.isConnectionDeleted
+              ? t("remoteProject.deleted.hint")
+              : t("remoteProject.mode.landing", {
+                  name:
+                    remote.connection?.name ??
+                    t("remoteProject.machine.server"),
+                  path: remote.path,
+                })
         }
         // Failures land in chatError; the rejection also lets the composer
         // restore unsent text when the surface never left the draft.
@@ -528,4 +609,20 @@ export function WorkspaceChatPane({
       />
     </VersionContext.Provider>
   );
+  return (
+    <OperationsUnconfirmed.Provider
+      value={remote !== null && isUnconfirmed(remote, remoteWork)}
+    >
+      {chat}
+    </OperationsUnconfirmed.Provider>
+  );
+}
+
+/** Says why the project's instructions were not read, in the user's language. */
+function describeInstructionsProblem(
+  problem: RemoteInstructionsProblem,
+  t: ReturnType<typeof useTranslation>["t"],
+): string {
+  const { kind, ...details } = problem;
+  return t(`chat.remoteInstructions.problem.${kind}`, details);
 }

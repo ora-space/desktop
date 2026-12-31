@@ -2,9 +2,11 @@
 //! doing, and the rules for changing and deleting them.
 
 mod credential;
+mod draft;
 #[cfg(test)]
-mod fake_store;
+pub(crate) mod fake_store;
 mod input;
+mod leftovers;
 mod patience;
 mod person;
 mod records;
@@ -12,22 +14,19 @@ mod records;
 mod tests;
 mod view;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ora_application::Clock as _;
 use ora_contracts::{
     AnswerRemotePromptRequest, AppEvent, ChangeRemoteAddressRequest, ChangeRemoteAddressResponse,
-    CreateRemoteConnectionRequest, DeleteRemoteConnectionResponse, EmptyErrorParams, PublicError,
-    RemoteConnectionDependent, RemotePromptAnswer, SetRemoteLoginRequest,
-    TestRemoteConnectionResponse,
+    DeleteRemoteConnectionRequest, DeleteRemoteConnectionResponse, EmptyErrorParams,
+    ListRemoteConnectionsResponse, PublicError, RemoteConnectionDependent, RemotePromptAnswer,
+    SetRemoteLoginRequest, TestRemoteConnectionResponse,
 };
 use ora_db::{DeleteRemoteConnection, RepositoryPool, SqliteRemoteConnectionRepository};
-use ora_domain::{
-    AuditFields, RemoteAddress, RemoteConnection, RemoteConnectionId, RemoteCredential,
-    RemoteHostKey,
-};
+use ora_domain::{RemoteConnection, RemoteConnectionId, RemoteCredential};
 use ora_logging::ora_warn;
 use ora_remote::{
     Answer, ConnectFailure, Connection, ConnectionStatus, HelperLink, HelperPackages, LoginFailure,
@@ -36,7 +35,6 @@ use ora_remote::{
 use ora_remote_operations::RemoteOperations;
 use ora_remote_protocol::Ping;
 use tokio::sync::{Mutex as AsyncMutex, watch};
-use uuid::Uuid;
 
 pub use credential::{CredentialStore, CredentialStoreError};
 use input::{checked_name, checked_program, invalid, stored_login};
@@ -76,6 +74,8 @@ struct Inner {
     clock: SystemClock,
     events: AppEventPublisher,
     active: Mutex<HashMap<RemoteConnectionId, Active>>,
+    /// Made by this run and not decided on yet.
+    drafts: Mutex<HashSet<RemoteConnectionId>>,
     operations: RemoteOperations,
     credential_changes: CredentialChanges,
 }
@@ -85,7 +85,8 @@ struct Inner {
 struct Active {
     connection: Connection<Person>,
     person: Person,
-    /// Held while the stored login changes, so two changes never mix.
+    /// Held while the stored login changes, and while a draft is saved or discarded, so two changes
+    /// never mix.
     editing: Arc<AsyncMutex<()>>,
 }
 
@@ -138,6 +139,7 @@ impl RemoteConnections {
             clock: SystemClock,
             events,
             active: Mutex::default(),
+            drafts: Mutex::default(),
             credential_changes: CredentialChanges::default(),
         }))
     }
@@ -147,8 +149,10 @@ impl RemoteConnections {
         &self.0.operations
     }
 
-    /// Removes secrets that were taken out of use but could not be removed at the time.
-    pub async fn remove_leftover_credentials(&self) -> Result<(), BackendError> {
+    /// Removes what an earlier run could not: servers that were only being added, and secrets that
+    /// were taken out of use.
+    pub async fn remove_leftovers(&self) -> Result<(), BackendError> {
+        self.remove_leftover_drafts().await?;
         let inner = Arc::clone(&self.0);
         spawn_repository_work(move || {
             let leftovers = inner.repository.leftover_credentials();
@@ -160,49 +164,24 @@ impl RemoteConnections {
         .await
     }
 
-    /// Lists every saved connection with its current state.
-    pub async fn list(&self) -> Result<Vec<ora_contracts::RemoteConnection>, BackendError> {
+    /// Lists every connection with its current state, and apart from them those being added.
+    pub async fn list(&self) -> Result<ListRemoteConnectionsResponse, BackendError> {
         let stored = self
             .read(|repository| repository.list().map_err(storage_failed))
             .await?;
-        Ok(stored
+        let (drafts, connections): (Vec<_>, Vec<_>) = stored
             .into_iter()
-            .map(|connection| self.view(connection))
-            .collect())
+            .partition(|connection| connection.is_draft);
+        let view = |stored: Vec<_>| stored.into_iter().map(|one| self.view(one)).collect();
+        Ok(ListRemoteConnectionsResponse {
+            connections: view(connections),
+            drafts: view(drafts),
+        })
     }
 
     /// Shows one connection.
     pub async fn get(&self, id: &str) -> Result<ora_contracts::RemoteConnection, BackendError> {
         Ok(self.view(self.find(&RemoteConnectionId::new(id)).await?))
-    }
-
-    /// Saves a connection without contacting the server.
-    pub async fn create(
-        &self,
-        request: CreateRemoteConnectionRequest,
-    ) -> Result<ora_contracts::RemoteConnection, BackendError> {
-        let now = self.0.clock.now_timestamp_millis();
-        let connection = RemoteConnection {
-            id: RemoteConnectionId::new(Uuid::new_v4().to_string()),
-            name: checked_name(&request.name)?,
-            address: RemoteAddress {
-                host: request.host.trim().to_owned(),
-                port: request.port,
-            },
-            user: request.user.trim().to_owned(),
-            login: stored_login(request.login),
-            ssh_program: checked_program(request.ssh_program),
-            host_key: RemoteHostKey::Unconfirmed,
-            credential: RemoteCredential::None,
-            known_epoch: 0,
-            audit_fields: AuditFields::new(now, now, false),
-        };
-        profile(&connection).map_err(|error| invalid(error.to_string()))?;
-        let stored = connection.clone();
-        self.read(move |repository| repository.insert(&stored).map_err(storage_failed))
-            .await?;
-        self.0.events.try_publish(changed(&connection.id));
-        Ok(self.view(connection))
     }
 
     /// Changes the shown name. The connection does not notice.
@@ -263,7 +242,9 @@ impl RemoteConnections {
         request: ChangeRemoteAddressRequest,
     ) -> Result<ChangeRemoteAddressResponse, BackendError> {
         let id = RemoteConnectionId::new(request.id);
-        self.find(&id).await?;
+        // A draft is replaced instead. A question about its address would keep it from being
+        // discarded.
+        self.expect_saved(&id).await?;
         let address = SshAddress::new(request.host.trim(), request.port)
             .map_err(|error| invalid(error.to_string()))?;
         let active = self.active(&id);
@@ -391,27 +372,72 @@ impl RemoteConnections {
     }
 
     /// Deletes the connection and its credential. One that a project or session still uses is
-    /// refused for now and its dependents are returned: deleting it after the person confirmed
-    /// needs a way to end what they run on the server, which does not exist yet.
-    pub async fn delete(&self, id: &str) -> Result<DeleteRemoteConnectionResponse, BackendError> {
-        let dependents = self.dependents(id).await?;
-        if !dependents.is_empty() {
-            return Ok(DeleteRemoteConnectionResponse::InUse { dependents });
+    /// deleted only if the request says so; they stay and can do nothing on the server any more.
+    /// What still runs on the server is ended first. If the server was to be cleaned and could not
+    /// be, nothing is deleted, since nobody could do it later.
+    pub async fn delete(
+        &self,
+        request: DeleteRemoteConnectionRequest,
+    ) -> Result<DeleteRemoteConnectionResponse, BackendError> {
+        let DeleteRemoteConnectionRequest {
+            id,
+            clean_server,
+            even_if_in_use,
+        } = request;
+        // Before anything is ended on the server. The transaction that deletes checks again.
+        if !even_if_in_use {
+            let dependents = self.dependents(&id).await?;
+            if !dependents.is_empty() {
+                return Ok(DeleteRemoteConnectionResponse::InUse { dependents });
+            }
         }
         let id = RemoteConnectionId::new(id);
         self.find(&id).await?;
+        let mut may_run = Vec::new();
+        if clean_server {
+            if let Err(error) = self.0.operations.remove_from_server(&id).await {
+                return Ok(DeleteRemoteConnectionResponse::NotCleaned {
+                    problem: leftovers::problem(error)?,
+                });
+            }
+        } else {
+            may_run = leftovers::end(&self.0.operations, &id).await?;
+        }
+        self.remove(id, may_run, even_if_in_use).await
+    }
+
+    /// Removes the connection and its credential from this computer.
+    async fn remove(
+        &self,
+        id: RemoteConnectionId,
+        may_run: Vec<String>,
+        even_if_in_use: bool,
+    ) -> Result<DeleteRemoteConnectionResponse, BackendError> {
         let active = self.active(&id);
-        // Whatever needs the server has to happen before this point: from here on nobody can log
-        // in with the remembered credential any more.
+        // Ends a change that waits for the person.
         active.connection.disconnect().await;
         let _editing = active.editing.lock().await;
+        self.remove_locked(&active, id, may_run, even_if_in_use)
+            .await
+    }
+
+    /// Does the same for a caller that holds `editing`.
+    async fn remove_locked(
+        &self,
+        active: &Active,
+        id: RemoteConnectionId,
+        may_run: Vec<String>,
+        even_if_in_use: bool,
+    ) -> Result<DeleteRemoteConnectionResponse, BackendError> {
+        // Whatever needs the server has to happen before this point: from here on nobody can log
+        // in with the remembered credential any more.
         active.connection.disconnect().await;
         let (inner, target) = (Arc::clone(&self.0), id.clone());
         let deleted = spawn_repository_work(move || {
             // Checked again in the transaction that deletes.
             match inner
                 .repository
-                .delete(&target, inner.clock.now_timestamp_millis())
+                .delete(&target, inner.clock.now_timestamp_millis(), even_if_in_use)
                 .map_err(storage_failed)?
             {
                 // Without a credential the secure store is left alone. A system that has none would
@@ -420,6 +446,7 @@ impl RemoteConnections {
                     Ok(DeleteRemoteConnectionResponse::Deleted {
                         credential_removed: !had_credential
                             || inner.remove_unused_credential(&target),
+                        may_run,
                     })
                 }
                 DeleteRemoteConnection::NotFound => Err(not_found()),
@@ -443,12 +470,27 @@ impl RemoteConnections {
 
     /// Ends every connection in an orderly way before Ora exits. Remote commands keep running.
     pub async fn shut_down(&self) {
+        let mut closing = tokio::task::JoinSet::new();
+        // Nobody can add them any more, and only now their server can still be reached.
+        let drafts = self.lock_drafts().clone();
+        for id in &drafts {
+            let (connections, id) = (self.clone(), id.clone());
+            closing.spawn(async move {
+                if let Err(error) = connections.discard(&id).await {
+                    ora_warn!(connection_id = %id, error = %error, "a server that was not added was not removed");
+                }
+                // Still there if it was saved in the meantime.
+                let saved = connections.lock_active().remove(&id);
+                if let Some(active) = saved {
+                    active.connection.disconnect().await;
+                }
+            });
+        }
         let active: Vec<_> = self
             .lock_active()
-            .drain()
+            .extract_if(|id, _| !drafts.contains(id))
             .map(|(_, active)| active)
             .collect();
-        let mut closing = tokio::task::JoinSet::new();
         for active in active {
             closing.spawn(async move { active.connection.disconnect().await });
         }
@@ -477,6 +519,14 @@ impl RemoteConnections {
         self.read(move |repository| repository.find(&id).map_err(storage_failed))
             .await?
             .ok_or_else(not_found)
+    }
+
+    /// Looks the connection up and refuses one that is only being added: nothing may depend on it.
+    pub(crate) async fn expect_saved(&self, id: &RemoteConnectionId) -> Result<(), BackendError> {
+        if self.find(id).await?.is_draft {
+            return Err(invalid("the SSH connection is not saved yet"));
+        }
+        Ok(())
     }
 
     async fn read<T: Send + 'static>(

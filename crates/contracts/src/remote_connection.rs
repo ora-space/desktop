@@ -210,7 +210,7 @@ pub struct RemoteConnection {
     pub notice: Option<RemoteCredentialNotice>,
 }
 
-/// Lists every saved connection in the order they were added.
+/// Lists the connections in the order they were added.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "remote-connection.ts")]
@@ -221,14 +221,20 @@ pub struct ListRemoteConnectionsRequest {}
 #[ts(export_to = "remote-connection.ts")]
 pub struct ListRemoteConnectionsResponse {
     pub connections: Vec<RemoteConnection>,
+    /// Servers that are only being added. They can be tested and ask questions like the others,
+    /// and are gone at the next start of Ora unless they were kept.
+    pub drafts: Vec<RemoteConnection>,
 }
 
-/// Saves a connection without contacting the server. An unusable address, user name or key path is
+/// Starts to add a server without contacting it. An unusable address, user name or key path is
 /// rejected as an invalid request.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "remote-connection.ts")]
-pub struct CreateRemoteConnectionRequest {
+pub struct DraftRemoteConnectionRequest {
+    /// The draft this one takes the place of, which is discarded. The server does not have to be
+    /// confirmed again if host and port stay the same.
+    pub replaces: Option<String>,
     pub name: String,
     pub host: String,
     pub port: Option<u16>,
@@ -297,6 +303,19 @@ pub struct RemoteConnectionRequest {
     pub id: String,
 }
 
+/// Deletes one saved connection.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-connection.ts")]
+pub struct DeleteRemoteConnectionRequest {
+    pub id: String,
+    /// Also remove what Ora keeps for the connection on the server.
+    pub clean_server: bool,
+    /// Delete it although projects or sessions still use it. They stay, and nothing can be done
+    /// in them any more. Without this such a connection is not deleted and they are listed.
+    pub even_if_in_use: bool,
+}
+
 /// How far one step of a connection test came.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -335,7 +354,7 @@ pub struct ForgetRemoteCredentialResponse {
     pub removed: bool,
 }
 
-/// A project or session that keeps a connection from being deleted.
+/// A project or session that uses a connection and can do nothing without it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(
     tag = "kind",
@@ -374,10 +393,39 @@ pub struct ListRemoteConnectionDependentsResponse {
 #[ts(export_to = "remote-connection.ts")]
 pub enum DeleteRemoteConnectionResponse {
     /// `credential_removed` is false when the secure store still holds the unused secret.
-    Deleted { credential_removed: bool },
-    /// Nothing was changed; these have to be deleted first.
+    Deleted {
+        credential_removed: bool,
+        /// Commands that could not be confirmed to have ended.
+        may_run: Vec<String>,
+    },
+    /// Nothing was deleted, because the server was to be cleaned and could not be.
+    NotCleaned { problem: RemoteCleaningProblem },
+    /// Nothing was changed: these use the connection, and the request did not say to delete it
+    /// all the same.
     InUse {
         dependents: Vec<RemoteConnectionDependent>,
+    },
+}
+
+/// Why the server still has what belongs to a connection.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export_to = "remote-connection.ts")]
+pub enum RemoteCleaningProblem {
+    /// These may still run, so their records stay.
+    StillRunning {
+        commands: Vec<String>,
+        /// How many there are besides whose record cannot be read.
+        unreadable: u32,
+    },
+    /// Not connected, or earlier operations are still being looked up.
+    Unavailable,
+    Refused {
+        detail: String,
     },
 }
 
@@ -438,7 +486,7 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     RemoteConnection::export(config)?;
     ListRemoteConnectionsRequest::export(config)?;
     ListRemoteConnectionsResponse::export(config)?;
-    CreateRemoteConnectionRequest::export(config)?;
+    DraftRemoteConnectionRequest::export(config)?;
     RenameRemoteConnectionRequest::export(config)?;
     SetRemoteLoginRequest::export(config)?;
     SetRemoteLoginResponse::export(config)?;
@@ -451,7 +499,9 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     ForgetRemoteCredentialResponse::export(config)?;
     RemoteConnectionDependent::export(config)?;
     ListRemoteConnectionDependentsResponse::export(config)?;
+    DeleteRemoteConnectionRequest::export(config)?;
     DeleteRemoteConnectionResponse::export(config)?;
+    RemoteCleaningProblem::export(config)?;
     RemotePromptAnswer::export(config)?;
     AnswerRemotePromptRequest::export(config)?;
     RemoteConnectionAccepted::export(config)?;

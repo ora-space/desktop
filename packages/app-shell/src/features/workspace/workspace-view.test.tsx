@@ -2135,6 +2135,7 @@ describe("WorkspaceView", () => {
       await waitFor(() => expect(prompts).toHaveLength(1));
       expect(prompts[0]).toEqual({
         sessionId: "s1",
+        messageId: expect.any(String),
         prompt: [{ type: "text", text: "[skill 1: review] this" }],
         recordPrompt: [{ type: "text", text: "$review this" }],
         selectedSkills,
@@ -2149,6 +2150,7 @@ describe("WorkspaceView", () => {
       await waitFor(() => expect(prompts).toHaveLength(2));
       expect(prompts[1]).toEqual({
         sessionId: "s1",
+        messageId: expect.any(String),
         prompt: [
           {
             type: "text",

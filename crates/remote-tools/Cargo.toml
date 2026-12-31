@@ -1,0 +1,30 @@
+[package]
+name = "ora-remote-tools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "ora_remote_tools"
+path = "src/lib.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = { workspace = true }
+ora-domain = { workspace = true }
+ora-logging = { workspace = true }
+ora-remote = { workspace = true }
+ora-remote-operations = { workspace = true }
+ora-remote-protocol = { workspace = true }
+ora-utils = { path = "../utils", default-features = false, features = ["hash"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }

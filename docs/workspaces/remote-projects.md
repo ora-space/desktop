@@ -45,6 +45,11 @@ the `RemoteExecutor` trait, which the Workspace layer owns and the connection la
 Implementations never log in, prompt or use local files, and they check on the server, after
 resolving symbolic links, that a path stays inside the project.
 
+## The Agent's tools
+
+The Agent works on the server only through tools that Ora serves. Its own tools stay and act on this
+computer. See [Tools for projects on a server](../agents/remote-tools.md).
+
 ## Creating a project
 
 The `remoteProject` operations list directories on a server, look for projects and create one, all
@@ -94,5 +99,6 @@ for both. The differences:
 
 `features/remote-project` owns the creation flow, the machine badge in the title bar, the composer
 menu that chooses a machine, and the connection notice. `useRemoteWorkspace` joins a Workspace with
-its connection and is the one way to ask whether a project is on a server. Everything that leads to
+its connection and is the one way to ask whether a project is on a server, and whether the
+connection of that server was deleted. Everything that leads to
 adding a server is behind `SSH_CONNECTIONS_AVAILABLE`; see [SSH connections](ssh-connections.md).

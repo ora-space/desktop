@@ -34,6 +34,7 @@ members = [
     "crates/remote-protocol",
     "crates/remote",
     "crates/remote-operations",
+    "crates/remote-tools",
     "crates/runtime-settings",
     "crates/scheduler",
     "crates/session-store",
@@ -78,6 +79,7 @@ default-members = [
     "crates/remote-protocol",
     "crates/remote",
     "crates/remote-operations",
+    "crates/remote-tools",
     "crates/scheduler",
     "crates/session-store",
     "crates/skill-package",
@@ -134,6 +136,7 @@ ora-pty = { path = "crates/pty" }
 ora-remote-protocol = { path = "crates/remote-protocol" }
 ora-remote = { path = "crates/remote" }
 ora-remote-operations = { path = "crates/remote-operations" }
+ora-remote-tools = { path = "crates/remote-tools" }
 ora-runtime-settings = { path = "crates/runtime-settings" }
 ora-scheduler = { path = "crates/scheduler" }
 ora-session-store = { path = "crates/session-store" }
@@ -146,6 +149,7 @@ ora-user-config = { path = "crates/user-config" }
 
 # External
 aho-corasick = "1"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 agent-client-protocol-schema = { version = "=1.6.0", features = ["unstable_end_turn_token_usage"] }
 chrono = "0.4"
 chrono-tz = "0.10"

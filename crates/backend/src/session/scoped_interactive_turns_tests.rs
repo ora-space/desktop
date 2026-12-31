@@ -626,6 +626,7 @@ fn real_continuation_prompt_seals_turn_handoff_into_scoped_parked_payload() {
             // Continue on the SAME bound Session through production `WorkflowSessionTurns::prompt`.
             let mut stream = sessions
                 .prompt(PromptSessionRequest {
+                    message_id: None,
                     queued: false,
                     managed_intent_id: None,
                     session_id: session_id.clone(),

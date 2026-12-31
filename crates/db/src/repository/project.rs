@@ -28,8 +28,8 @@ impl ProjectRepository for SqliteProjectRepository {
         self.pool
             .with_connection_mut(|connection| {
                 let transaction = Transaction::new(connection, TransactionBehavior::Immediate)?;
-                // Checked under the write lock: a connection is only deleted while nothing uses it,
-                // so a project must not appear for one that was deleted a moment ago.
+                // Checked under the write lock, so that no project appears for a connection that was
+                // deleted a moment ago.
                 if let WorkspaceLocation::Ssh { connection_id, .. } = &main_workspace_location {
                     let exists: bool = transaction.query_row(
                         "SELECT EXISTS(SELECT 1 FROM remote_connections WHERE id = ?1 AND is_deleted = 0)",

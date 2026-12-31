@@ -374,7 +374,10 @@ describe("useComposerFileMentions for a project on a server", () => {
     addServerProject(state, "p1", "/data/app");
     const client = createTestClient({
       ...workspaceHandlers(state),
-      listRemoteConnections: async () => ({ connections: [connection] }),
+      listRemoteConnections: async () => ({
+        connections: [connection],
+        drafts: [],
+      }),
       listProjectDirectory,
     });
     const { result } = renderHook(

@@ -80,6 +80,7 @@ pub(crate) fn seed_connection(pool: &RepositoryPool, id: &RemoteConnectionId) {
             host_key: RemoteHostKey::Unconfirmed,
             credential: RemoteCredential::None,
             known_epoch: 0,
+            is_draft: false,
             audit_fields: AuditFields::new(1, 1, false),
         })
         .expect("store connection");

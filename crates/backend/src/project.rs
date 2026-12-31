@@ -1,5 +1,6 @@
 use crate::clock::SystemClock;
 use crate::git_cleanup::GitCleanupHandle;
+use crate::remote_agent::RemoteAgents;
 use crate::repository_work::spawn_repository_work;
 use crate::workspace::AgentDirectories;
 use std::path::{Component, Path, PathBuf};
@@ -19,7 +20,9 @@ use ora_db::{
     CascadeDeleteOutcome, RepositoryPool, SqliteCascadeRepository, SqliteProjectRepository,
     SqliteTaskRepository, SqliteWorktreeRepository,
 };
-use ora_domain::{ProjectId, RemoteConnectionId, RemotePath, WorkspaceId, WorkspaceLocation};
+use ora_domain::{
+    ProjectId, RemoteConnectionId, RemotePath, SessionId, WorkspaceId, WorkspaceLocation,
+};
 
 use crate::{BackendError, ErrorClassification};
 use gitlancer::git::base_branch::{ListWorktreeBasesRequest, ListWorktreeBasesResponse};
@@ -50,6 +53,7 @@ pub struct ProjectApi {
     update: UpdateProjectHandler<SqliteProjectRepository, SystemClock>,
     clock: SystemClock,
     git_cleanup: GitCleanupHandle,
+    remote_agents: RemoteAgents,
 }
 
 impl ProjectApi {
@@ -61,6 +65,7 @@ impl ProjectApi {
         agent_directories: AgentDirectories,
         clock: SystemClock,
         git_cleanup: GitCleanupHandle,
+        remote_agents: RemoteAgents,
     ) -> Self {
         let repository = SqliteProjectRepository::new(pool.clone());
 
@@ -70,6 +75,7 @@ impl ProjectApi {
             relative_path_base,
             agent_directories,
             git_cleanup,
+            remote_agents,
             create: CreateProjectHandler::new(
                 repository.clone(),
                 UuidProjectIdGenerator::new(),
@@ -200,8 +206,10 @@ impl ProjectApi {
         request: DeleteProjectRequest,
     ) -> Result<DeleteProjectResponse, BackendError> {
         let project = self.clone();
-        let response = spawn_repository_work(move || project.delete_persisted(request)).await?;
+        let (response, sessions) =
+            spawn_repository_work(move || project.delete_persisted(request)).await?;
         self.git_cleanup.notify();
+        self.remote_agents.discard_sessions(sessions).await;
         Ok(response)
     }
 
@@ -222,10 +230,11 @@ impl ProjectApi {
     }
 
     /// Keeps database cascades, active-session refusal, and history cleanup in one owned use case.
+    /// Returns the sessions that went with the project.
     fn delete_persisted(
         &self,
         request: DeleteProjectRequest,
-    ) -> Result<DeleteProjectResponse, BackendError> {
+    ) -> Result<(DeleteProjectResponse, Vec<SessionId>), BackendError> {
         let project_id = ProjectId::new(request.project_id);
         // Collected before the cascade: once the rows are soft-deleted nothing
         // links their history files back to the tasks that owned them.
@@ -239,13 +248,17 @@ impl ProjectApi {
 
         match outcome {
             CascadeDeleteOutcome::Deleted => {
-                crate::session_history::remove_session_histories(&self.sessions_root, session_ids);
-                Ok(DeleteProjectResponse {
+                crate::session_history::remove_session_histories(
+                    &self.sessions_root,
+                    session_ids.clone(),
+                );
+                let response = DeleteProjectResponse {
                     project_id: project_id.to_string(),
                     kept_agent_directory: remote_workspace
                         .and_then(|id| self.agent_directories.remove_if_empty(&id))
                         .map(|path| path.to_string_lossy().into_owned()),
-                })
+                };
+                Ok((response, session_ids))
             }
             CascadeDeleteOutcome::NotFound => Err(BackendError::new(
                 ErrorClassification::NotFound,

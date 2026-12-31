@@ -20,8 +20,8 @@ use crate::session_setup::{
 use crate::{ErrorClassification, RuntimeError};
 use agent_client_protocol_schema::v1::{
     AGENT_METHOD_NAMES, AvailableCommand, CloseSessionRequest, CloseSessionResponse,
-    DeleteSessionRequest, DeleteSessionResponse, McpServer, SessionConfigOption,
-    SessionNotification, SessionUpdate,
+    DeleteSessionRequest, DeleteSessionResponse, SessionConfigOption, SessionNotification,
+    SessionUpdate,
 };
 use ora_contracts::{PublicError, StartSessionRequest, StartSessionResponse};
 use ora_domain::{AgentRef, PluginId, SessionId};
@@ -39,27 +39,6 @@ pub(super) mod readiness;
 mod request;
 
 const SESSION_RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// Name of the host HTTP MCP server that delivers the node-handoff tool.
-pub(crate) const HANDOFF_MCP_SERVER_NAME: &str = "ora-workflow-handoff";
-
-/// Keeps only the host MCP servers this connection can actually serve.
-///
-/// The handoff endpoint needs HTTP MCP, so an agent that does not advertise it must never be handed
-/// the tool (ADR D2.3). Every path that delivers host servers goes through here — `session/new`,
-/// the `session/load` restore and a live MCP refresh — so the rule has one source.
-pub(crate) fn supported_host_mcp_servers(
-    servers: Vec<McpServer>,
-    http_mcp_supported: bool,
-) -> Vec<McpServer> {
-    servers
-        .into_iter()
-        .filter(|server| match server {
-            McpServer::Http(http) => http.name != HANDOFF_MCP_SERVER_NAME || http_mcp_supported,
-            _ => true,
-        })
-        .collect()
-}
 
 /// Everything one authoritative provider handshake produced, plus its rollback guard.
 ///
@@ -449,6 +428,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         create_provider_session(
             &self.inner.connections,
             session_mcp,
+            &self.inner.host_tools,
             &self.inner.skill_catalog,
             ora_session_id,
             workspace_id,
@@ -466,6 +446,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
 pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
     connections: &ConnectionSupervisors<H>,
     session_mcp: &H::Setup,
+    host_tools: &H::Tools,
     skill_catalog: &H::Skills,
     ora_session_id: &SessionId,
     workspace_id: &WorkspaceId,
@@ -526,6 +507,19 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
             return Err(error.before_provider_session());
         }
     }
+    let crate::host_tools::ServedTools {
+        servers: host_servers,
+        access: tool_access,
+    } = crate::host_tools::session_servers::<H>(
+        session_mcp.host_mcp_servers(),
+        host_tools,
+        ora_session_id,
+        workspace_id,
+        connection.http_mcp_supported,
+        crate::host_tools::Delivery::NewAgent,
+    )
+    .await
+    .map_err(RuntimeError::before_provider_session)?;
     record_session_mcp_boundary(
         session_mcp,
         ora_session_id,
@@ -540,10 +534,6 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
     // request asks the agent to connect any MCP servers.
     let setup_window = session_setup_window(&mcp);
     let setup_registration = supervisor.begin_session_setup();
-    let host_servers = supported_host_mcp_servers(
-        session_mcp.host_mcp_servers(),
-        connection.http_mcp_supported,
-    );
     // Register the sensitive runtime values before they reach the Agent (ADR D2/D4). The plugin id
     // is the supervised identity itself, not a re-lookup, so a value is never delivered without a
     // registration (ADR D2).
@@ -609,6 +599,7 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
         /*creating*/ true,
     )?;
     release.unclaimed = None;
+    channel.tool_access = tool_access;
     // Collected on the channel the actor inherits, so the non-command setup updates the agent sent
     // alongside them stay queued on it instead of being discarded with a throwaway registration.
     let mut config_options = response.config_options.unwrap_or_default();
@@ -1273,45 +1264,5 @@ mod tests {
             text.push_str(&format!("{value:?}"));
             text.push('\n');
         }
-    }
-
-    /// The handoff endpoint reaches an agent only when its connection advertises HTTP MCP.
-    #[test]
-    fn host_servers_drop_the_handoff_endpoint_without_http_mcp() {
-        let servers = vec![
-            McpServer::Http(McpServerHttp::new(
-                super::HANDOFF_MCP_SERVER_NAME.to_string(),
-                "https://127.0.0.1:1/mcp/handoff/token",
-            )),
-            McpServer::Http(McpServerHttp::new(
-                "ora-workflow-completion".to_string(),
-                "https://127.0.0.1:1/mcp/completion/token",
-            )),
-        ];
-        let names = |servers: Vec<McpServer>| -> Vec<String> {
-            servers
-                .into_iter()
-                .map(|server| match server {
-                    McpServer::Http(http) => http.name,
-                    other => format!("{other:?}"),
-                })
-                .collect()
-        };
-        assert_eq!(
-            names(super::supported_host_mcp_servers(
-                servers.clone(),
-                /*http_mcp_supported*/ false
-            )),
-            vec!["ora-workflow-completion".to_string()]
-        );
-        assert_eq!(
-            names(super::supported_host_mcp_servers(
-                servers, /*http_mcp_supported*/ true
-            )),
-            vec![
-                super::HANDOFF_MCP_SERVER_NAME.to_string(),
-                "ora-workflow-completion".to_string()
-            ]
-        );
     }
 }

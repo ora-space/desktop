@@ -207,6 +207,7 @@ pub(super) async fn say(backend: &Backend, session_id: &str, text: &str) -> Test
         managed_intent_id: None,
         session_id: session_id.to_string(),
         prompt: vec![ContentBlock::Text(TextContent::new(text.to_string()))],
+        message_id: None,
         record_prompt: None,
         selected_skills: Vec::new(),
         model: None,
@@ -342,6 +343,7 @@ async fn restart_scenario(refuse_load: bool) -> TestResult {
             prompt: vec![ContentBlock::Text(TextContent::new(format!(
                 "carry on {HOLD_FOR_CANCEL}"
             )))],
+            message_id: None,
             record_prompt: None,
             selected_skills: Vec::new(),
             model: None,
@@ -499,6 +501,7 @@ fn verify_first_loaded_prompt_rebuild(follow_up: &str) -> TestResult {
         let mut stream = backend
             .sessions()
             .prompt(PromptSessionRequest {
+                message_id: None,
                 queued: false,
                 managed_intent_id: None,
                 session_id: session_id.clone(),
@@ -659,6 +662,7 @@ fn verify_rejected_rebuild(enabled: bool, max_retries: u32, activity: &str) -> T
         let mut stream = backend
             .sessions()
             .prompt(PromptSessionRequest {
+                message_id: None,
                 queued: false,
                 managed_intent_id: None,
                 session_id: session_id.clone(),
@@ -806,6 +810,7 @@ fn a_stale_loaded_workflow_returns_the_original_error() -> TestResult {
                 prompt: vec![ContentBlock::Text(TextContent::new(
                     "[fail-times:2] carry on",
                 ))],
+                message_id: None,
                 record_prompt: None,
                 selected_skills: Vec::new(),
                 model: None,
@@ -877,6 +882,7 @@ fn a_load_follower_observes_one_failed_turn_without_replay() -> TestResult {
                 prompt: vec![ContentBlock::Text(TextContent::new(
                     "[fail-times:1] [fail-delay-ms:300] carry on",
                 ))],
+                message_id: None,
                 record_prompt: None,
                 selected_skills: Vec::new(),
                 model: None,
@@ -1052,6 +1058,7 @@ fn verify_later_loaded_prompt_failure(first_turn: FirstLoadedTurn) -> TestResult
             let mut first = backend
                 .sessions()
                 .prompt(PromptSessionRequest {
+                    message_id: None,
                     queued: false,
                     managed_intent_id: None,
                     session_id: session_id.clone(),
@@ -1118,6 +1125,7 @@ fn verify_later_loaded_prompt_failure(first_turn: FirstLoadedTurn) -> TestResult
             let mut second = backend
                 .sessions()
                 .prompt(PromptSessionRequest {
+                    message_id: None,
                     queued: false,
                     managed_intent_id: None,
                     session_id: session_id.clone(),

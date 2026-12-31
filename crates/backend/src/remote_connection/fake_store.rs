@@ -13,7 +13,7 @@ type Interruption = Box<dyn FnOnce() + Send>;
 
 /// A secure store in memory whose deletions can be made to fail.
 #[derive(Default)]
-pub(super) struct FakeStore {
+pub(crate) struct FakeStore {
     pub(super) entries: Mutex<BTreeMap<String, Secret>>,
     pub(super) refuses_deletion: AtomicBool,
     /// Runs once, when the next entry is written and its saving has not returned yet.

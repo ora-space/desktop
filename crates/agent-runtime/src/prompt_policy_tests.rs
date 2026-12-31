@@ -700,6 +700,7 @@ async fn opened(
 /// Builds the same public request ordinary chat and workflow execution admit.
 fn prompt(id: &str) -> PromptSessionRequest {
     PromptSessionRequest {
+        message_id: None,
         queued: false,
         managed_intent_id: None,
         session_id: id.to_string(),
@@ -3380,6 +3381,7 @@ fn attempt_instruction_is_sent_but_not_recorded() {
             let instruction: crate::AttemptInstruction =
                 Box::new(move || ContentBlock::Text(TextContent::new(sent_instruction.clone())));
             let mut request = prompt("instructed");
+            request.message_id = Some(token.to_owned());
             request.prompt = vec![ContentBlock::Text(TextContent::new(task))];
             let mut stream = fixture
                 .manager
@@ -3411,7 +3413,8 @@ fn attempt_instruction_is_sent_but_not_recorded() {
                 update: Box::new(SessionUpdate::UserMessageChunk(
                     agent_client_protocol_schema::v1::ContentChunk::new(ContentBlock::Text(
                         TextContent::new(task),
-                    )),
+                    ))
+                    .message_id(agent_client_protocol_schema::v1::MessageId::new(token)),
                 )),
                 tool_timing: None,
             });

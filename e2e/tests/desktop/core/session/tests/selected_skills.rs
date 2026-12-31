@@ -66,6 +66,7 @@ fn picked_namesakes_reach_the_agent_by_path_and_stay_out_of_history() -> TestRes
             managed_intent_id: None,
             session_id: session_id.clone(),
             prompt: vec![text(sent)],
+            message_id: None,
             record_prompt: Some(vec![text(written)]),
             selected_skills: picked,
             model: None,
