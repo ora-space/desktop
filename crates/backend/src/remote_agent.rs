@@ -5,6 +5,7 @@ mod deleted;
 mod follow_up;
 mod missed;
 mod operation_view;
+mod skill_loads;
 mod starter;
 mod tasks;
 #[cfg(test)]
@@ -29,20 +30,22 @@ use ora_contracts::{
 use ora_db::{RepositoryPool, SqliteWorkspaceRepository};
 use ora_domain::{RemoteConnectionId, RemoteMissedCall, SessionId, WorkspaceId};
 use ora_logging::ora_warn;
-use ora_remote::HelperLink;
+use ora_remote::{CallError, HelperLink};
 use ora_remote_operations::Operation;
 use ora_remote_protocol::RemotePath;
 use ora_remote_tools::{
     CallRefusal, CallReport, CallSubject, InstructionsProblem, NewsItem, NewsTopic, Occasion, Owed,
-    SERVER_NAME, Servers, SessionSpec, Standing, Tool, ToolServer,
+    SERVER_NAME, Servers, SessionSpec, SkillPackage, SkillProblem, Skills, Standing, Tool,
+    ToolServer, UploadProgress, upload,
 };
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, watch};
 
 use crate::agent_runtime::LateRuntimeHandle;
 use crate::app_event::AppEventPublisher;
 use crate::clock::SystemClock;
 use crate::remote_connection::RemoteConnections;
 use crate::repository_work::spawn_repository_work;
+use crate::server_skills::ServerSkills;
 use crate::task::remote_workspace;
 use crate::{BackendError, ErrorClassification};
 use card::{TurnCards, remote_tool};
@@ -50,6 +53,7 @@ pub(crate) use deleted::refuse_deleted_connection;
 use follow_up::FollowUps;
 use missed::{MissedCalls, missed_call};
 use operation_view::operation_view;
+use skill_loads::SkillLoads;
 use starter::RuntimeTurns;
 
 /// How calls of the tools are told from those of the agent's own, which act on this computer.
@@ -74,12 +78,14 @@ pub struct RemoteAgents(Arc<Inner>);
 
 struct Inner {
     pool: RepositoryPool,
+    skills: ServerSkills,
     /// Opened by the host after the runtime that needs them here.
     connections: OnceLock<RemoteConnections>,
     follow_ups: OnceLock<FollowUps>,
     events: AppEventPublisher,
     runtime: LateRuntimeHandle,
     last_usable: LastUsable,
+    skill_loads: SkillLoads,
     /// Started by the first session that needs it.
     server: OnceCell<ToolServer<SavedServers>>,
 }
@@ -112,10 +118,11 @@ async fn person_turns(connections: &RemoteConnections, id: &RemoteConnectionId) 
     }
 }
 
-/// The saved connections as the tools see them.
+/// The saved connections and the installed skills as the tools see them.
 struct SavedServers {
     connections: RemoteConnections,
     last_usable: LastUsable,
+    skills: ServerSkills,
 }
 
 impl Servers for SavedServers {
@@ -140,6 +147,28 @@ impl Servers for SavedServers {
     }
 }
 
+impl Skills for SavedServers {
+    async fn package(&self, id: &str) -> Result<SkillPackage, SkillProblem> {
+        let (skills, id) = (self.skills.clone(), id.to_owned());
+        let reading = tokio::task::spawn_blocking(move || skills.package(&id));
+        reading.await.unwrap_or_else(|error| {
+            Err(SkillProblem::Unreadable {
+                name: None,
+                detail: format!("reading it failed inside Ora: {error}"),
+            })
+        })
+    }
+
+    async fn deliver(
+        &self,
+        link: &HelperLink,
+        package: &SkillPackage,
+        progress: &watch::Sender<Option<UploadProgress>>,
+    ) -> Result<RemotePath, CallError> {
+        upload(link, package, progress).await
+    }
+}
+
 /// The session is refused instead of started without tools: its agent would work on this computer.
 fn tools_unavailable(context: impl Into<String>) -> BackendError {
     BackendError::new(
@@ -153,22 +182,26 @@ impl RemoteAgents {
     /// For tests in which no agent ever goes on by itself.
     #[cfg(test)]
     pub(crate) fn unattached(pool: RepositoryPool) -> Self {
+        let skills = ServerSkills::new(pool.clone(), std::path::Path::new("no-skills"));
         let events = crate::AppEventHub::new().publisher();
-        Self::new(pool, events, LateRuntimeHandle::default())
+        Self::new(pool, skills, events, LateRuntimeHandle::default())
     }
 
     pub(crate) fn new(
         pool: RepositoryPool,
+        skills: ServerSkills,
         events: AppEventPublisher,
         runtime: LateRuntimeHandle,
     ) -> Self {
         Self(Arc::new(Inner {
             pool,
+            skills,
             connections: OnceLock::new(),
             follow_ups: OnceLock::new(),
             events,
             runtime,
             last_usable: LastUsable::default(),
+            skill_loads: SkillLoads::default(),
             server: OnceCell::new(),
         }))
     }
@@ -204,7 +237,7 @@ impl RemoteAgents {
                     key,
                     connection_id: connection.clone(),
                     tool: report.tool.name().to_owned(),
-                    subject: report.subject.summary(),
+                    subject: report.summary(),
                     missed_at: SystemClock.now_timestamp_millis(),
                 };
                 follow_ups.missed(session, call, end.resumes);
@@ -259,6 +292,7 @@ impl RemoteAgents {
                     SavedServers {
                         connections: connections.clone(),
                         last_usable: self.0.last_usable.clone(),
+                        skills: self.0.skills.clone(),
                     },
                     connections.operations().clone(),
                 )
@@ -361,7 +395,10 @@ impl HostTools for RemoteAgents {
         // Later calls may find what could not be read of the project's instructions.
         let problem = Mutex::new(server.instructions_problem(session));
         let reports = Arc::new(move |report| {
-            cards.show(&report);
+            if let Some(load) = cards.show(&report) {
+                this.0.skill_loads.record(&of, load);
+                this.tell_changed(&of);
+            }
             this.note(&of, &connection, &report);
             this.note_instructions(&of, &problem, &report);
             this.note_handed_over(&of, &report);

@@ -5,13 +5,16 @@ use crate::app_event::AppEventPublisher;
 use crate::clock::SystemClock;
 use crate::error::BackendError;
 use crate::remote_agent::{RemoteAgents, refuse_deleted_connection};
+use crate::task::workspace_execution;
 use crate::workflow::run::interactive::WorkflowSessionTurns;
+use crate::workspace::WorkspaceExecution;
 use ora_application::{
     GetSessionHandler, ListSessionsHandler, RenameSessionHandler, SessionOwner, SessionRepository,
 };
 use ora_contracts::*;
 use ora_db::{RepositoryPool, SqliteSessionRepository, SqliteSkillRepository};
 use ora_domain::{SessionId, WorkspaceId};
+use selected_skills::SkillsFrom;
 use std::sync::Arc;
 
 pub(crate) mod bindings;
@@ -200,6 +203,32 @@ impl Sessions {
         Ok(self.agent_runtime.load_session(request).await?.into())
     }
 
+    /// A session that is gone is left for the prompt itself to report.
+    fn skills_from(&self, session: &SessionId) -> Result<SkillsFrom, BackendError> {
+        let session = self
+            .repository
+            .find_session(session)
+            .map_err(|error| BackendError::internal("read the session of a message", error))?;
+        let Some(session) = session else {
+            return Ok(SkillsFrom::ThisComputer);
+        };
+        // A chat without a project is no workspace of a project, and runs on this computer.
+        let is_chat = self
+            .managed_repo()
+            .find_managed(session.workspace_id.as_ref())
+            .map_err(crate::managed_chat::db)?
+            .is_some();
+        if is_chat {
+            return Ok(SkillsFrom::ThisComputer);
+        }
+        Ok(
+            match workspace_execution(&self.pool, &session.workspace_id)? {
+                WorkspaceExecution::Local(_) => SkillsFrom::ThisComputer,
+                WorkspaceExecution::Remote(_) => SkillsFrom::RemoteTool,
+            },
+        )
+    }
+
     /// A session of a project whose SSH connection was deleted can be read, but not continued.
     fn refuse_without_server(&self, session: &SessionId) -> Result<(), BackendError> {
         let session = self
@@ -250,10 +279,16 @@ impl Sessions {
                 return Err(crate::task::workspace_unavailable());
             }
         }
+        let from = if request.selected_skills.is_empty() {
+            SkillsFrom::ThisComputer
+        } else {
+            self.skills_from(&SessionId::new(&request.session_id))?
+        };
         let request = selected_skills::point_at_selected_skills(
             request,
             &self.skills_root,
             &self.skill_repository,
+            from,
         )?;
         self.workflow_turns
             .prompt(&self.agent_runtime, request)

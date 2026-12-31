@@ -11,9 +11,13 @@ use tokio::net::TcpStream;
 use tokio::sync::watch;
 
 use crate::harness::{TestResult, World, connection, session};
+use crate::shelf::Shelf;
 
-/// The one connection of a [`World`].
-pub struct OneServer(watch::Receiver<ConnectionStatus>);
+/// The one connection of a [`World`], and the skills of this computer.
+pub struct OneServer {
+    status: watch::Receiver<ConnectionStatus>,
+    pub shelf: Arc<Shelf>,
+}
 
 impl Servers for OneServer {
     async fn name(&self, _id: &RemoteConnectionId) -> String {
@@ -21,7 +25,7 @@ impl Servers for OneServer {
     }
 
     fn link(&self, _id: &RemoteConnectionId) -> Option<HelperLink> {
-        match &self.0.borrow().state {
+        match &self.status.borrow().state {
             ConnectionState::Connected(link) => Some(link.clone()),
             _ => None,
         }
@@ -29,7 +33,7 @@ impl Servers for OneServer {
 
     /// As if the server could not be used since Ora was started.
     async fn standing(&self, _id: &RemoteConnectionId) -> Standing {
-        Standing::of(&self.0.borrow(), 0)
+        Standing::of(&self.status.borrow(), 0)
     }
 }
 
@@ -37,6 +41,7 @@ impl Servers for OneServer {
 pub struct Agent {
     pub server: ToolServer<OneServer>,
     pub endpoint: Endpoint,
+    pub shelf: Arc<Shelf>,
     reports: Arc<Mutex<Vec<CallReport>>>,
 }
 
@@ -46,7 +51,11 @@ pub type Said = (String, bool);
 impl Agent {
     /// The agent of the default session.
     pub async fn of(world: &World) -> TestResult<Self> {
-        let servers = OneServer(world.status());
+        let shelf = Arc::new(Shelf::default());
+        let servers = OneServer {
+            status: world.status(),
+            shelf: Arc::clone(&shelf),
+        };
         let server = ToolServer::start(servers, world.operations.clone()).await?;
         let endpoint = server.open(spec(world, session())?);
         let reports = Arc::new(Mutex::new(Vec::new()));
@@ -56,6 +65,7 @@ impl Agent {
         Ok(Self {
             server,
             endpoint,
+            shelf,
             reports,
         })
     }

@@ -1,5 +1,8 @@
 use super::{DesktopSkillCatalog, ResolvedSkill, resolve_cataloged_skill, resolve_exact_skill};
-use ora_agent_runtime::{SkillCatalogEntry, SkillCatalogSnapshot, SkillCatalogSource};
+use crate::workspace::execution_tests::{seed_project, seeding_pool, ssh_location};
+use ora_agent_runtime::{
+    SkillAccess, SkillCatalogEntry, SkillCatalogSnapshot, SkillCatalogSource, SkillLocator,
+};
 use ora_application::SkillRepository as _;
 use ora_db::{
     DatabaseBootstrapper, DatabaseLocation, PluginSkillProjection, RepositoryPool,
@@ -10,7 +13,7 @@ use ora_logging::with_trace_logging;
 use pretty_assertions::assert_eq;
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 fn test_pool(root: &Path) -> RepositoryPool {
@@ -103,7 +106,7 @@ fn resolves_usable_local_and_plugin_skill_paths_and_excludes_broken_packages() {
         let catalog =
             DesktopSkillCatalog::new(pool, skills_root.clone(), &home_dir, Default::default());
         assert_eq!(
-            catalog.extra_read_roots(),
+            catalog.extra_read_roots(&WorkspaceId::new("ws-1")),
             vec![skills_root.clone(), plugins_installed]
         );
 
@@ -117,17 +120,15 @@ fn resolves_usable_local_and_plugin_skill_paths_and_excludes_broken_packages() {
                     SkillCatalogEntry {
                         name: "local-valid".to_string(),
                         description: "Valid local skill".to_string(),
-                        skill_md_path: local_valid_dir.join("SKILL.md"),
-                        package_dir: local_valid_dir.clone(),
+                        locator: SkillLocator::File(local_valid_dir.join("SKILL.md")),
                     },
                     SkillCatalogEntry {
                         name: "audit".to_string(),
                         description: "Audits changes".to_string(),
-                        skill_md_path: plugin_valid_dir.join("SKILL.md"),
-                        package_dir: plugin_valid_dir,
+                        locator: SkillLocator::File(plugin_valid_dir.join("SKILL.md")),
                     },
                 ],
-                unreadable_paths: BTreeSet::new(),
+                ..SkillCatalogSnapshot::default()
             }
         );
 
@@ -267,10 +268,10 @@ fn marks_unreadable_skill_manifest_unknown_without_hiding_readable_skills() {
                 entries: vec![SkillCatalogEntry {
                     name: "readable-skill".to_string(),
                     description: "Readable".to_string(),
-                    skill_md_path: readable_dir.join("SKILL.md"),
-                    package_dir: readable_dir,
+                    locator: SkillLocator::File(readable_dir.join("SKILL.md")),
                 }],
-                unreadable_paths: BTreeSet::from([manifest_path]),
+                unreadable: BTreeSet::from([SkillLocator::File(manifest_path)]),
+                ..SkillCatalogSnapshot::default()
             }
         );
     });
@@ -354,10 +355,10 @@ fn marks_unreadable_package_directory_unknown_without_hiding_readable_skills() {
                 entries: vec![SkillCatalogEntry {
                     name: "readable-skill".to_string(),
                     description: "Readable".to_string(),
-                    skill_md_path: readable_dir.join("SKILL.md"),
-                    package_dir: readable_dir,
+                    locator: SkillLocator::File(readable_dir.join("SKILL.md")),
                 }],
-                unreadable_paths: BTreeSet::from([manifest_path]),
+                unreadable: BTreeSet::from([SkillLocator::File(manifest_path)]),
+                ..SkillCatalogSnapshot::default()
             }
         );
     });
@@ -410,10 +411,9 @@ fn strips_windows_verbatim_prefix_from_persisted_plugin_package_roots() {
                 entries: vec![SkillCatalogEntry {
                     name: "audit".to_string(),
                     description: "Audits changes".to_string(),
-                    skill_md_path: expected_plain.join("SKILL.md"),
-                    package_dir: expected_plain,
+                    locator: SkillLocator::File(expected_plain.join("SKILL.md")),
                 }],
-                unreadable_paths: BTreeSet::new(),
+                ..SkillCatalogSnapshot::default()
             }
         );
     });
@@ -496,5 +496,66 @@ fn follows_an_exact_id_to_a_usable_unusable_or_unreadable_package() {
                 "{resolved:?}"
             );
         }
+    });
+}
+
+/// The Agent of a server project would run the scripts on this computer, so it gets no local path,
+/// but IDs for the tool. What cannot be used on a server is left out.
+#[cfg(unix)]
+#[test]
+fn sessions_of_server_projects_get_no_local_path() {
+    with_trace_logging(|| {
+        let temp = TempDir::new().expect("temp dir");
+        let pool = seeding_pool(temp.path());
+        let skills_root = temp.path().join("skills");
+        fs::create_dir_all(skills_root.join("review")).expect("create skill dir");
+        fs::write(
+            skills_root.join("review/SKILL.md"),
+            "---\nname: review\ndescription: Reviews\n---\nText",
+        )
+        .expect("write SKILL.md");
+        SqliteSkillRepository::new(pool.clone())
+            .create_skill(
+                Skill::new(
+                    SkillId::new("local-review"),
+                    Namespace::local(),
+                    "review",
+                    "Reviews",
+                    AuditFields::new(1, 1, /*is_deleted*/ false),
+                )
+                .expect("valid skill"),
+            )
+            .expect("insert skill");
+        let workspace = seed_project(&pool, "remote", ssh_location("/srv/app"));
+        let package = skills_root.join("review");
+        let catalog = DesktopSkillCatalog::new(pool, skills_root, temp.path(), Default::default());
+        assert_eq!(
+            catalog.skill_catalog(&workspace).expect("read catalog"),
+            SkillCatalogSnapshot {
+                entries: vec![SkillCatalogEntry {
+                    name: "review".to_string(),
+                    description: "Reviews".to_string(),
+                    locator: SkillLocator::Id("local-review".to_string()),
+                }],
+                unreadable: BTreeSet::new(),
+                access: SkillAccess::Tool {
+                    name: "remote_load_skill",
+                    argument: "skill_id",
+                },
+            }
+        );
+        assert_eq!(catalog.extra_read_roots(&workspace), Vec::<PathBuf>::new());
+        std::os::unix::fs::symlink(temp.path(), package.join("outside")).expect("link");
+        assert_eq!(
+            catalog
+                .skill_catalog(&workspace)
+                .expect("read catalog")
+                .entries,
+            Vec::new()
+        );
+        let local = catalog
+            .skill_catalog(&WorkspaceId::new("ws-1"))
+            .expect("read catalog");
+        assert_eq!(local.entries.len(), 1);
     });
 }

@@ -166,6 +166,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             events,
             PromptAttempt::initial(),
         )
-        .await
+        .await;
+        self.host_tools.calls.end_turn();
     }
 }

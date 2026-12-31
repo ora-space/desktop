@@ -7,7 +7,7 @@ use futures::future::try_join_all;
 use ora_remote::{ConnectFailure, ConnectionState, ConnectionStatus, LoginDemand, LoginFailure};
 use ora_remote_operations::{Availability, OperationEvent, OperationState};
 use ora_remote_protocol::CommandMode;
-use ora_remote_tools::{CallRefusal, CallReport};
+use ora_remote_tools::{CallRefusal, CallReport, SKILL_ID_ARGUMENT};
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 
@@ -80,7 +80,7 @@ fn cases() -> Vec<Case> {
 }
 
 /// Every tool that would do something, with arguments.
-fn calls() -> [(&'static str, Value, bool); 5] {
+fn calls() -> [(&'static str, Value, bool); 6] {
     [
         ("remote_read", json!({ "path": "a.txt" }), true),
         (
@@ -99,6 +99,11 @@ fn calls() -> [(&'static str, Value, bool); 5] {
             false,
         ),
         ("remote_exec", json!({ "command": "touch b.txt" }), false),
+        (
+            "remote_load_skill",
+            json!({ SKILL_ID_ARGUMENT: "id-1" }),
+            true,
+        ),
     ]
 }
 
@@ -113,6 +118,7 @@ async fn each_state_of_the_connection_has_its_answer() -> TestResult {
     try_join_all(cases().into_iter().map(async |case| {
         let world = World::new()?;
         let agent = Agent::of(&world).await?;
+        agent.shelf.install("id-1", "notes", "text")?;
         world.show_status(ConnectionStatus {
             state: case.state,
             by_person: case.by_person,

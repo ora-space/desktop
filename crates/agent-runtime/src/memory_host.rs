@@ -363,7 +363,7 @@ impl SkillCatalogSource for NoSkillCatalog {
         0
     }
 
-    fn extra_read_roots(&self) -> Vec<PathBuf> {
+    fn extra_read_roots(&self, _workspace_id: &WorkspaceId) -> Vec<PathBuf> {
         Vec::new()
     }
 }
@@ -382,6 +382,9 @@ mod tests {
                 .expect("NoSkillCatalog never fails"),
             SkillCatalogSnapshot::default()
         );
-        assert_eq!(catalog.extra_read_roots(), Vec::<PathBuf>::new());
+        assert_eq!(
+            catalog.extra_read_roots(&ora_domain::WorkspaceId::new("workspace")),
+            Vec::<PathBuf>::new()
+        );
     }
 }

@@ -13,3 +13,6 @@ mod news;
 mod offline;
 mod protocol;
 mod reports;
+mod shelf;
+mod skills;
+mod uploads;

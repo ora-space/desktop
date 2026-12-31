@@ -132,6 +132,7 @@ export const tauriCommands = {
   listScheduledRunArtifacts: "list_scheduled_run_artifacts",
   listScheduledTaskHistory: "list_scheduled_task_history",
   listScheduledTasks: "list_scheduled_tasks",
+  listServerSkillExclusions: "list_server_skill_exclusions",
   listSessions: "list_sessions",
   listSkills: "list_skills",
   listTasks: "list_tasks",

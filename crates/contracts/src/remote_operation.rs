@@ -6,6 +6,8 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::ServerSkillExclusion;
+
 /// Metadata key of the tool call a [`RemoteCall`] belongs to.
 pub const REMOTE_CALL_META_KEY: &str = "ora/remote-call";
 /// Metadata key set to `true` on a call of an agent's own tool, which acted on this computer.
@@ -27,6 +29,7 @@ pub enum RemoteTool {
     Exec,
     Wait,
     Stop,
+    LoadSkill,
 }
 
 /// A call of one of Ora's tools for a project on a server.
@@ -39,10 +42,81 @@ pub struct RemoteCall {
     pub server: String,
     /// The write or command the call has begun, as it was when the call returned.
     pub operation: Option<RemoteOperation>,
+    /// The skill, for a call that loads one. Histories from before there were such calls lack it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub skill: Option<RemoteSkill>,
     /// Why nothing was executed, if no operation was begun.
     pub refusal: Option<RemoteRefusal>,
     /// The call only looked after an earlier operation and is shown on the card of that one.
     pub belongs_to: Option<String>,
+}
+
+/// A skill of this computer that an agent wanted on the server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub struct RemoteSkill {
+    pub id: String,
+    /// `None` if there is no such skill.
+    pub name: Option<String>,
+    pub state: RemoteSkillState,
+}
+
+/// The latest about one call that loads a skill. Its upload may outlast the turn it began in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub struct RemoteSkillLoad {
+    /// The tool call whose card shows it.
+    pub call_id: String,
+    pub skill: RemoteSkill,
+    pub refusal: Option<RemoteRefusal>,
+}
+
+/// How far the loading of a skill got.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export_to = "remote-operation.ts")]
+pub enum RemoteSkillState {
+    /// Being uploaded, even if the call has returned.
+    Loading {
+        /// Only while somebody can still see it move, so histories lack it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        progress: Option<RemoteUploadProgress>,
+    },
+    Ready {
+        /// Where the skill is on the server.
+        directory: String,
+    },
+    /// It is not installed any more.
+    Removed,
+    /// Ora does not offer it for projects on a server.
+    NotOffered { reason: ServerSkillExclusion },
+    /// Its files could not be read on this computer.
+    Unreadable { detail: String },
+    UploadFailed {
+        /// What the server said.
+        detail: String,
+    },
+    /// The refusal of the call says why.
+    NotLoaded,
+}
+
+/// How much of a skill's files the server has got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub struct RemoteUploadProgress {
+    #[ts(type = "number")]
+    pub sent_bytes: u64,
+    #[ts(type = "number")]
+    pub total_bytes: u64,
 }
 
 /// Why a call was not executed at all.
@@ -296,6 +370,8 @@ pub struct ListRemoteOperationsResponse {
     /// Commands whose call was answered before they had ended, so that the agent went on without
     /// them. This is not kept when Ora ends.
     pub handed_over: Vec<String>,
+    /// Every skill the agent has loaded since Ora started, in no particular order.
+    pub skill_loads: Vec<RemoteSkillLoad>,
     /// The agent has results to get but does not go on until the user writes or says so.
     pub waits_for_user: bool,
 }
@@ -422,6 +498,10 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     RemoteTool::export(config)?;
     RemoteRefusal::export(config)?;
     RemoteCall::export(config)?;
+    RemoteSkill::export(config)?;
+    RemoteSkillLoad::export(config)?;
+    RemoteUploadProgress::export(config)?;
+    RemoteSkillState::export(config)?;
     RemoteOperation::export(config)?;
     RemoteOperationSubject::export(config)?;
     RemoteOperationState::export(config)?;

@@ -8,12 +8,18 @@ use agent_client_protocol_schema::v1::{
     ToolCallStatus, ToolCallUpdateFields, ToolKind,
 };
 use ora_agent_runtime::{HostCall, HostCallSink};
-use ora_contracts::{REMOTE_CALL_META_KEY, RemoteCall, RemoteRefusal, RemoteTool};
+use ora_contracts::{
+    REMOTE_CALL_META_KEY, RemoteCall, RemoteRefusal, RemoteSkill, RemoteSkillLoad,
+    RemoteSkillState, RemoteTool, RemoteUploadProgress,
+};
 use ora_remote_operations::{Operation, OperationState, Outcome};
 use ora_remote_protocol::{EndStatus, OperationId, WriteReceipt};
-use ora_remote_tools::{CallId, CallRefusal, CallReport, CallSubject, Tool};
+use ora_remote_tools::{
+    CallId, CallRefusal, CallReport, CallSubject, SkillLoadState, Tool, UploadProgress,
+};
 
 use super::operation_view::operation_view;
+use crate::server_skills::exclusion;
 
 /// The cards of one turn.
 pub(super) struct TurnCards {
@@ -38,11 +44,24 @@ impl TurnCards {
         }
     }
 
-    pub(super) fn show(&self, report: &CallReport) {
+    /// Returns what clients can ask for later if the call loads a skill. How far an upload is only
+    /// matters while somebody looks, so it does not go to the card, which is kept.
+    pub(super) fn show(&self, report: &CallReport) -> Option<RemoteSkillLoad> {
         let (id, named_by_agent) = match &report.id {
             CallId::Agent(id) => (id.clone(), true),
             CallId::Own(id) => (format!("ora-call-{id}"), false),
         };
+        let load = skill(report).map(|skill| RemoteSkillLoad {
+            call_id: id.clone(),
+            skill,
+            refusal: refusal(report),
+        });
+        if matches!(
+            report.skill.as_ref().map(|load| &load.state),
+            Some(SkillLoadState::Loading(Some(_)))
+        ) {
+            return load;
+        }
         let card = Card {
             id: ToolCallId::new(id),
             named_by_agent,
@@ -59,7 +78,7 @@ impl TurnCards {
                 report.operation.as_ref(),
                 /*belongs_to*/ None,
             ));
-            return;
+            return load;
         };
         // Waiting and stopping are not shown on their own, only what they found out.
         self.sink.show(card.fill(
@@ -68,9 +87,7 @@ impl TurnCards {
             /*operation*/ None,
             Some(id.clone()),
         ));
-        let Some(operation) = &report.operation else {
-            return;
-        };
+        let operation = report.operation.as_ref()?;
         let original = self.cards().get(&operation.id).cloned();
         if let Some(original) = original {
             let fields = ToolCallUpdateFields::new()
@@ -83,6 +100,7 @@ impl TurnCards {
                 /*belongs_to*/ None,
             ));
         }
+        None
     }
 
     fn cards(&self) -> std::sync::MutexGuard<'_, HashMap<OperationId, Card>> {
@@ -100,20 +118,12 @@ impl Card {
         operation: Option<&Operation>,
         belongs_to: Option<String>,
     ) -> HostCall {
-        let refusal = report.end.as_ref().and_then(|end| end.refusal);
         let call = RemoteCall {
             tool: remote_tool(self.tool),
             server: self.server,
             operation: operation.map(operation_view),
-            refusal: refusal
-                .filter(|_| operation.is_none())
-                .map(|refusal| match refusal {
-                    CallRefusal::Disconnected => RemoteRefusal::Disconnected,
-                    CallRefusal::Checking => RemoteRefusal::Checking,
-                    CallRefusal::UnknownOutcomes => RemoteRefusal::UnknownOutcomes,
-                    CallRefusal::Stopped => RemoteRefusal::Stopped,
-                    CallRefusal::Rejected => RemoteRefusal::Rejected,
-                }),
+            skill: skill(report),
+            refusal: refusal(report).filter(|_| operation.is_none()),
             belongs_to,
         };
         let mut meta = Meta::new();
@@ -125,8 +135,25 @@ impl Card {
             named_by_agent: self.named_by_agent,
             fields,
             meta,
+            outlives_turn: is_loading(report),
         }
     }
+}
+
+fn refusal(report: &CallReport) -> Option<RemoteRefusal> {
+    Some(match report.end.as_ref()?.refusal? {
+        CallRefusal::Disconnected => RemoteRefusal::Disconnected,
+        CallRefusal::Checking => RemoteRefusal::Checking,
+        CallRefusal::UnknownOutcomes => RemoteRefusal::UnknownOutcomes,
+        CallRefusal::Stopped => RemoteRefusal::Stopped,
+        CallRefusal::Rejected => RemoteRefusal::Rejected,
+    })
+}
+
+/// The call may have returned already, but its upload goes on.
+fn is_loading(report: &CallReport) -> bool {
+    let state = report.skill.as_ref().map(|load| &load.state);
+    matches!(state, Some(SkillLoadState::Loading(_)))
 }
 
 pub(super) fn remote_tool(tool: Tool) -> RemoteTool {
@@ -138,7 +165,40 @@ pub(super) fn remote_tool(tool: Tool) -> RemoteTool {
         Tool::Exec => RemoteTool::Exec,
         Tool::Wait => RemoteTool::Wait,
         Tool::Stop => RemoteTool::Stop,
+        Tool::LoadSkill => RemoteTool::LoadSkill,
     }
+}
+
+fn skill(report: &CallReport) -> Option<RemoteSkill> {
+    let (CallSubject::Skill { id }, Some(load)) = (&report.subject, &report.skill) else {
+        return None;
+    };
+    Some(RemoteSkill {
+        id: id.clone(),
+        name: load.name.clone(),
+        state: match &load.state {
+            SkillLoadState::Loading(progress) => RemoteSkillState::Loading {
+                progress: progress.map(|UploadProgress { sent, total }| RemoteUploadProgress {
+                    sent_bytes: sent,
+                    total_bytes: total,
+                }),
+            },
+            SkillLoadState::Ready { directory } => RemoteSkillState::Ready {
+                directory: directory.as_str().to_owned(),
+            },
+            SkillLoadState::Removed => RemoteSkillState::Removed,
+            SkillLoadState::Unsuited(reason) => RemoteSkillState::NotOffered {
+                reason: exclusion(reason),
+            },
+            SkillLoadState::Unreadable { detail } => RemoteSkillState::Unreadable {
+                detail: detail.clone(),
+            },
+            SkillLoadState::UploadFailed { detail } => RemoteSkillState::UploadFailed {
+                detail: detail.clone(),
+            },
+            SkillLoadState::NotLoaded => RemoteSkillState::NotLoaded,
+        },
+    })
 }
 
 fn fields(report: &CallReport) -> ToolCallUpdateFields {
@@ -147,13 +207,18 @@ fn fields(report: &CallReport) -> ToolCallUpdateFields {
         Tool::Search => ToolKind::Search,
         Tool::Edit | Tool::Write => ToolKind::Edit,
         Tool::Exec | Tool::Stop => ToolKind::Execute,
-        Tool::Wait => ToolKind::Read,
+        Tool::Wait | Tool::LoadSkill => ToolKind::Read,
     };
     let title = match &report.subject {
         CallSubject::File { path } => path.clone(),
         CallSubject::Search { pattern, .. } => pattern.clone(),
         CallSubject::Command { command, .. } => command.clone(),
         CallSubject::Operation { id } => id.clone(),
+        CallSubject::Skill { id } => report
+            .skill
+            .as_ref()
+            .and_then(|skill| skill.name.clone())
+            .unwrap_or_else(|| id.clone()),
     };
     ToolCallUpdateFields::new()
         .title(title)
@@ -199,7 +264,9 @@ fn locations(report: &CallReport) -> Vec<ToolCallLocation> {
         CallSubject::File { path } | CallSubject::Search { path, .. } => {
             vec![ToolCallLocation::new(path)]
         }
-        CallSubject::Command { .. } | CallSubject::Operation { .. } => Vec::new(),
+        CallSubject::Command { .. } | CallSubject::Operation { .. } | CallSubject::Skill { .. } => {
+            Vec::new()
+        }
     }
 }
 
@@ -212,12 +279,20 @@ fn content(report: &CallReport) -> Vec<ToolCallContent> {
         let diff = Diff::new(receipt.real_path.as_str(), change.added.clone()).old_text(old);
         return vec![ToolCallContent::Diff(diff)];
     }
-    // What the agent is told about these reasons is not meant for the user, who gets a short one.
-    let text = report
-        .end
-        .as_ref()
-        .filter(|end| matches!(end.refusal, None | Some(CallRefusal::Rejected)))
-        .map(|end| end.text.as_str());
+    let text = match report.skill.as_ref().map(|skill| &skill.state) {
+        // The text of the skill is for the agent.
+        Some(SkillLoadState::Ready { directory }) => Some(directory.as_str()),
+        Some(SkillLoadState::Unreadable { detail } | SkillLoadState::UploadFailed { detail }) => {
+            Some(detail.as_str())
+        }
+        // What the agent is told about these reasons is not meant for the user, who gets a short
+        // one.
+        _ => report
+            .end
+            .as_ref()
+            .filter(|end| matches!(end.refusal, None | Some(CallRefusal::Rejected)))
+            .map(|end| end.text.as_str()),
+    };
     text.filter(|text| !text.is_empty())
         .map(|text| {
             ToolCallContent::Content(Content::new(ContentBlock::Text(TextContent::new(text))))

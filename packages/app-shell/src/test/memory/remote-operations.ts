@@ -98,6 +98,7 @@ export function createRemoteOperationMemory(): RemoteOperationMemoryState {
       server: "server-b",
       operations: [],
       handedOver: [],
+      skillLoads: [],
       untoldUnknown: [],
       checkProblem: null,
       instructionsProblem: null,

@@ -28,8 +28,9 @@ use crate::instructions::{InstructionsProblem, LOOK_TIME, Room};
 use crate::news::{News, Occasion, Owed};
 use crate::report::{Reporter, Reports};
 use crate::sessions::{Desk, Endpoint, SessionSpec, Sessions};
+use crate::skills::Uploads;
 use crate::wording::Place;
-use crate::{Servers, wording};
+use crate::{Servers, Skills, wording};
 
 /// Protocol versions with the message forms used here, the newest first.
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
@@ -51,9 +52,10 @@ struct Host<S> {
     servers: Arc<S>,
     operations: RemoteOperations,
     sessions: Sessions,
+    uploads: Arc<Uploads>,
 }
 
-impl<S: Servers> ToolServer<S> {
+impl<S: Servers + Skills> ToolServer<S> {
     /// Starts listening on a free port that only this computer can reach.
     pub async fn start(servers: S, operations: RemoteOperations) -> io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
@@ -63,6 +65,7 @@ impl<S: Servers> ToolServer<S> {
             servers: Arc::new(servers),
             operations,
             sessions: Sessions::default(),
+            uploads: Arc::default(),
         });
         let router = Router::new()
             .route("/mcp", post(receive::<S>))
@@ -205,7 +208,7 @@ struct Message {
     params: Value,
 }
 
-async fn receive<S: Servers>(
+async fn receive<S: Servers + Skills>(
     State(host): State<Arc<Host<S>>>,
     headers: HeaderMap,
     body: Bytes,
@@ -255,7 +258,7 @@ async fn receive<S: Servers>(
     .into_response()
 }
 
-impl<S: Servers> Host<S> {
+impl<S: Servers + Skills> Host<S> {
     async fn place(&self, connection: &RemoteConnectionId) -> Place {
         Place::of(self.servers.as_ref(), &self.operations, connection).await
     }
@@ -298,6 +301,7 @@ impl<S: Servers> Host<S> {
             self.operations.clone(),
             Arc::clone(&desk),
             reporter,
+            Arc::clone(&self.uploads),
         );
         // An agent that hangs up ends this function, but not what it asked for.
         let running = tokio::spawn(call.run(tool, arguments));

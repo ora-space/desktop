@@ -36,6 +36,7 @@ import {
   useFilesAfterRemoteWork,
   useRemoteOperations,
 } from "../../state/hooks/use-remote-operations";
+import { useServerSkillExclusions } from "../../state/hooks/use-skills";
 import { useSteering } from "./use-steering";
 import { ChatView } from "../chat/chat-view";
 import { BranchBar } from "../chat/branch-bar";
@@ -49,6 +50,7 @@ import {
   shouldShowSessionUsage,
 } from "../chat/session-usage-surface";
 import { withLatestOperations } from "../chat/latest-operations";
+import { withLatestSkills } from "../chat/latest-skills";
 import { useDiscoveredCommands } from "../chat/use-discovered-commands";
 import { OperationsUnconfirmed } from "../chat/operation-notes";
 import { BackgroundTasksContext, isUnconfirmed } from "./background-tasks";
@@ -358,6 +360,7 @@ export function WorkspaceChatPane({
   const tasksPanel = useContext(BackgroundTasksContext);
   useFilesAfterRemoteWork(remoteWork?.operations, projectId);
   const remoteOperations = remoteWork?.operations ?? NO_OPERATIONS;
+  const skillLoads = remoteWork?.skillLoads;
   const serverName = remoteWork?.server ?? remote?.connection?.name ?? "";
   const problems = [
     remoteWork?.checkProblem &&
@@ -378,8 +381,12 @@ export function WorkspaceChatPane({
     remoteWork?.untoldUnknown.includes(operation.id),
   );
   const currentTurns = useMemo(
-    () => withLatestOperations(turns, remoteOperations),
-    [remoteOperations, turns],
+    () =>
+      withLatestSkills(
+        withLatestOperations(turns, remoteOperations),
+        skillLoads,
+      ),
+    [remoteOperations, skillLoads, turns],
   );
   // The host may have begun turns while nobody was listening to its announcements.
   const isLoaded = conversation?.isLoaded === true;
@@ -402,6 +409,7 @@ export function WorkspaceChatPane({
     conversation?.isLoaded !== true &&
     conversation?.error == null;
   const availableCommands = conversation?.availableCommands ?? null;
+  const skillExclusions = useServerSkillExclusions(remote !== null);
   const discoveredCommands = useDiscoveredCommands({
     sessionId,
     hasReport: availableCommands !== null,
@@ -537,6 +545,7 @@ export function WorkspaceChatPane({
             : (conversation?.pendingPermissions ?? [])
         }
         skills={skills}
+        skillExclusions={remote === null ? undefined : skillExclusions}
         roles={roles}
         availableCommands={availableCommands}
         discoveredCommands={discoveredCommands}

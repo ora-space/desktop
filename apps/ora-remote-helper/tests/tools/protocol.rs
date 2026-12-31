@@ -106,6 +106,7 @@ async fn the_tools_say_which_of_them_change_something() -> TestResult {
             ("remote_exec", false),
             ("remote_wait", true),
             ("remote_stop", false),
+            ("remote_load_skill", true),
         ]
     );
     Ok(())

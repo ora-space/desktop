@@ -68,6 +68,8 @@ import {
   visibleComposerActions,
   type ComposerAction,
   type ComposerActionGroup,
+  isExcludedAction,
+  type SkillExclusions,
 } from "./composer-actions";
 import { SelectedPluginsButton } from "./selected-plugins-button";
 import {
@@ -143,6 +145,8 @@ interface ComposerProps {
   placeholder?: string;
   autoFocus?: boolean;
   skills?: Skill[];
+  /** Only given for a project on a server, where some Skills cannot be used. */
+  skillExclusions?: SkillExclusions;
   roles?: Agent[];
   /** What the session's Agent reported; `null` while it has not. */
   availableCommands?: acp.AvailableCommand[] | null;
@@ -201,6 +205,7 @@ export function Composer({
   placeholder,
   autoFocus = false,
   skills = [],
+  skillExclusions,
   roles = [],
   availableCommands = [],
   discoveredCommands,
@@ -553,6 +558,7 @@ export function Composer({
     () =>
       buildComposerActions({
         skills,
+        skillExclusions,
         commands: presentableCommands(shownCommands ?? []),
         roles,
         plugins: composerPlugins,
@@ -568,7 +574,15 @@ export function Composer({
             : "chat.actionMenu.addImagesDescription",
         ),
       }),
-    [allowDocuments, shownCommands, composerPlugins, roles, skills, t],
+    [
+      allowDocuments,
+      shownCommands,
+      composerPlugins,
+      roles,
+      skillExclusions,
+      skills,
+      t,
+    ],
   );
   const filteredActions = useMemo(() => {
     if (plusQuery !== null)
@@ -642,6 +656,13 @@ export function Composer({
         !slashQuery.includes("/")))
       ? t("chat.actionMenu.commandsPending")
       : undefined;
+  const menuNotices = [
+    // What the user is used to from work on the server itself is not in this list.
+    skillExclusions !== undefined && (plusMenuOpen || slashQuery !== null)
+      ? t("chat.actionMenu.serverSkills")
+      : undefined,
+    commandsPendingNotice,
+  ].filter((notice) => notice !== undefined);
   const showActionMenu =
     (plusMenuOpen ||
       (slashQuery !== null &&
@@ -1035,6 +1056,7 @@ export function Composer({
 
   /** Executes the selected palette action through its existing product data path. */
   const selectAction = (action: ComposerAction) => {
+    if (isExcludedAction(action)) return;
     switch (action.group) {
       case "files":
         insertFileMention(action.path, action.entryKind);
@@ -1521,8 +1543,9 @@ export function Composer({
           optionRefs={actionOptionRefs}
           status={fileMentionActive ? fileMenuStatus : "ready"}
           statusMessage={fileMentionActive ? fileMenuStatusMessage : undefined}
-          notice={commandsPendingNotice}
+          notices={menuNotices}
           truncated={fileMentions.truncated}
+          tellsMachines={skillExclusions !== undefined}
           filesPalette={fileMentionActive}
           selectionLocked={fileMentionActive && fileMentions.selectionLocked}
           onActiveIndexChange={(index) => {

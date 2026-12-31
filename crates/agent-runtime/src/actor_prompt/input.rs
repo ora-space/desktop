@@ -9,8 +9,8 @@ use super::*;
 pub(super) enum Next {
     /// From the provider, the client or the actor's own queue; `None` once the wait has expired.
     Input(Option<ActiveInput>),
-    /// The host reported a call of one of its own tools.
-    HostCall(crate::host_calls::HostCall),
+    /// The host reported a call of one of its own tools, in this turn or after an earlier one.
+    HostCall(crate::host_calls::Arrival),
 }
 
 impl<H: AgentRuntimeHost> RuntimeActor<H> {

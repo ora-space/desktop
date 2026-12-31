@@ -104,6 +104,10 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             }
                             continue;
                         }
+                        arrival = self.host_tools.calls.next() => {
+                            self.record_late_call(arrival.into_call());
+                            continue;
+                        }
                     }
                 }
                 None => tokio::select! {
@@ -126,6 +130,10 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         continue;
                     }
                     command = self.commands.recv() => command,
+                    arrival = self.host_tools.calls.next() => {
+                        self.record_late_call(arrival.into_call());
+                        continue;
+                    }
                 },
             };
             if matches!(command, None | Some(RuntimeCommand::Stop { .. })) {

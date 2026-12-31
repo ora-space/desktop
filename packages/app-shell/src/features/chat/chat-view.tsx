@@ -11,6 +11,7 @@ import { GuidanceNotice } from "./steering";
 import type { QueueTarget } from "@ora/chat";
 import { FollowUpList } from "./follow-up-list";
 import { Composer } from "./composer";
+import type { SkillExclusions } from "./composer-actions";
 import { LandingHeading } from "./empty-state";
 import { MessageList } from "./message-list";
 import type { ConversationNavigationPresentation } from "./conversation-navigator";
@@ -124,6 +125,7 @@ interface ChatViewProps {
    */
   sendDisabledHint?: string;
   skills?: Skill[];
+  skillExclusions?: SkillExclusions;
   roles?: Agent[];
   /** `null`, also when omitted, while the Agent has not reported its commands. */
   availableCommands?: acp.AvailableCommand[] | null;
@@ -188,6 +190,7 @@ export function ChatView({
   disabledHint,
   sendDisabledHint,
   skills = [],
+  skillExclusions,
   roles = [],
   availableCommands = null,
   discoveredCommands,
@@ -583,6 +586,7 @@ export function ChatView({
                   discoveryScope={discoveryScope}
                   sendDisabledHint={sendDisabledHint}
                   skills={skills}
+                  skillExclusions={skillExclusions}
                   roles={roles}
                   availableCommands={availableCommands}
                   discoveredCommands={discoveredCommands}

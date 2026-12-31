@@ -38,6 +38,14 @@ pub(super) const ENDPOINTS: &[FrontendEndpoint] = &[
         response_mode: FrontendResponseMode::Unary,
     },
     FrontendEndpoint {
+        operation_name: "listServerSkillExclusions",
+        namespace: NAMESPACE,
+        member_name: "serverExclusions",
+        request_type: "ListServerSkillExclusionsRequest",
+        response_type: "ListServerSkillExclusionsResponse",
+        response_mode: FrontendResponseMode::Unary,
+    },
+    FrontendEndpoint {
         operation_name: "updateSkill",
         namespace: NAMESPACE,
         member_name: "update",

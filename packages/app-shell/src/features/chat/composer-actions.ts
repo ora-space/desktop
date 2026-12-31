@@ -1,7 +1,12 @@
 import type * as acp from "@agentclientprotocol/sdk";
-import type { Agent, Skill } from "@ora/contracts";
+import type { Agent, ServerSkillExclusion, Skill } from "@ora/contracts";
 import type { PluginEntry } from "../settings/plugin-catalog";
 import { availableSkills } from "../../state/hooks/use-skills";
+
+/** Why Skills cannot be used for projects on a server, by Skill id. */
+export type SkillExclusions = Readonly<
+  Record<string, ServerSkillExclusion | undefined>
+>;
 
 export type ComposerActionGroup =
   "files" | "skills" | "commands" | "roles" | "plugins" | "actions";
@@ -22,6 +27,8 @@ export type ComposerAction =
       label: string;
       description: string;
       skill: Skill;
+      /** Why it cannot be picked in a project on a server. */
+      exclusion?: ServerSkillExclusion;
     }
   | {
       id: string;
@@ -68,6 +75,7 @@ export const MAX_COMPOSER_FILE_ACTIONS = 12;
 /** Builds searchable actions from provider capabilities, Ora's configured skills and roles, and the plugin catalog. */
 export function buildComposerActions({
   skills,
+  skillExclusions = {},
   commands,
   roles,
   plugins,
@@ -78,6 +86,8 @@ export function buildComposerActions({
   attachmentDescription,
 }: {
   skills: Skill[];
+  /** Reasons by Skill id. */
+  skillExclusions?: SkillExclusions;
   commands: acp.AvailableCommand[];
   roles: Agent[];
   plugins: PluginEntry[];
@@ -88,13 +98,7 @@ export function buildComposerActions({
   attachmentDescription: string;
 }): ComposerAction[] {
   return [
-    ...availableSkills(skills).map((skill): ComposerAction => ({
-      id: `skill:${skill.id}`,
-      group: "skills",
-      label: skill.name,
-      description: skill.description,
-      skill,
-    })),
+    ...skillActions(availableSkills(skills), skillExclusions),
     ...commands.map((command): ComposerAction => ({
       id: `command:${command.name}`,
       group: "commands",
@@ -129,6 +133,30 @@ export function buildComposerActions({
         ]
       : []),
   ];
+}
+
+/** Those that can be picked come first, so that the others never hide them behind "show more". */
+function skillActions(
+  skills: Skill[],
+  exclusions: SkillExclusions,
+): ComposerAction[] {
+  const actions = skills.map((skill) => ({
+    id: `skill:${skill.id}`,
+    group: "skills" as const,
+    label: skill.name,
+    description: skill.description,
+    skill,
+    exclusion: exclusions[skill.id],
+  }));
+  return [
+    ...actions.filter(({ exclusion }) => exclusion === undefined),
+    ...actions.filter(({ exclusion }) => exclusion !== undefined),
+  ];
+}
+
+/** Whether the action is only shown to say why it is not available. */
+export function isExcludedAction(action: ComposerAction): boolean {
+  return action.group === "skills" && action.exclusion !== undefined;
 }
 
 /** One @-palette row: a workspace file or directory path. */

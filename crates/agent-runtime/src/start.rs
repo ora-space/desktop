@@ -556,7 +556,7 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
         }
     };
     let extra_read_roots = if connection.additional_directories_supported {
-        skill_catalog.extra_read_roots()
+        skill_catalog.extra_read_roots(workspace_id)
     } else {
         Vec::new()
     };
