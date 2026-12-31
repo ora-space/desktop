@@ -380,3 +380,111 @@ test("a sent message is recognized in the record by its number", async () => {
   await state.followTurns("s");
   assert.deepEqual(session.said, [["build it", "it runs", ""]]);
 });
+
+/** A session with a turn of the user's under way, as its pane has it while it follows Ora's turns. */
+function underWay(follows: boolean) {
+  const session = new Session();
+  const state = session.store.getState();
+  state.initializeSession("s");
+  session.now = 10;
+  const sent: string[] = [];
+  let end = () => {};
+  const ending = new Promise<void>((resolve) => (end = resolve));
+  let text = "build it";
+  session.answer = async function* (messageId) {
+    const [number, first] = [messageId, sent.length === 0];
+    sent.push(text);
+    yield {
+      type: "prompt_accepted",
+      turnId: number,
+      handoffSettled: false,
+      queueSafe: true,
+    };
+    if (first) await ending;
+    yield { type: "completed", stopReason: "end_turn" };
+  };
+  const done = state.sendMessage({ oraSessionId: "s", text });
+  // The pane asks as soon as the conversation has its session, which is while the turn runs.
+  if (follows) void state.followTurns("s");
+  text = "then test it";
+  const queued = () =>
+    state.enqueue("s", "then test it", {
+      identity: "original",
+      ready: () => true,
+    });
+  const queue = () => session.store.getState().queues["s"];
+  return { session, state, sent, end, done, queued, queue };
+}
+
+for (const follows of [true, false])
+  test(`the next message goes out when a turn ends${follows ? " in a session that follows Ora's turns" : ""}`, async () => {
+    const { session, sent, end, done, queued, queue } = underWay(follows);
+    await settled(() => session.shown.isResponding);
+    assert.equal(queued(), true);
+    end();
+    await done;
+    await settled(() => sent.length === 2 && queue() === undefined);
+    assert.deepEqual(sent, ["build it", "then test it"]);
+    await settled(() => !session.shown.isResponding);
+    assert.equal(session.reads, follows ? 1 : 0);
+    assert.deepEqual(
+      session.said.map(([words]) => words),
+      ["build it", "then test it"],
+    );
+  });
+
+test("a turn that Ora began is shown to its end before the next message goes out", async () => {
+  const { session, state, sent, end, done, queued, queue } = underWay(true);
+  await settled(() => session.shown.isResponding);
+  assert.equal(queued(), true);
+  let finish = () => {};
+  const finished = new Promise<void>((resolve) => (finish = resolve));
+  session.live = (async function* () {
+    yield chunk("user_message_chunk", "it ended", 20, NEWS);
+    yield chunk("agent_message_chunk", "I see", 21);
+    await finished;
+    yield ended(23);
+    yield COMPLETED;
+  })();
+  // Ora announces its own turn while the user's is still running.
+  await state.followTurns("s");
+  end();
+  await done;
+  await settled(() => session.said[1]?.[2] === "I see");
+  // Ora's turn has the session: the message waits for it and is neither sent nor set aside.
+  assert.deepEqual(sent, ["build it"]);
+  assert.equal(queue()?.paused, false);
+  assert.equal(queue()?.items.length, 1);
+  finish();
+  await settled(() => sent.length === 2 && queue() === undefined);
+  await settled(() => !session.shown.isResponding);
+  assert.deepEqual(
+    session.said.map(([words, notes]) => words || notes),
+    ["build it", "it ended", "then test it"],
+  );
+});
+
+for (const [how, turnEnd] of [
+  ["was cancelled", { type: "turn_ended", stopReason: "cancelled" }],
+  ["could not be read to its end", undefined],
+] as const)
+  test(`the next message is set aside when the turn that Ora began ${how}`, async () => {
+    const { session, state, sent, end, done, queued, queue } = underWay(true);
+    await settled(() => session.shown.isResponding);
+    assert.equal(queued(), true);
+    session.live = (async function* () {
+      yield chunk("user_message_chunk", "it ended", 20, NEWS);
+      if (turnEnd === undefined) throw new Error("connection lost");
+      yield turnEnd;
+      yield COMPLETED;
+    })();
+    await state.followTurns("s");
+    end();
+    await done;
+    await settled(() => queue()?.paused === true);
+    assert.deepEqual(sent, ["build it"]);
+    assert.equal(queue()?.items.length, 1);
+    // Sending it is then the user's to ask for, as after any turn that did not end normally.
+    state.resumeQueue("s", { identity: "original", ready: () => true });
+    await settled(() => sent.length === 2 && queue() === undefined);
+  });
