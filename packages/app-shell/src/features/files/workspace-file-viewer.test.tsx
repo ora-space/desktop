@@ -39,6 +39,40 @@ const mockViewportSize = (height: number) => {
 };
 
 describe("WorkspaceFileViewer", () => {
+  it.each([
+    ["app.py", "def greet(): return 42"],
+    ["app.rb", "def greet; 42; end"],
+    ["Main.java", "public class Main {}"],
+    ["Main.cs", "public class Main {}"],
+    ["main.go", "package main"],
+    ["main.rs", "fn main() {}"],
+    ["index.ts", "const count: number = 1"],
+    ["index.cjs", "const count = 1"],
+    ["build.sh", 'echo "hello"'],
+    ["build.ps1", 'Write-Host "hello"'],
+    ["query.sql", "SELECT 42"],
+    ["index.html", "<strong>hello</strong>"],
+    ["data.json", '{"count": 42}'],
+    ["README.md", "# Hello"],
+  ])("renders %s with light and dark Shiki tokens", async (path, content) => {
+    const { container } = render(
+      <WorkspaceFileViewer path={path} content={content} target={null} />,
+    );
+    await waitFor(
+      () => {
+        const tokens = Array.from(
+          container.querySelectorAll<HTMLElement>(".shiki-token"),
+        );
+        expect(tokens.map((token) => token.textContent).join("")).toBe(content);
+        for (const token of tokens) {
+          expect(token.style.color).toBeTruthy();
+          expect(token.style.getPropertyValue("--shiki-dark")).toBeTruthy();
+        }
+      },
+      { timeout: 5000 },
+    );
+  });
+
   it("converts UTF-8 byte columns before locating a browser string index", () => {
     expect(utf8ByteColumnToStringIndex("α main", 4)).toBe(2);
   });
@@ -54,8 +88,11 @@ describe("WorkspaceFileViewer", () => {
       />,
     );
 
-    await waitFor(() => expect(screen.getByText("main")).toBeInTheDocument());
-    expect(screen.getByText("main").tagName).toBe("MARK");
+    await waitFor(() => {
+      const match = screen.getByText("main").closest("mark");
+      expect(match?.textContent).toBe("main");
+      expect(match?.querySelector(".shiki-token")).not.toBeNull();
+    });
     expect(
       screen.getByText("main").closest("[aria-current=location]"),
     ).not.toBeNull();

@@ -21,11 +21,13 @@ import {
   IconPhoto,
   IconSettings,
 } from "@tabler/icons-react";
+import { bundledLanguages } from "shiki/langs";
+import type { BundledLanguage } from "shiki";
 
 export interface WorkspaceFileVisual {
   Icon: typeof IconFileCode;
   iconClassName: string;
-  language: string;
+  language: BundledLanguage | "text";
   label: string;
 }
 
@@ -252,6 +254,22 @@ const CODE_FILENAMES = new Map<string, WorkspaceFileVisual>([
   ],
 ]);
 
+// Only file suffixes that aren't themselves Shiki ids or aliases.
+const extensionAliases = new Map<string, BundledLanguage>([
+  ["cxx", "cpp"],
+  ["hxx", "cpp"],
+  ["m", "objective-c"],
+  ["mm", "objective-cpp"],
+  ["pl", "perl"],
+  ["ex", "elixir"],
+  ["exs", "elixir"],
+  ["sol", "solidity"],
+]);
+
+function isBundledLanguage(id: string): id is BundledLanguage {
+  return Object.hasOwn(bundledLanguages, id);
+}
+
 /** Returns the shared icon, color, label, and Shiki language for a workspace path. */
 // eslint-disable-next-line react-refresh/only-export-components
 export function workspaceFileVisual(path: string): WorkspaceFileVisual {
@@ -271,10 +289,15 @@ export function workspaceFileVisual(path: string): WorkspaceFileVisual {
       label: extension.toUpperCase(),
     };
   }
-  return (
-    VISUALS_BY_EXTENSION[extension] ??
-    (extension === "" ? DEFAULT_VISUAL : CODE_VISUAL)
-  );
+  if (extension === "") return DEFAULT_VISUAL;
+  if (["markdown", "mdown", "mkd", "mkdn", "mdwn"].includes(extension))
+    return VISUALS_BY_EXTENSION.md;
+  if (Object.hasOwn(VISUALS_BY_EXTENSION, extension))
+    return VISUALS_BY_EXTENSION[extension];
+  const language = extensionAliases.get(extension) ?? extension;
+  return isBundledLanguage(language)
+    ? { ...CODE_VISUAL, language, label: extension.toUpperCase() }
+    : CODE_VISUAL;
 }
 
 /** Renders the compact file-type glyph used by explorer and search rows. */

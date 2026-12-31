@@ -1,3 +1,5 @@
+export const MAX_HIGHLIGHT_BYTES = 512 * 1024;
+
 /** Browser default tab advance inside `<pre>` (CSS `tab-size: 8`). */
 const TAB_COLUMNS = 8;
 
