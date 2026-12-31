@@ -318,13 +318,25 @@ fn supports_steering(response: &InitializeResponse) -> bool {
         .and_then(|value| value.get("supported"))
         .and_then(serde_json::Value::as_bool)
         == Some(true)
-        && response.agent_info.as_ref().is_some_and(|info| {
-            matches!(
-                (info.name.as_str(), info.version.as_str()),
-                ("@agentclientprotocol/codex-acp", "2.18.0")
-                    | ("@agentclientprotocol/claude-agent-acp", "0.89.0")
-            )
-        })
+        && response
+            .agent_info
+            .as_ref()
+            .is_some_and(|info| supports_follow_ups(&info.name, &info.version))
+}
+
+/// Gate by adapter identity and the stable release line whose terminal reasons were tested.
+/// New major versions must establish the same cancellation and failure semantics.
+fn supports_follow_ups(name: &str, version: &str) -> bool {
+    let Ok(actual) = semver::Version::parse(version) else {
+        return false;
+    };
+    let minimum = match name {
+        // 2.1.1 reports end_turn even for an upstream HTTP 400.
+        "@agentclientprotocol/codex-acp" => semver::Version::new(2, 18, 0),
+        "@agentclientprotocol/claude-agent-acp" => semver::Version::new(0, 89, 0),
+        _ => return false,
+    };
+    actual.pre.is_empty() && actual.major == minimum.major && actual >= minimum
 }
 
 #[cfg(test)]
@@ -337,6 +349,8 @@ mod steering_tests {
         for (name, version) in [
             ("@agentclientprotocol/codex-acp", "2.18.0"),
             ("@agentclientprotocol/claude-agent-acp", "0.89.0"),
+            ("@agentclientprotocol/claude-agent-acp", "0.113.0"),
+            ("@agentclientprotocol/claude-agent-acp", "0.120.1"),
         ] {
             let mut response = json!({"protocolVersion":1,"agentInfo":{"name":name,"version":version},"agentCapabilities":{}});
             let supports = |value: &serde_json::Value| {

@@ -44,46 +44,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             .unwrap_or_else(SessionFollowers::new);
         // An exit without a terminal provider response cannot prove remote work stopped.
         self.record_cleanup(operation_id, Err(runtime_unavailable()));
-        let Some(mut channel) = self.channel.take() else {
+        let Some(channel) = self.channel.take() else {
             // Nothing was sent, so no side of the turn can be credited with ending it.
             end_report.record(PromptEndCause::Unknown);
             followers.finish(StopReason::Cancelled);
             return;
         };
         let client = channel.connection.client.clone();
-        // Catch events that arrived after the previous operation ended but before this command
-        // was accepted. Setup updates in `pending_updates` are intentional and stay separate.
-        drain_idle_events(self, &mut channel).await;
-        if let Ok(control) = channel.controls.try_recv() {
-            match control {
-                SessionControl::QueueOverflow => {
-                    end_report.record(PromptEndCause::Unknown);
-                    let _ = end_report.send_terminal(
-                        &events,
-                        Err(session_event_overflow("session event queue overflowed")),
-                    );
-                    self.isolate_channel(channel).await;
-                    // A rebuild resend continues a recorded turn, which fails on Ora's side (D2).
-                    if attempt.skip_record {
-                        let failure = crate::turn_failure::internal_failure();
-                        self.end_turn_with(StopReason::Cancelled, None, Some(failure), false);
-                    }
-                    followers.finish(StopReason::Cancelled);
-                    return;
-                }
-                SessionControl::ConnectionLost(error) => {
-                    end_report.record(PromptEndCause::SessionCrashed);
-                    self.fail_prompt(&events, &end_report, error);
-                    // The Agent was lost before the rebuild resend of a recorded turn (D2).
-                    if attempt.skip_record {
-                        let failure = crate::turn_failure::agent_unavailable_failure();
-                        self.end_turn_with(StopReason::Cancelled, None, Some(failure), false);
-                    }
-                    followers.finish(StopReason::Cancelled);
-                    return;
-                }
-            }
-        }
         let Some(mut channel) = self
             .publish_pending_prompt_updates(channel, &mut followers, &events, &end_report, &attempt)
             .await
