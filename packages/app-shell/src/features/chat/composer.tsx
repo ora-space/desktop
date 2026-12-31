@@ -1,3 +1,4 @@
+import { DraftTargetDialog } from "./composer-context-bar";
 import { stripTaskCwdPrefix } from "../../lib/workspace-path";
 import { type NativeChatDrop, useOptionalPlatform } from "../../platform";
 import { usePdfDelivery } from "./use-pdf-delivery";
@@ -87,6 +88,7 @@ import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selecti
 import {
   DraftSendAbandonedError,
   failedSendSession,
+  firstSendRecoveryScope,
 } from "../../state/session-drafts";
 import {
   PLUGIN_CATALOG,
@@ -97,6 +99,7 @@ import {
 const EMPTY_PLUGIN_IDS: string[] = [];
 
 interface ComposerProps {
+  managed?: boolean;
   allowDocuments?: boolean;
   taskId?: string;
   /** Project checkout used for @ mentions when no task is selected yet. */
@@ -109,6 +112,7 @@ interface ComposerProps {
     skillPicks?: SkillPicks,
     files?: { summary: string; payload: string; userImageCount?: number },
   ) => void | Promise<void>;
+  onQueue?: (text: string) => boolean;
   onStop?: () => void;
   isResponding: boolean;
   /**
@@ -175,10 +179,12 @@ const SEND_HINT_PINNED_MS = 2_400;
  */
 export function Composer({
   allowDocuments = false,
+  managed,
   taskId,
   projectId,
   workspaceId,
   onSend,
+  onQueue,
   onStop,
   isResponding,
   isStreaming = false,
@@ -199,6 +205,7 @@ export function Composer({
   const [query, setQuery] = useState<ComposerQueryState>(EMPTY_COMPOSER_QUERY);
   const [selectedActionIndex, setSelectedActionIndex] = useState(0);
   const actionHighlightSourceRef = useRef<"keyboard" | "pointer">("keyboard");
+  const [choosing, setChoosing] = useState(false);
   const [menuDismissed, setMenuDismissed] = useState(false);
   const [plusQuery, setPlusQuery] = useState<string | null>(null);
   const plusMenuOpen = plusQuery !== null;
@@ -218,7 +225,7 @@ export function Composer({
   const conversationKey = useWorkspaceSelectionStore((state) =>
     conversationKeyFor(state.selection),
   );
-  const expired = useComposerInputStore(
+  const parkedDocumentsExpired = useComposerInputStore(
     (state) =>
       allowDocuments && state.byKey[conversationKey]?.documentsExpired === true,
   );
@@ -231,6 +238,29 @@ export function Composer({
   const selectedSessionId = useWorkspaceSelectionStore(
     (state) => state.selection.sessionId,
   );
+  // During model review the session owns the picker, while the original
+  // unaccepted draft still owns the input and attachment markers.
+  const reviewDraftId = useDraftSessionsStore((state) =>
+    selectedSessionId === null
+      ? undefined
+      : state.drafts.find((d) => d.modelReviewSessionId === selectedSessionId)
+          ?.id,
+  );
+  const contentDraftId = draftId ?? reviewDraftId;
+  // The composer park is cleared on submit. A crash before acceptance still
+  // leaves the durable intent, including its document marker.
+  const missingDraftDocuments = useDraftSessionsStore(
+    (state) =>
+      contentDraftId !== undefined &&
+      documents.length === 0 &&
+      state.drafts.some(
+        (draft) =>
+          draft.id === contentDraftId &&
+          !draft.sendInFlight &&
+          draft.retainedDocuments,
+      ),
+  );
+  const expired = parkedDocumentsExpired || missingDraftDocuments;
   const selectedPluginIds = useComposerPluginSelectionStore(
     (state) =>
       state.selectedIdsByConversation[conversationKey] ?? EMPTY_PLUGIN_IDS,
@@ -314,13 +344,13 @@ export function Composer({
         images,
         ...(parkedDoc !== undefined ? { doc: parkedDoc } : {}),
       });
-      if (draftId === null || selectedSessionId !== null) return;
-      useDraftSessionsStore.getState().updateContent(draftId, {
+      if (contentDraftId === undefined) return;
+      useDraftSessionsStore.getState().updateContent(contentDraftId, {
         text,
         ...(nextImages === undefined ? {} : { images: nextImages }),
       });
     },
-    [conversationKey, draftId, selectedSessionId],
+    [conversationKey, contentDraftId],
   );
 
   // TipTap's replaceText/clear emit onTextChange; skipping park writes there keeps
@@ -358,10 +388,10 @@ export function Composer({
     syncedSurfaceRef.current = conversationKey;
     const parked = useComposerInputStore.getState().byKey[conversationKey];
     const draft =
-      draftId !== null && selectedSessionId === null
+      contentDraftId !== undefined
         ? useDraftSessionsStore
             .getState()
-            .drafts.find((candidate) => candidate.id === draftId)
+            .drafts.find((candidate) => candidate.id === contentDraftId)
         : undefined;
     const text = parked !== undefined ? parked.text : (draft?.text ?? "");
     const images = parked !== undefined ? parked.images : (draft?.images ?? []);
@@ -423,10 +453,10 @@ export function Composer({
     const key = conversationKey;
     const parked = useComposerInputStore.getState().byKey[key];
     const draft =
-      draftId !== null && selectedSessionId === null
+      contentDraftId !== undefined
         ? useDraftSessionsStore
             .getState()
-            .drafts.find((candidate) => candidate.id === draftId)
+            .drafts.find((candidate) => candidate.id === contentDraftId)
         : undefined;
     const text =
       parked !== undefined
@@ -469,7 +499,7 @@ export function Composer({
         }
       }
     });
-  }, [applyComposerContent, conversationKey, draftId, selectedSessionId]);
+  }, [applyComposerContent, conversationKey, contentDraftId]);
 
   // Quotes insert here directly. A pending store that the composer re-read on
   // session switch / Strict Mode replayed chips the user had already deleted.
@@ -535,7 +565,21 @@ export function Composer({
     [allowDocuments, shownCommands, composerPlugins, roles, skills, t],
   );
   const filteredActions = useMemo(() => {
-    if (plusQuery !== null) return searchQuickActions(allActions, plusQuery);
+    if (plusQuery !== null)
+      return searchQuickActions(
+        draftId !== null && selectedSessionId === null
+          ? [
+              ...allActions,
+              {
+                group: "actions",
+                id: "action:choose-target",
+                label: t("chat.managed.chooseTarget"),
+                description: "",
+              },
+            ]
+          : allActions,
+        plusQuery,
+      );
     if (atQuery !== null) {
       // Loading/error/debounce clears paths so the menu never offers stale hits.
       return buildComposerFileActions(fileMentions.entries);
@@ -545,7 +589,16 @@ export function Composer({
       allActions.filter((action) => action.group !== "plugins"),
       slashQuery ?? "",
     );
-  }, [allActions, atQuery, fileMentions.entries, plusQuery, slashQuery]);
+  }, [
+    allActions,
+    atQuery,
+    fileMentions.entries,
+    plusQuery,
+    slashQuery,
+    draftId,
+    selectedSessionId,
+    t,
+  ]);
   const visibleActions = useMemo(
     () => visibleComposerActions(filteredActions, expandedGroups),
     [expandedGroups, filteredActions],
@@ -601,6 +654,8 @@ export function Composer({
   // While a turn is live the button is the stop control, so a send hint must
   // never attach to it even when the agent dropped out mid-turn.
   const sendBlocked = !isResponding && sendDisabledHint !== undefined;
+  const canQueue =
+    onQueue && !disabled && hasText && !readingImages && !sendDisabledHint;
   const canSend =
     (hasText || attachments.length > 0 || documents.length > 0) &&
     !expired &&
@@ -660,7 +715,39 @@ export function Composer({
     }, SEND_HINT_PINNED_MS);
   };
 
+  function containsFile(node?: JSONContent): boolean {
+    return node?.type === "composerFile" || !!node?.content?.some(containsFile);
+  }
+
   const submit = () => {
+    if (onQueue) {
+      if (!hasText && !attachments.length && !documents.length) return;
+      const text = editorRef.current?.getText().trim() ?? "";
+      if (
+        !canQueue ||
+        selectedPlugins.length ||
+        containsFile(editorRef.current?.getJSON()) ||
+        attachments.length ||
+        documents.length ||
+        editorRef.current?.getSkillPicks() ||
+        !onQueue(text)
+      ) {
+        setAttachmentError(sendDisabledHint ?? t("chat.queueInvalid"));
+        return;
+      }
+      submitGenerationRef.current += 1;
+      lastSubmitByConversationRef.current.set(
+        conversationKey,
+        submitGenerationRef.current,
+      );
+      applyComposerContent("", []);
+      setQuery(EMPTY_COMPOSER_QUERY);
+      setAttachmentError(null);
+      useComposerInputStore.getState().clear(conversationKey);
+      closeActionMenu();
+      editorRef.current?.focus();
+      return;
+    }
     // One gate for button and Enter alike: the editor forwards Enter even on an
     // empty document, which previously reached onSend("") and spent a fresh
     // handshake on a message nothing could deliver.
@@ -734,6 +821,7 @@ export function Composer({
     // sidebar title survives until attach replaces the row.
     useComposerInputStore.getState().clear(conversationKey);
     closeActionMenu();
+    editorRef.current?.focus();
     // If the send rejects while still on this surface, put the message back.
     // Abandoned sends (Stop / navigated away) already repark stores — restore the
     // reused composer UI only when we never left, so a later surface is not
@@ -749,11 +837,78 @@ export function Composer({
       try {
         await sendResult;
       } catch (error: unknown) {
+        const restoredDocuments = documents.map((item) =>
+          item.result?.pdf
+            ? {
+                ...item,
+                confirmed: false,
+                approvedTarget: undefined,
+              }
+            : item,
+        );
         const failedKey = failedSendSession(error) ?? sendConversationKey;
         const existing = useComposerInputStore.getState().byKey[failedKey];
+        const scope = firstSendRecoveryScope(error);
+        // A later submission can consume the managed intent and remove its
+        // draft. Keep the rejected input independent of that cleanup.
+        const recoveryId =
+          error instanceof DraftSendAbandonedError
+            ? error.recoveredDraftId
+            : scope && existing && composerInputHasContent(existing)
+              ? useDraftSessionsStore.getState().createRecoveryDraft(scope)
+              : undefined;
+        if (recoveryId) {
+          const key = "draft:" + recoveryId;
+          useDraftSessionsStore.getState().updateContent(recoveryId, {
+            text,
+            images: sentAttachments,
+            retainedDocuments: documents.length > 0,
+          });
+          const inputs = useComposerInputStore.getState();
+          const recovered = scope ? undefined : inputs.byKey[key];
+          inputs.setInput(key, {
+            ...(recovered ?? { text, images: sentAttachments }),
+            ...(sentDoc ? { doc: sentDoc } : {}),
+            ...(documents.length ? { documents: restoredDocuments } : {}),
+          });
+          if (scope?.projectId === null && sendDraftId) {
+            const original = inputs.byKey["draft:" + sendDraftId];
+            const drafts = useDraftSessionsStore.getState();
+            const row = drafts.drafts.find((d) => d.id === sendDraftId);
+            // The created session owns the next input. Remove only the stale
+            // first-send placeholder, never a draft reopened in the meantime.
+            if (
+              row &&
+              !row.modelReviewSessionId &&
+              !row.sendInFlight &&
+              useWorkspaceSelectionStore.getState().selection.draftId !==
+                sendDraftId &&
+              (!original || !composerInputHasContent(original))
+            )
+              drafts.remove(sendDraftId);
+          }
+          return;
+        }
+        // A background handshake can create a real version but require a
+        // different model. Restore only to that version, never the active chat.
+        if (
+          managed &&
+          failedKey !== sendConversationKey &&
+          !existing &&
+          useWorkspaceSelectionStore.getState().selection.sessionId !==
+            failedKey
+        ) {
+          useComposerInputStore.getState().setInput(failedKey, {
+            text,
+            images: sentAttachments,
+            ...(sentDoc === undefined ? {} : { doc: sentDoc }),
+          });
+        }
         // Check for newer input before restoring documents creates a fresh array.
         if (
-          isSelectedSkillRefusal(error) &&
+          (sendSessionId !== null ||
+            failedKey !== sendConversationKey ||
+            isSelectedSkillRefusal(error)) &&
           existing &&
           composerInputHasContent(existing)
         )
@@ -768,24 +923,16 @@ export function Composer({
           if (!parked?.documents?.length) {
             useComposerInputStore.getState().setInput(key, {
               ...(parked ?? { text, images: sentAttachments, doc: sentDoc }),
-              documents: documents.map((item) =>
-                item.result?.pdf
-                  ? {
-                      ...item,
-                      confirmed: false,
-                      approvedTarget: undefined,
-                    }
-                  : item,
-              ),
+              documents: restoredDocuments,
             });
           }
         }
         const selection = useWorkspaceSelectionStore.getState().selection;
         let superseded = submitGeneration !== submitGenerationRef.current;
-        // A refusal is a promise that nothing was sent, so it must not cost the user the message
+        // Preserve unacknowledged input without sending it again, including
         // when they have moved on: park it where they will find it. What they typed there since,
         // whether they left or not, is newer and wins.
-        if (isSelectedSkillRefusal(error)) {
+        if (scope || isSelectedSkillRefusal(error)) {
           const refusedKey = failedSendSession(error) ?? sendConversationKey;
           const inputs = useComposerInputStore.getState();
           if (conversationKeyFor(selection) !== refusedKey) {
@@ -898,6 +1045,11 @@ export function Composer({
         applyPlugin(action.plugin);
         return;
       case "actions":
+        if (action.id === "action:choose-target") {
+          closeActionMenu();
+          setChoosing(true);
+          return;
+        }
         // Only a bare slash is a trigger. A typed command belongs to the draft.
         pickerTrigger.current = {
           key: conversationKey,
@@ -1297,6 +1449,18 @@ export function Composer({
           {banner}
         </div>
       )}
+      {choosing && draftId && (
+        <DraftTargetDialog
+          key={draftId}
+          draftId={draftId}
+          onClose={() => {
+            setChoosing(false);
+            requestAnimationFrame(() =>
+              editorRef.current?.focus({ at: "keep" }),
+            );
+          }}
+        />
+      )}
       {showActionMenu && (
         <ComposerActionMenu
           id={actionMenuId}
@@ -1552,7 +1716,10 @@ export function Composer({
                 aria-hidden="true"
               />
             )}
-            <PermissionSelector disabled={disabled} />
+            <PermissionSelector
+              managed={managed}
+              disabled={disabled || isResponding}
+            />
             {selectedPlugins.length > 0 && (
               <SelectedPluginsButton
                 selected={selectedPlugins}
@@ -1586,69 +1753,83 @@ export function Composer({
                 />
               </>
             )}
-            <Tooltip
-              // Controlled so the refusal can pin it open. `onOpenChange` is
-              // required for the `open` prop to take effect: without it Base UI
-              // keeps running on its internal hover/focus state and ignores it.
-              open={sendBlocked && (sendHintEngaged || sendHintPinned)}
-              onOpenChange={(nextOpen) => {
-                if (nextOpen) setSendHintEngaged(true);
-                else if (!sendHintPinned) setSendHintEngaged(false);
-              }}
-            >
-              <TooltipTrigger
-                render={
-                  <Button
-                    size="icon"
-                    onMouseEnter={() => setSendHintEngaged(true)}
-                    onMouseLeave={() => setSendHintEngaged(false)}
-                    onFocus={() => setSendHintEngaged(true)}
-                    onBlur={() => setSendHintEngaged(false)}
-                    // A live turn always stops on click, whether it is still starting up
-                    // (spinner) or already streaming (stop icon); only idle sends.
-                    aria-label={
-                      isResponding
-                        ? isStreaming
-                          ? t("common.stop")
-                          : t("chat.starting")
-                        : t("chat.send")
-                    }
-                    // The gate dims the control instead of disabling it so it
-                    // stays tabbable: focus is the only way a keyboard user can
-                    // ask why the send refuses, and the tooltip opens on
-                    // keyboard focus. submit's canSend guard absorbs activation,
-                    // so the enabled control is still inert while gated.
-                    aria-disabled={sendBlocked || undefined}
-                    disabled={
-                      isResponding
-                        ? onStop === undefined
-                        : !sendBlocked && !canSend
-                    }
-                    onClick={isResponding ? onStop : submit}
-                    className={cn(
-                      "size-8 rounded-full bg-foreground text-background shadow-sm transition-[background-color,color,box-shadow] duration-200 hover:bg-foreground/85 hover:shadow-md disabled:bg-muted disabled:text-muted-foreground disabled:shadow-none",
-                      sendBlocked &&
-                        "bg-muted text-muted-foreground shadow-none hover:bg-muted hover:shadow-none",
-                    )}
-                  >
-                    {isResponding ? (
-                      isStreaming ? (
-                        <IconPlayerStop className="size-[18px]" />
+            {onQueue && (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                className="h-8 rounded-full px-3"
+                disabled={!canQueue}
+                onClick={submit}
+              >
+                {t("chat.queue")}
+              </Button>
+            )}
+            {(!onQueue || isResponding) && (
+              <Tooltip
+                // Controlled so the refusal can pin it open. `onOpenChange` is
+                // required for the `open` prop to take effect: without it Base UI
+                // keeps running on its internal hover/focus state and ignores it.
+                open={sendBlocked && (sendHintEngaged || sendHintPinned)}
+                onOpenChange={(nextOpen) => {
+                  if (nextOpen) setSendHintEngaged(true);
+                  else if (!sendHintPinned) setSendHintEngaged(false);
+                }}
+              >
+                <TooltipTrigger
+                  render={
+                    <Button
+                      size="icon"
+                      onMouseEnter={() => setSendHintEngaged(true)}
+                      onMouseLeave={() => setSendHintEngaged(false)}
+                      onFocus={() => setSendHintEngaged(true)}
+                      onBlur={() => setSendHintEngaged(false)}
+                      // A live turn always stops on click, whether it is still starting up
+                      // (spinner) or already streaming (stop icon); only idle sends.
+                      aria-label={
+                        isResponding
+                          ? isStreaming
+                            ? t("common.stop")
+                            : t("chat.starting")
+                          : t("chat.send")
+                      }
+                      // The gate dims the control instead of disabling it so it
+                      // stays tabbable: focus is the only way a keyboard user can
+                      // ask why the send refuses, and the tooltip opens on
+                      // keyboard focus. submit's canSend guard absorbs activation,
+                      // so the enabled control is still inert while gated.
+                      aria-disabled={sendBlocked || undefined}
+                      disabled={
+                        isResponding
+                          ? onStop === undefined
+                          : !sendBlocked && !canSend
+                      }
+                      onClick={isResponding ? onStop : submit}
+                      className={cn(
+                        "size-8 rounded-full bg-foreground text-background shadow-sm transition-[background-color,color,box-shadow] duration-200 hover:bg-foreground/85 hover:shadow-md disabled:bg-muted disabled:text-muted-foreground disabled:shadow-none",
+                        sendBlocked &&
+                          "bg-muted text-muted-foreground shadow-none hover:bg-muted hover:shadow-none",
+                      )}
+                    >
+                      {isResponding ? (
+                        isStreaming ? (
+                          <IconPlayerStop className="size-[18px]" />
+                        ) : (
+                          <IconLoader2 className="size-[18px] animate-spin" />
+                        )
                       ) : (
-                        <IconLoader2 className="size-[18px] animate-spin" />
-                      )
-                    ) : (
-                      <IconArrowUp className="size-[18px]" />
-                    )}
-                  </Button>
-                }
-              />
-              {sendBlocked && (
-                <TooltipContent side="top" sideOffset={8}>
-                  {sendDisabledHint}
-                </TooltipContent>
-              )}
-            </Tooltip>
+                        <IconArrowUp className="size-[18px]" />
+                      )}
+                    </Button>
+                  }
+                />
+                {sendBlocked && (
+                  <TooltipContent side="top" sideOffset={8}>
+                    {sendDisabledHint}
+                  </TooltipContent>
+                )}
+              </Tooltip>
+            )}
           </div>
         </div>
       </div>

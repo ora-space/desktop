@@ -4,6 +4,8 @@
 mod discovery_tests;
 #[path = "prompt_policy_tests/load_follower_pause.rs"]
 mod load_follower_pause;
+#[path = "prompt_policy_tests/managed_permissions.rs"]
+mod managed_permissions;
 #[path = "prompt_policy_tests/pending_tool_liveness.rs"]
 mod pending_tool_liveness;
 #[path = "plugin_replacement_tests.rs"]
@@ -244,6 +246,7 @@ impl Fixture {
             load_session_supported,
             http_mcp_supported: false,
             steering_supported: false,
+            queue_safe: false,
             image_prompt_supported: false,
             list_session_supported: false,
             close_session_supported: false,
@@ -293,6 +296,7 @@ impl Fixture {
                 load_session_supported,
                 http_mcp_supported: false,
                 steering_supported: false,
+                queue_safe: false,
                 image_prompt_supported: false,
                 list_session_supported: false,
                 close_session_supported: false,
@@ -696,6 +700,8 @@ async fn opened(
 /// Builds the same public request ordinary chat and workflow execution admit.
 fn prompt(id: &str) -> PromptSessionRequest {
     PromptSessionRequest {
+        queued: false,
+        managed_intent_id: None,
         session_id: id.to_string(),
         prompt: vec![ContentBlock::Text(TextContent::new(
             "delegate to an internal agent",
@@ -1997,6 +2003,50 @@ fn steering_attempt_changes_on_watchdog_resend() {
     });
 }
 
+/// Even an already attached provider must confirm a restored queue's intended model.
+#[test]
+fn queued_model_mismatch_never_reaches_the_wire() {
+    run_case(async {
+        let mut fixture = Fixture::new().await;
+        fixture.add_session("queued");
+        let mut request = prompt("queued");
+        request.queued = true;
+        request.model = Some("unavailable".into());
+        let Err(error) = fixture.manager.prompt_session(request).await else {
+            panic!("unconfirmed model accepted")
+        };
+        assert_eq!(
+            error.public_error(),
+            &ora_contracts::PublicError::AgentModelDiscoveryFailed(
+                ora_contracts::EmptyErrorParams {}
+            )
+        );
+        assert!(fixture.frames.try_recv().is_err());
+        fixture.shutdown().await;
+    });
+}
+
+/// A queued message must reach the provider only once even if its reply stalls.
+#[test]
+fn queued_prompt_times_out_without_resending() {
+    run_case(async {
+        let mut fixture = Fixture::new().await;
+        fixture.add_session("queued");
+        let mut request = prompt("queued");
+        request.queued = true;
+        let mut stream = opened(fixture.manager.prompt_session(request).await.unwrap()).await;
+        assert_eq!(fixture.next_frame().await["method"], "session/prompt");
+        tokio::time::advance(Duration::from_secs(45)).await;
+        assert_eq!(fixture.next_frame().await["method"], "session/cancel");
+        let error = stream.recv().await.unwrap().unwrap_err();
+        assert_eq!(
+            error.public_error(),
+            &ora_contracts::PublicError::AgentTimedOut(ora_contracts::EmptyErrorParams {})
+        );
+        assert!(fixture.frames.try_recv().is_err());
+    });
+}
+
 /// The unchanged default exhausts precisely three confirmed retries and then isolates its session.
 #[test]
 fn default_policy_exhausts_three_retries() {
@@ -2966,6 +3016,7 @@ mod restored_sessions {
                 load_session_supported: true,
                 http_mcp_supported: false,
                 steering_supported: false,
+                queue_safe: false,
                 image_prompt_supported: false,
                 list_session_supported: false,
                 close_session_supported: false,
@@ -3015,6 +3066,7 @@ mod restored_sessions {
                     load_session_supported: true,
                     http_mcp_supported: false,
                     steering_supported: false,
+                    queue_safe: false,
                     image_prompt_supported: false,
                     list_session_supported: false,
                     close_session_supported: false,

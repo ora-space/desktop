@@ -135,7 +135,8 @@ function fixture({ hitl = false }: { hitl?: boolean } = {}): GraphWorkflowRun {
 function mountTheater({
   reviewPanelOpen = false,
   hitl = false,
-}: { reviewPanelOpen?: boolean; hitl?: boolean } = {}) {
+  run = fixture({ hitl }),
+}: { reviewPanelOpen?: boolean; hitl?: boolean; run?: GraphWorkflowRun } = {}) {
   const state = { ...createPluginMemory(), ...createAgentMemory() };
   const client = createTestClient({
     ...pluginHandlers(state),
@@ -145,7 +146,7 @@ function mountTheater({
   const theater = (sessionConversationNodeId: string | null) => (
     <RunTheater
       sessionConversationNodeId={sessionConversationNodeId}
-      run={fixture({ hitl })}
+      run={run}
       focusNodeId="writer"
       onFocusNode={vi.fn()}
       artifacts={[]}
@@ -283,11 +284,42 @@ describe("fitInspectorWidth", () => {
 });
 
 describe("RunTheater narrow stage inspector", () => {
+  it("opens a parallel agent session without a transparent first frame", () => {
+    enableMotion();
+    const run = fixture();
+    run.definitionSnapshot.nodes.push({
+      id: "reviewer",
+      type: "workflow",
+      position: { x: 320, y: 240 },
+      data: { kind: "agent", title: "Reviewer", description: "" },
+    });
+    run.definitionSnapshot.edges.push({
+      id: "start-reviewer",
+      source: "start",
+      target: "reviewer",
+    });
+    run.nodeStates.writer = { status: "running" };
+    run.nodeStates.reviewer = { status: "running" };
+    const showSession = mountTheater({ run });
+    const carousel = () =>
+      screen.queryByRole("group", { name: "切换并行节点" });
+    expect(carousel()).toBeInTheDocument();
+
+    showSession("writer");
+    expect(carousel()).not.toBeInTheDocument();
+    const frame = stageContent().querySelector("article")!.parentElement!;
+    expect(frame).toHaveClass("flex-1");
+    expect(frame).not.toHaveClass("fade-in");
+
+    showSession(null);
+    expect(carousel()).toBeInTheDocument();
+  });
+
   it("fills the stage without tweening the mounted card from zero height", () => {
     enableMotion();
     const showSession = mountTheater();
     const frame = stageContent().querySelector("article")!.parentElement!;
-    expect(frame).toHaveClass("animate-in");
+    expect(frame).toHaveClass("animate-in", "fade-in");
     expect(frame).not.toHaveClass("flex-1");
 
     showSession("writer");

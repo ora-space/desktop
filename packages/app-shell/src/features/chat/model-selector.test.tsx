@@ -43,7 +43,10 @@ import {
   useSettingsStore,
   DEFAULT_SETTINGS,
 } from "../../state/stores/settings-store";
-import { usePendingAgentStore } from "../../state/stores/pending-agent-store";
+import {
+  beginModelPick,
+  usePendingAgentStore,
+} from "../../state/stores/pending-agent-store";
 import { useAgentModelPreferenceStore } from "../../state/stores/agent-model-preference-store";
 import { RemoteContractError, type AgentStatus } from "@ora/contracts";
 import { ModelSelector } from "./model-selector";
@@ -153,6 +156,7 @@ function renderModelSelector(
     discover,
     setConfig,
     chatStore,
+    unmount: view.unmount,
     setHidden: (hidden: boolean) => view.rerender(picker(hidden)),
   };
 }
@@ -335,13 +339,53 @@ describe("ModelSelector for a session that has not attached", () => {
     );
   });
 
+  it.each([undefined, "newer"])(
+    "settles model intent after the picker unmounts, retaining %s",
+    async (newer) => {
+      const { setConfig, chatStore, unmount } = renderModelSelector((state) => {
+        selectPersistedSession(state);
+        state.sessions[0]!.status = "running";
+      });
+      const key = "session:s1|agent:" + AGENT_REF.opencode;
+      act(() => {
+        usePendingAgentStore.getState().setPendingModel(key, "rejected");
+        chatStore.getState().setConfigOptions("s1", sessionOptions());
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      setConfig.mockImplementationOnce(async () => {
+        await gate;
+        return { configOptions: sessionOptions() };
+      });
+      const user = userEvent.setup();
+      await user.click(picker());
+      await user.click(
+        within(await screen.findByRole("menu")).getByText(/Session Other/),
+      );
+      await waitFor(() => expect(setConfig).toHaveBeenCalledTimes(1));
+      unmount();
+      if (newer) usePendingAgentStore.getState().setPendingModel(key, newer);
+      await act(async () => {
+        release();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      await waitFor(() =>
+        expect(usePendingAgentStore.getState().models[key]).toBe(newer),
+      );
+    },
+  );
+
   it("configures the live session once it reports options of its own", async () => {
     const { discover, setConfig, chatStore } = renderModelSelector((state) => {
       selectPersistedSession(state);
       // Live: the read after the change finds its provider.
       state.sessions[0]!.status = "running";
     });
+    const key = "session:s1|agent:" + AGENT_REF.opencode;
     act(() => {
+      usePendingAgentStore.getState().setPendingModel(key, "rejected");
       chatStore.getState().setConfigOptions("s1", [
         {
           id: "model",
@@ -366,6 +410,9 @@ describe("ModelSelector for a session that has not attached", () => {
       expect(setConfig).toHaveBeenCalledWith(
         expect.objectContaining({ sessionId: "s1", value: "session/other" }),
       ),
+    );
+    await waitFor(() =>
+      expect(usePendingAgentStore.getState().models[key]).toBeUndefined(),
     );
     expect(discover).not.toHaveBeenCalled();
   });
@@ -465,6 +512,64 @@ describe("ModelSelector for a session that lost its provider", () => {
       providerLost: true,
       error: null,
     });
+  });
+
+  it.each([
+    ["noProvider", "noProvider", "session/current"],
+    ["made", "failed", undefined],
+    ["failed", "made", undefined],
+    ["made", "noProvider", "session/current"],
+    ["noProvider", "made", undefined],
+    ["failed", "failed", "rejected"],
+  ] as const)(
+    "settles overlapping picks %s then %s in both reply orders",
+    async (first, second, expected) => {
+      const { chatStore } = renderModelSelector(selectPersistedSession);
+      act(() => chatStore.getState().setConfigOptions("s1", sessionOptions()));
+      const finish: Array<() => void> = [];
+      const key = "session:s1|agent:" + AGENT_REF.opencode;
+      vi.spyOn(chatStore.getState(), "setSessionConfig").mockImplementation(
+        () =>
+          new Promise((resolve, reject) => {
+            const outcome = finish.length === 0 ? first : second;
+            finish.push(() =>
+              outcome === "failed"
+                ? reject(new Error("rejected"))
+                : resolve(outcome),
+            );
+          }),
+      );
+      for (const reverse of [false, true]) {
+        act(() =>
+          usePendingAgentStore.getState().setPendingModel(key, "rejected"),
+        );
+        finish.length = 0;
+        const user = userEvent.setup();
+        for (const label of [/Session Other/, /Session Current/]) {
+          await user.click(picker());
+          await user.click(
+            within(await screen.findByRole("menu")).getByText(label),
+          );
+        }
+        await waitFor(() => expect(finish).toHaveLength(2));
+        for (const done of reverse ? finish.reverse() : finish)
+          await act(async () => {
+            done();
+            await new Promise((resolve) => setTimeout(resolve, 0));
+          });
+        expect(usePendingAgentStore.getState().models[key]).toBe(expected);
+      }
+    },
+  );
+
+  it("consuming an older model does not cancel an in-flight pick on disconnect", () => {
+    const key = "session:s1|agent:" + AGENT_REF.opencode;
+    const store = usePendingAgentStore.getState();
+    store.setPendingModel(key, "earlier");
+    const finish = beginModelPick(key, "newer");
+    store.clearPendingModel(key);
+    finish("noProvider");
+    expect(usePendingAgentStore.getState().models[key]).toBe("newer");
   });
 
   it("keeps naming the last model in a read-only picker", async () => {

@@ -10,6 +10,11 @@ import {
   type SessionHistoryNotice,
   type SessionPermissionRequest,
 } from "@ora/contracts";
+import {
+  createFollowUps,
+  type FollowUpState,
+  type FollowUpStorage,
+} from "./follow-ups.ts";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type {
   ChatContent,
@@ -62,6 +67,8 @@ export type {
 } from "./types.ts";
 
 export interface SendMessageRequest {
+  queued?: boolean;
+  managedIntentId?: string | undefined;
   text: string;
   images?: acp.ImageContent[];
   /**
@@ -112,7 +119,7 @@ export interface PreparedSession {
   availableCommands: acp.AvailableCommand[];
 }
 
-export interface ChatState {
+export interface ChatState extends FollowUpState {
   conversations: Record<string, SessionConversation>;
   /** Registers a newly created provider session as an empty, already-loaded conversation. */
   initializeSession(oraSessionId: string): void;
@@ -160,6 +167,8 @@ export interface ChatState {
   loadSession(oraSessionId: string): Promise<void>;
   /** Discards in-memory state for a session that was deleted or rolled back. */
   removeConversation(oraSessionId: string): void;
+  /** Reload an existing session without deleting its pending follow-ups. */
+  evictConversation(oraSessionId: string): void;
   /**
    * Hears that a session's options may have changed, or that it has no provider now.
    *
@@ -184,6 +193,7 @@ export interface ChatState {
 export type SessionConfigOutcome = "made" | "noProvider";
 
 export interface ChatStoreOptions {
+  followUpStorage?: FollowUpStorage;
   createId?: () => string;
   now?: () => number;
   /**
@@ -550,7 +560,15 @@ export function createChatStore(
     return marked;
   };
 
-  const store = createStore<ChatState>((set, get) => ({
+  const followUps = createFollowUps(
+    (): ChatState => store.getState(),
+    (update) => store.setState(update),
+    (key) => operations.has(key),
+    createId,
+    options.followUpStorage,
+  );
+  const store: ChatStore = createStore<ChatState>((set, get) => ({
+    ...followUps.state,
     conversations: {},
 
     initializeSession: (oraSessionId) => {
@@ -800,6 +818,12 @@ export function createChatStore(
     },
 
     removeConversation: (oraSessionId) => {
+      followUps.forget(oraSessionId);
+      get().evictConversation(oraSessionId);
+    },
+
+    evictConversation: (oraSessionId) => {
+      get().pauseQueue(oraSessionId);
       set((state) => {
         if (!(oraSessionId in state.conversations)) return state;
         const next = { ...state.conversations };
@@ -815,10 +839,12 @@ export function createChatStore(
     },
 
     sendMessage: async ({
+      queued,
       oraSessionId,
       text,
       images = [],
       agentText,
+      managedIntentId,
       selectedSkills = [],
       model,
       prepare,
@@ -1008,6 +1034,7 @@ export function createChatStore(
             error: message,
             errorSource: "action",
           }));
+          followUps.unstarted(key);
           operations.delete(key);
           updateConversation(set, key, (conversation) =>
             conversation.diagnostics?.provider
@@ -1046,6 +1073,7 @@ export function createChatStore(
             ...conversation,
             isResponding: false,
           }));
+          followUps.unstarted(key);
           operations.delete(key);
           updateConversation(set, key, (conversation) =>
             conversation.diagnostics?.provider
@@ -1081,13 +1109,17 @@ export function createChatStore(
       }));
 
       openOptionsStream(key);
+      let endedNormally = false;
+      let queueSafe = false;
       try {
         for await (const event of promptWithReattach(
           client,
           {
             sessionId: key,
+            ...(queued ? { queued: true } : {}),
             prompt,
             ...(recordPrompt === undefined ? {} : { recordPrompt }),
+            ...(managedIntentId === undefined ? {} : { managedIntentId }),
             ...(selectedSkills.length === 0 ? {} : { selectedSkills }),
             ...(model === undefined ? {} : { model }),
           },
@@ -1173,6 +1205,7 @@ export function createChatStore(
               activeTurnId: event.turnId,
             }));
           } else if (event.type === "prompt_accepted") {
+            queueSafe = event.queueSafe === true;
             onPromptAccepted?.({
               turnId: event.turnId,
               userMessageSeq: event.userMessageSeq ?? undefined,
@@ -1204,6 +1237,7 @@ export function createChatStore(
             clearPendingPermissions(set, key);
           } else {
             flushPendingTextChunk();
+            endedNormally = event.stopReason === "end_turn";
             usageCompleted = true;
             const completedAt = now();
             updateTurn(set, key, turnId, (current) =>
@@ -1243,6 +1277,7 @@ export function createChatStore(
           }
         }
       } catch (error) {
+        endedNormally = false;
         flushPendingTextChunk();
         if (isAbortError(error)) {
           updateTurn(set, key, turnId, (current) =>
@@ -1342,10 +1377,18 @@ export function createChatStore(
           isResponding: false,
           pendingPermissions: [],
         }));
+        followUps.settle(
+          key,
+          endedNormally && !controller.signal.aborted,
+          queueSafe,
+        );
       }
     },
 
-    stopGeneration: (oraSessionId) => operations.get(oraSessionId)?.abort(),
+    stopGeneration: (oraSessionId) => {
+      get().pauseQueue(oraSessionId);
+      operations.get(oraSessionId)?.abort();
+    },
 
     respondToPermission: async (
       oraSessionId,
@@ -1388,10 +1431,12 @@ export function createChatStore(
     },
 
     clearAll: () => {
+      for (const id of Object.keys(get().queues)) followUps.forget(id);
       optionsSync.clear();
-      set({ conversations: {} });
+      set({ conversations: {}, queues: {} });
     },
     dispose: () => {
+      set({ queues: {} });
       operations.forEach((controller) => controller.abort());
       operations.clear();
       optionsSync.clear();
@@ -2275,7 +2320,13 @@ async function* promptWithReattach(
     }
     return;
   } catch (error) {
-    if (delivered || !isSessionStoppedError(error)) throw error;
+    if (
+      request.queued ||
+      request.managedIntentId !== undefined ||
+      delivered ||
+      !isSessionStoppedError(error)
+    )
+      throw error;
   }
   await loadSessionConversation(client, request.sessionId, signal);
   yield* client.prompt(request, { signal });

@@ -114,6 +114,8 @@ fn text(value: &str) -> ContentBlock {
 /// Builds a message that picked these catalog IDs, all named `review`.
 fn message(prompt: Vec<ContentBlock>, picked: &[&str]) -> PromptSessionRequest {
     PromptSessionRequest {
+        queued: false,
+        managed_intent_id: None,
         session_id: "session-1".to_string(),
         prompt,
         model: None,

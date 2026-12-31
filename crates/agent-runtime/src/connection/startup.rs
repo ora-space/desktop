@@ -59,6 +59,7 @@ pub(super) struct SharedProcess<A: AgentAttach> {
     pub load_session_supported: bool,
     pub http_mcp_supported: bool,
     pub steering_supported: bool,
+    pub queue_safe: bool,
     pub image_prompt_supported: bool,
     pub list_session_supported: bool,
     pub close_session_supported: bool,
@@ -123,6 +124,11 @@ pub(super) async fn spawn_initialized_process<A: AgentAttach>(
         steering_supported: supports_steering(&response),
         load_session_supported: response.agent_capabilities.load_session,
         http_mcp_supported: response.agent_capabilities.mcp_capabilities.http,
+        // A successful stop reason must exclude adapter failures before unattended chaining.
+        queue_safe: response
+            .agent_info
+            .as_ref()
+            .is_some_and(|info| supports_follow_ups(&info.name, &info.version)),
         image_prompt_supported: response.agent_capabilities.prompt_capabilities.image,
         list_session_supported: response
             .agent_capabilities
@@ -206,6 +212,21 @@ fn register_model_token(
     }
 }
 
+/// Gate by adapter identity and the stable release line whose terminal reasons were tested.
+/// New major versions must establish the same cancellation and failure semantics.
+fn supports_follow_ups(name: &str, version: &str) -> bool {
+    let Ok(actual) = semver::Version::parse(version) else {
+        return false;
+    };
+    let minimum = match name {
+        // 2.1.1 reports end_turn even for an upstream HTTP 400.
+        "@agentclientprotocol/codex-acp" => semver::Version::new(2, 18, 0),
+        "@agentclientprotocol/claude-agent-acp" => semver::Version::new(0, 89, 0),
+        _ => return false,
+    };
+    actual.pre.is_empty() && actual.major == minimum.major && actual >= minimum
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,6 +235,33 @@ mod tests {
     };
     use ora_plugin_runtime::REDACTION_PLACEHOLDER;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn follow_ups_require_verified_stable_adapter_lines() {
+        let codex = "@agentclientprotocol/codex-acp";
+        let claude = "@agentclientprotocol/claude-agent-acp";
+        for (name, version) in [
+            (codex, "2.19.0"),
+            (codex, "2.18.0"),
+            (claude, "0.89.0"),
+            (claude, "0.113.0"),
+            (claude, "0.120.1"),
+        ] {
+            assert!(supports_follow_ups(name, version));
+        }
+        for (name, version) in [
+            (codex, "2.1.1"),
+            (codex, "2.17.9"),
+            (codex, "3.0.0"),
+            (claude, "0.88.9"),
+            (claude, "0.121.0-beta.1"),
+            (claude, "1.0.0"),
+            ("other", "2.18.0"),
+            (codex, "unknown"),
+        ] {
+            assert!(!supports_follow_ups(name, version));
+        }
+    }
 
     /// Builds a minimal model context whose token is the only field under test.
     fn model_context(token: &str) -> AgentModelContext {
@@ -322,21 +370,6 @@ fn supports_steering(response: &InitializeResponse) -> bool {
             .agent_info
             .as_ref()
             .is_some_and(|info| supports_follow_ups(&info.name, &info.version))
-}
-
-/// Gate by adapter identity and the stable release line whose terminal reasons were tested.
-/// New major versions must establish the same cancellation and failure semantics.
-fn supports_follow_ups(name: &str, version: &str) -> bool {
-    let Ok(actual) = semver::Version::parse(version) else {
-        return false;
-    };
-    let minimum = match name {
-        // 2.1.1 reports end_turn even for an upstream HTTP 400.
-        "@agentclientprotocol/codex-acp" => semver::Version::new(2, 18, 0),
-        "@agentclientprotocol/claude-agent-acp" => semver::Version::new(0, 89, 0),
-        _ => return false,
-    };
-    actual.pre.is_empty() && actual.major == minimum.major && actual >= minimum
 }
 
 #[cfg(test)]

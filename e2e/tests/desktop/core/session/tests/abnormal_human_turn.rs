@@ -141,6 +141,8 @@ async fn send_human_prompt(
     Ok(backend
         .sessions()
         .prompt(PromptSessionRequest {
+            queued: false,
+            managed_intent_id: None,
             session_id: session_id.to_string(),
             prompt: vec![ContentBlock::Text(TextContent::new(format!(
                 "carry on {marker}"

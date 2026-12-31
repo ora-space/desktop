@@ -7,9 +7,7 @@ import {
 
 export type { WorkspaceSelection };
 
-// Selection no longer survives a restart: every launch opens the default empty
-// chat. Wipe the key older versions wrote so a stale candidate never lingers
-// unread on disk.
+// Drop stale, unchecked selections. Only verified chat targets are restored.
 const LEGACY_WORKSPACE_SELECTION_STORAGE_KEY = "ora.workspace-selection.v1";
 if (typeof window !== "undefined") {
   // Storage can throw (blocked/disabled); a wipe failure must never block the
@@ -21,11 +19,7 @@ if (typeof window !== "undefined") {
   }
 }
 
-/**
- * Where global New chat / Ctrl+N should create a draft. Ephemeral: not written
- * to disk. Updated by tree row clicks (without changing the composer selection)
- * and kept in sync when the live selection moves to a leaf.
- */
+/** Ephemeral focus for project-scoped actions. Global New chat ignores this. */
 export interface WorkspaceCreateFocus {
   projectId: string;
   taskId: string | null;
@@ -35,17 +29,17 @@ interface WorkspaceSelectionState {
   selection: WorkspaceSelection;
   /**
    * Last project/worktree the user pointed at for creating a chat. Independent
-   * of `selection` so expand/collapse clicks can retarget New chat without
+   * of `selection` so expand/collapse clicks can change row focus without
    * yanking the composer off the current session.
    */
   createFocus: WorkspaceCreateFocus | null;
-  /** Records where the next global New chat should land without changing selection. */
+  /** Records the focused tree row without changing selection. */
   setCreateFocus: (focus: WorkspaceCreateFocus) => void;
   /** Drops create focus when its project is deleted and selection did not move there. */
   clearCreateFocusForProject: (projectId: string) => void;
   /**
    * Drops or demotes create focus when its task is deleted. A worktree focus
-   * becomes the project's main Workspace so New chat still has a valid home.
+   * becomes the project's main Workspace when the task disappears.
    */
   clearCreateFocusForTask: (taskId: string) => void;
   /** Selects a project and clears any task/session/run underneath. */
@@ -59,7 +53,10 @@ interface WorkspaceSelectionState {
    * comes from the first message. The session id is already final, so this only
    * leaves the task leg empty until the task exists.
    */
-  selectSessionBeforeTask: (sessionId: string, projectId: string) => void;
+  selectSessionBeforeTask: (
+    sessionId: string,
+    projectId: string | null,
+  ) => void;
   /** Selects a specific session, recording its owning task and project. */
   selectSession: (sessionId: string, taskId: string, projectId: string) => void;
   /**
@@ -69,7 +66,7 @@ interface WorkspaceSelectionState {
   selectDraft: (
     draftId: string,
     taskId: string | null,
-    projectId: string,
+    projectId: string | null,
   ) => void;
   /** Selects a graph workflow run under its project and optional task workspace. */
   selectWorkflowRun: (
@@ -102,9 +99,7 @@ function createFocusFromSelection(
  * the owning project/task ids they already have from react-query results, which
  * keeps this store a pure state machine that is trivial to unit-test.
  *
- * The selection is memory-only: a restart always opens the default empty chat
- * and never resurrects the last session. `createFocus` follows the same rule so
- * restart does not resurrect a stale create target.
+ * The managed selection hook validates saved chat targets before calling this store.
  */
 export const useWorkspaceSelectionStore = create<WorkspaceSelectionState>()((
   set,
@@ -113,7 +108,7 @@ export const useWorkspaceSelectionStore = create<WorkspaceSelectionState>()((
   /**
    * Replaces the complete selection before settling the draft being left.
    * Navigation must remain responsive even if draft persistence cleanup fails.
-   * Create focus follows the new selection so New chat stays coherent after
+   * Create focus follows the new selection after
    * opening a leaf; empty selection clears focus.
    */
   const replaceSelection = (selection: WorkspaceSelection): void => {

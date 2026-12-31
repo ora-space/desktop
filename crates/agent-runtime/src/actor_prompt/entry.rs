@@ -104,6 +104,12 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 test
             }
         });
+        // Repeating an unattended queued request can duplicate an external side effect.
+        let windows = if record_prompt.queued {
+            &windows[..1]
+        } else {
+            windows
+        };
         PromptLiveness::for_policy(windows, inactivity_policy)
     }
 

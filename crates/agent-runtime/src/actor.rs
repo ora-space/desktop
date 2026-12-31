@@ -197,6 +197,18 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         .ensure_attached(model.as_deref())
                         .await
                         .and_then(|setup| {
+                            if record_prompt.queued
+                                && model.as_deref().is_some_and(|expected| {
+                                    !crate::model_config::confirms_model(
+                                        &self.reported_config_options,
+                                        expected,
+                                    )
+                                })
+                            {
+                                return Err(crate::support::agent_model_discovery_failed(
+                                    std::io::Error::other("queued model was not confirmed"),
+                                ));
+                            }
                             if accepted.is_closed() {
                                 return Err(runtime_unavailable());
                             }
@@ -571,6 +583,7 @@ mod tests {
         let command_sender = commands.downgrade();
         let (exit_sender, exit) = oneshot::channel();
         let actor = RuntimeActor {
+            managed_version: None,
             cleanup_outcomes: HashMap::new(),
             session,
             cwd: temporary.path().to_path_buf(),
@@ -661,6 +674,7 @@ mod tests {
         let (commands, command_receiver) = mpsc::unbounded_channel();
         let command_sender = commands.downgrade();
         let mut actor = RuntimeActor {
+            managed_version: None,
             cleanup_outcomes: HashMap::new(),
             session,
             cwd: temporary.path().to_path_buf(),
@@ -752,6 +766,7 @@ mod tests {
         let (commands, command_receiver) = mpsc::unbounded_channel();
         let command_sender = commands.downgrade();
         let mut actor = RuntimeActor {
+            managed_version: None,
             cleanup_outcomes: HashMap::new(),
             session,
             cwd: temporary.path().to_path_buf(),

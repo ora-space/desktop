@@ -177,6 +177,7 @@ impl RuntimeEvents for RecordedEvents {
 
 /// Resolves every Workspace to one existing directory.
 pub(crate) struct FixedDirectory {
+    managed: Arc<Mutex<Vec<WorkspaceId>>>,
     root: PathBuf,
     reservation: Mutex<Option<Arc<dyn crate::PromptReservation>>>,
 }
@@ -188,6 +189,18 @@ impl FixedDirectory {
 }
 
 impl WorkspaceDirectory for FixedDirectory {
+    fn reserve_managed(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Result<Option<Box<dyn Send + Sync>>, RuntimeError> {
+        Ok(self
+            .managed
+            .lock()
+            .unwrap()
+            .contains(workspace_id)
+            .then(|| Box::new(()) as Box<dyn Send + Sync>))
+    }
+
     fn workspace_cwd(&self, _workspace_id: &WorkspaceId) -> Result<PathBuf, RuntimeError> {
         Ok(self.root.clone())
     }
@@ -213,11 +226,13 @@ pub(crate) fn test_runtime(
     store: MemorySessionStore,
     scheduler: Scheduler,
 ) -> TestRuntime {
+    let managed = store.managed.clone();
     let manager = AgentRuntimeManager::new(AgentRuntimeSetup::<TestHost> {
         attach: Arc::new(InstalledAgents::new(installed)),
         redactions: RedactionRegistry::default(),
         store,
         directory: FixedDirectory {
+            managed,
             root: root.to_path_buf(),
             reservation: Mutex::new(None),
         },
