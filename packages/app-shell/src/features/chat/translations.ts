@@ -236,6 +236,7 @@ export const chatTranslations = {
     "chat.queueConfirm": "确认新目标并继续",
     "chat.queue": "排队",
     "chat.queued": "排队中",
+    "chat.queueManual": "当前 Agent 版本尚未验证自动接续。点击继续可发送一条。",
     "chat.queuePaused": "排队已暂停",
     "chat.queueResume": "继续",
     "chat.queuePause": "暂停",
@@ -858,6 +859,8 @@ export const chatTranslations = {
     "chat.queueConfirm": "Confirm target and resume",
     "chat.queue": "Queue",
     "chat.queued": "Queued",
+    "chat.queueManual":
+      "Automatic continuation is unverified for this agent version. Resume to send one message.",
     "chat.queuePaused": "Queue paused",
     "chat.queueResume": "Resume",
     "chat.queuePause": "Pause",

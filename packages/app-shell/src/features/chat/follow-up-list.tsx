@@ -33,7 +33,10 @@ export function FollowUpList({
     (state) =>
       currentModel(state.conversations[sessionId]?.configOptions ?? [])?.value,
   );
-  const model = target.intent ? target.intent.model : current;
+  const model = target.intent
+    ? target.intent.model
+    : (current ??
+      (target.identity === queue?.identity ? queue.model : undefined));
   const edit = queue?.edit;
   const setEdit = (draft?: { id: string; text: string }) =>
     store.getState().draftQueued(sessionId, draft);
@@ -45,6 +48,7 @@ export function FollowUpList({
   const unknown = queue.items.some((item) => item.delivery === "unknown");
   const changed =
     !!target.intent ||
+    (current === undefined && queue.model !== undefined) ||
     queue.identity !== target.identity ||
     queue.model !== model;
   const unavailable = !target.ready();
@@ -79,6 +83,7 @@ export function FollowUpList({
             : t("chat.queuePause")}
         </button>
       </div>
+      {queue.manualOnly && <p>{t("chat.queueManual")}</p>}
       {queue.writeFailed && <p role="alert">{t("chat.queueStorage")}</p>}
       {unavailable && <p role="alert">{t("chat.queueChanged")}</p>}
       {changed && (

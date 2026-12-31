@@ -22,6 +22,7 @@ export interface QueueTarget {
 interface Queue {
   items: Entry[];
   paused: boolean;
+  manualOnly?: boolean;
   model?: string;
   identity: string;
   target?: QueueTarget;
@@ -185,7 +186,9 @@ export function createFollowUps(
       !conversation ||
       conversation.isResponding ||
       conversation.pendingPermissions.length ||
-      (!queue.target?.intent && queue.model !== model(key)) ||
+      (!queue.target?.intent &&
+        model(key) !== undefined &&
+        queue.model !== model(key)) ||
       !queue.target?.ready()
     ) {
       pause(key);
@@ -234,6 +237,8 @@ export function createFollowUps(
           !accepted &&
           error instanceof RemoteContractError &&
           (error.code === "agent_model_discovery_failed" ||
+            error.code === "session_stopped" ||
+            error.code === "agent_start_failed" ||
             error.code === "session_busy" ||
             error.code === "workspace_busy" ||
             error.code === "selected_skill_unavailable")
@@ -259,7 +264,14 @@ export function createFollowUps(
         return release(key);
     }
     if (normal && queueSafe) advance(key, true);
-    else pause(key);
+    else {
+      pause(key);
+      const current = get().queues[key];
+      if (normal && !queueSafe && current)
+        set({
+          queues: { ...get().queues, [key]: { ...current, manualOnly: true } },
+        });
+    }
     if (!awaiting.has(key)) release(key);
   }
   const state: FollowUpState = {
@@ -360,6 +372,7 @@ export function createFollowUps(
       if (
         !queue?.paused ||
         queue.edit ||
+        (target.intent && busy(key)) ||
         get().conversations[key]?.isLoading ||
         queue.items.some((item) => item.delivery === "unknown") ||
         (!confirmed &&
@@ -374,7 +387,11 @@ export function createFollowUps(
           ...queue,
           paused: false,
           identity: target.identity,
-          model: target.intent ? target.intent.model : model(key),
+          manualOnly: false,
+          model: target.intent
+            ? target.intent.model
+            : (model(key) ??
+              (target.identity === queue.identity ? queue.model : undefined)),
           target,
         })
       )

@@ -279,3 +279,45 @@ test("a confirmed switch must succeed before dispatch", async () => {
   assert.ok(state().queues.s?.paused);
   assert.equal(state().queues.s?.items[0]?.delivery, undefined);
 });
+
+test("restoring multiple queued messages keeps the saved model before attachment", async () => {
+  const { client, release, done } = fixture();
+  release();
+  await done;
+  const requests: string[] = [];
+  const store = createChatStore(
+    {
+      ...client,
+      load: async function* () {
+        yield { type: "completed" as const };
+      },
+      prompt: (request, options) => {
+        requests.push(request.model ?? "missing");
+        return client.prompt(request, options);
+      },
+    },
+    {
+      followUpStorage: {
+        read: () =>
+          JSON.stringify({
+            s: {
+              model: "opus",
+              identity: "original",
+              items: [
+                { id: "b", text: "B" },
+                { id: "c", text: "C" },
+              ],
+            },
+          }),
+        write: () => {},
+      },
+    },
+  );
+  await store.getState().loadSession("s");
+  store
+    .getState()
+    .resumeQueue("s", { identity: "original", ready: () => true }, true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(requests, ["opus", "opus"]);
+  assert.equal(store.getState().queues.s, undefined);
+});
