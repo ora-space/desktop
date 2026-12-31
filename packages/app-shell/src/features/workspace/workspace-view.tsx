@@ -63,7 +63,6 @@ import {
 import { useChatStore } from "../../chat-store-context";
 import { DragRegion } from "../../components/drag-region";
 import { WindowControls } from "../../components/window-controls";
-import { isSelectedSkillRefusal } from "../chat/selected-skill-refusal";
 import { expandPromptRoleTokens } from "../chat/expand-prompt-role-tokens";
 import { SessionAgentBanner } from "../chat/session-agent-banner";
 import { SessionMcpHealthBanner } from "../chat/session-mcp-health-banner";
@@ -78,7 +77,7 @@ import {
   SessionUsageSlot,
   WorkspaceChatPane,
 } from "./workspace-chat-pane";
-import type { ChatMessage, ChatTurn } from "@ora/chat";
+import { isPromptRefusal, type ChatMessage, type ChatTurn } from "@ora/chat";
 import {
   type SessionSetupPresentation,
   useSessionSetupStore,
@@ -720,11 +719,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       await sent;
     } catch (error) {
       // The composer puts the message back on this session, wherever the user is by now.
-      const refused =
-        !accepted &&
-        (isSelectedSkillRefusal(error) ||
-          (error instanceof RemoteContractError &&
-            error.code === "session_busy"));
+      const refused = isPromptRefusal(error, accepted);
       noteFailedSendSession(
         error,
         sessionId,

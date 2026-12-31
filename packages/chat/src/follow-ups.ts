@@ -3,6 +3,20 @@ import { RemoteContractError } from "@ora/contracts";
 import type { ChatState, SendMessageRequest } from "./store.ts";
 import { currentModel } from "./model-option.ts";
 
+/** A provider acceptance always outranks a subsequent refusal-shaped error. */
+export function isPromptRefusal(error: unknown, accepted: boolean): boolean {
+  return (
+    !accepted &&
+    error instanceof RemoteContractError &&
+    (error.code === "agent_model_discovery_failed" ||
+      error.code === "session_stopped" ||
+      error.code === "agent_start_failed" ||
+      error.code === "session_busy" ||
+      error.code === "workspace_busy" ||
+      error.code === "selected_skill_unavailable")
+  );
+}
+
 interface Entry {
   id: string;
   text: string;
@@ -233,16 +247,7 @@ export function createFollowUps(
         if (!accepted) release(key);
         const current = get().queues[key];
         if (!current || current.items[0]?.id !== head.id) return;
-        if (
-          !accepted &&
-          error instanceof RemoteContractError &&
-          (error.code === "agent_model_discovery_failed" ||
-            error.code === "session_stopped" ||
-            error.code === "agent_start_failed" ||
-            error.code === "session_busy" ||
-            error.code === "workspace_busy" ||
-            error.code === "selected_skill_unavailable")
-        ) {
+        if (isPromptRefusal(error, accepted)) {
           save(key, {
             ...current,
             paused: true,

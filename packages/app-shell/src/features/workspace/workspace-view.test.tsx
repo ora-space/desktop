@@ -1128,30 +1128,37 @@ describe("WorkspaceView", () => {
       });
     });
 
-    it.each(["session_busy", "selected_skill_unavailable"] as const)(
+    it.each([
+      "session_busy",
+      "selected_skill_unavailable",
+      "workspace_busy",
+      "session_stopped",
+      "agent_start_failed",
+      "agent_model_discovery_failed",
+    ] as const)(
       "parks refused first documents separately after adoption: %s",
       async (code) => {
         const prompts: PromptSessionRequest[] = [];
         let refuse!: () => void;
-        renderProject(
-          prompts,
-          () =>
-            new Promise((_, reject) => {
-              refuse = () =>
-                reject(
-                  code === "session_busy"
-                    ? new RemoteContractError(
-                        {
-                          code,
-                          params: {},
-                          requestId: "00000000-0000-4000-8000-000000000000",
-                        },
-                        null,
-                      )
-                    : skillRefusal(),
-                );
-            }),
-        );
+        // Direct sends reattach once on a stopped session before the first event.
+        // Refuse that attempt too, without another user action.
+        const refusal = new Promise<void>((_, reject) => {
+          refuse = () =>
+            reject(
+              code === "selected_skill_unavailable"
+                ? skillRefusal()
+                : new RemoteContractError(
+                    {
+                      ...(code === "workspace_busy"
+                        ? { code, params: { holders: [] } }
+                        : { code, params: {} }),
+                      requestId: "00000000-0000-4000-8000-000000000000",
+                    },
+                    null,
+                  ),
+            );
+        });
+        renderProject(prompts, () => refusal);
         const user = userEvent.setup();
         const composer = await screen.findByRole("textbox");
         await waitFor(() => expect(composer).toBeEnabled());
@@ -1184,7 +1191,7 @@ describe("WorkspaceView", () => {
               ),
           ).toHaveLength(1);
         });
-        expect(prompts).toHaveLength(1);
+        expect(prompts).toHaveLength(code === "session_stopped" ? 2 : 1);
       },
     );
 
