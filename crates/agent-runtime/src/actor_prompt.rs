@@ -94,7 +94,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         // Cheap cutoff only; the transcript is rendered if the prompt actually fails. It is taken
         // before the current prompt is recorded, so the rebuilt agent receives history up to this
         // turn and the prompt exactly once.
-        let retry_cutoff = (record_prompt.allow_rebuild
+        let retry_cutoff = (self.managed_version.is_none()
+            && record_prompt.allow_rebuild
             && attempt.allow_retry
             && self.load_restoration == LoadRestoration::Restored)
             .then(|| self.recorder.durable_bytes());
@@ -116,48 +117,11 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 }
             },
         };
-        let mut title_skills = Vec::new();
-        let (blocks, catalog_commit) = match self
-            .skill_catalog
-            .skill_catalog(&self.session.workspace_id)
-        {
-            Ok(current_skills) => {
-                if self.session.lineage.is_some() && self.session.edit_accepted != Some(true) {
-                    title_skills = current_skills
-                        .entries
-                        .iter()
-                        .map(|skill| skill.name.clone())
-                        .collect();
-                }
-                let skill_injection = crate::skill_catalog::prepare_skill_catalog_injection(
-                    self.announced_skills.as_ref(),
-                    &current_skills,
-                );
-                let blocks = crate::skill_catalog::quote_handoff_skill_mentions(
-                    blocks,
-                    &current_skills.entries,
-                    prefix_len,
-                );
-                let blocks = match &skill_injection {
-                    Some(injection) => crate::skill_catalog::insert_catalog_block(
-                        blocks,
-                        injection.block_text.clone(),
-                        prefix_len,
-                    ),
-                    None => blocks,
-                };
-                (blocks, Some(skill_injection))
-            }
-            Err(error) => {
-                ora_warn!(
-                    session_id = %self.session.id,
-                    workspace_id = %self.session.workspace_id,
-                    error = %error,
-                    "failed to read skill catalog for prompt; skipping catalog injection for this turn",
-                );
-                (blocks, None)
-            }
-        };
+        let skills::Prepared {
+            blocks,
+            title_skills,
+            catalog_commit,
+        } = self.prepare_prompt_skills(blocks, prefix_len);
         if branch_handoff
             && blocks
                 .first()
@@ -207,9 +171,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         if let Some(instruction) = &record_prompt.attempt_instruction {
             request.prompt.push(instruction());
         }
-        if let Some(reservation) = &record_prompt.reservation
-            && let Err(error) = reservation.admit_provider_attempt()
-        {
+        if let Err(error) = self.claim_prompt_delivery(&record_prompt) {
             end_report.record(PromptEndCause::Unknown);
             self.end_turn_with(
                 StopReason::Cancelled,
@@ -228,30 +190,19 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             AcpSessionId::new(agent_session_id.clone()),
             &request,
             record_prompt.reservation.as_ref(),
+            self.managed_version.as_deref(),
         )
         .await
         {
             Ok(pending) => {
-                self.prompt_accepted = true;
+                self.record_prompt_admission();
                 self.accept_branch_version(recorded, &title_skills);
                 let _ = events.try_send(Ok(PromptSessionEvent::PromptAccepted {
                     turn_id: turn_id.clone(),
                     user_message_seq,
                     handoff_settled: settles_handoff,
                 }));
-                // Commit announced skill paths only once the ACP request is accepted on the wire:
-                // any failure before admission or send leaves the next prompt free to re-emit.
-                // A catalog read error skips both injection and commit so the next turn retries
-                // against the previous announced baseline. An initial turn with a readable empty
-                // catalog records the empty announced set (ADR D3) so a skill installed later
-                // arrives as an incremental update rather than full.
-                if let Some(skill_injection) = catalog_commit {
-                    if let Some(injection) = skill_injection {
-                        self.announced_skills = Some(injection.next_announced);
-                    } else {
-                        self.announced_skills.get_or_insert_with(Default::default);
-                    }
-                }
+                self.commit_prompt_skills(catalog_commit);
                 pending
             }
             Err(error) => {
@@ -274,6 +225,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             }
         };
         let mut liveness = self.prompt_liveness(&record_prompt, inactivity_policy);
+        if self.managed_version.is_some() {
+            liveness.forbid_retry();
+        }
+        let mut managed = crate::prompt_permissions::ManagedRequests::new(
+            self.events.clone(),
+            self.session.id.clone(),
+        );
         if settles_handoff {
             self.settle_accepted_handoff(branch_handoff, agent_session_id);
         }
@@ -478,16 +436,45 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 }
                 ActiveInput::Event(SessionEvent::Permission(permission)) => {
                     permission_seen = true;
-                    if let Err(error) = permissions
-                        .answer(
-                            &client,
-                            &self.session.id,
-                            permission,
-                            &mut liveness,
-                            input_state.boundary_deadline(),
-                        )
-                        .await
-                    {
+                    let result = if let Some(mode) = &self.managed_version {
+                        let payload = managed.register(permission, &mut permissions, &mut liveness);
+                        if mode.auto_allow.load(Ordering::Acquire)
+                            && let Some(option) = payload.options.first()
+                        {
+                            managed
+                                .reply(
+                                    &client,
+                                    RespondToPermissionRequest {
+                                        session_id: self.session.id.to_string(),
+                                        permission_request_id: payload.permission_request_id,
+                                        option_id: option.option_id.to_string(),
+                                    },
+                                    &mut permissions,
+                                    &mut liveness,
+                                    &self.turn_cancel,
+                                )
+                                .await
+                                .map(|_| ())
+                        } else {
+                            managed.announce(&payload);
+                            followers
+                                .send_event(LoadSessionEvent::PermissionRequest(payload.clone()));
+                            let _ =
+                                events.try_send(Ok(PromptSessionEvent::PermissionRequest(payload)));
+                            Ok(())
+                        }
+                    } else {
+                        permissions
+                            .answer(
+                                &client,
+                                &self.session.id,
+                                permission,
+                                &mut liveness,
+                                input_state.boundary_deadline(),
+                            )
+                            .await
+                    };
+                    if let Err(error) = result {
                         ora_warn!(session_id = %self.session.id, error = %error, "failed to answer permission request");
                         end_report.record(PromptEndCause::Unknown);
                         // An unanswerable permission request fails on Ora's side (D2).
@@ -617,8 +604,19 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     return;
                 }
                 ActiveInput::Command(RuntimeCommand::RespondToPermission { request, response }) => {
-                    let result =
-                        respond_permission(&client, request, &mut permissions.pending).await;
+                    let result = if self.managed_version.is_some() {
+                        managed
+                            .reply(
+                                &client,
+                                request,
+                                &mut permissions,
+                                &mut liveness,
+                                &self.turn_cancel,
+                            )
+                            .await
+                    } else {
+                        respond_permission(&client, request, &mut permissions.pending).await
+                    };
                     let _ = response.send(result);
                 }
                 ActiveInput::Command(RuntimeCommand::Cancel {
@@ -791,6 +789,8 @@ mod entry;
 mod failure;
 #[path = "actor_prompt/follow.rs"]
 mod follow;
+#[path = "actor_prompt/skills.rs"]
+mod skills;
 #[path = "actor_prompt/stale_load.rs"]
 mod stale_load;
 #[cfg(test)]

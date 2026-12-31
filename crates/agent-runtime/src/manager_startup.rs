@@ -38,7 +38,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         Ok(Self {
             inner: Arc::new(ManagerInner {
                 store,
-                directory,
+                directory: Arc::new(directory),
                 actors: RwLock::new(HashMap::new()),
                 unpublished_workflow_sessions: RwLock::new(HashMap::new()),
                 branch_inflight: std::sync::Mutex::new(std::collections::HashSet::new()),

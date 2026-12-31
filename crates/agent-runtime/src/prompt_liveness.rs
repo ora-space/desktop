@@ -79,6 +79,8 @@ pub(super) struct PromptLiveness {
     /// Index of the window currently in force; `windows.len() - 1` is the last attempt.
     attempt: usize,
     deadline: Instant,
+    permission_wait: Option<Instant>,
+    retry_forbidden: bool,
     running_tools: HashSet<ToolCallId>,
     pending_tools: HashSet<ToolCallId>,
     seen_pending_tools: HashSet<ToolCallId>,
@@ -192,6 +194,8 @@ impl PromptLiveness {
             pending_tool_window: PENDING_TOOL_INACTIVITY_WINDOW,
             attempt: 0,
             deadline: now,
+            permission_wait: None,
+            retry_forbidden: false,
             running_tools: HashSet::new(),
             pending_tools: HashSet::new(),
             seen_pending_tools: HashSet::new(),
@@ -224,7 +228,8 @@ impl PromptLiveness {
 
     /// Returns a deadline only while ordinary prompt progress is expected.
     pub(super) fn deadline(&self) -> Option<Instant> {
-        (self.timing() != TimingMode::Paused).then_some(self.deadline)
+        (self.permission_wait.is_none() && self.timing() != TimingMode::Paused)
+            .then_some(self.deadline)
     }
 
     /// Chooses the timing mode from the open parent tools, first matching rule wins (D1).
@@ -286,6 +291,7 @@ impl PromptLiveness {
     pub(super) fn wait_deadline(&self) -> Option<Instant> {
         self.wait_progress
             .as_ref()
+            .filter(|_| self.permission_wait.is_none())
             .map(|progress| progress.last + progress.limit)
     }
 
@@ -302,7 +308,7 @@ impl PromptLiveness {
 
     /// Reports whether the schedule still has a window for another re-send.
     pub(super) fn has_next_attempt(&self) -> bool {
-        self.attempt + 1 < self.windows.len()
+        !self.retry_forbidden && self.attempt + 1 < self.windows.len()
     }
 
     /// Moves to the next window after the current one expired, or reports the schedule
@@ -316,7 +322,7 @@ impl PromptLiveness {
 
     fn next_attempt_at(&mut self, now: Instant) -> Option<PromptRetry> {
         let max_retries = self.windows.len() - 1;
-        if self.attempt >= max_retries {
+        if !self.has_next_attempt() {
             return None;
         }
         self.attempt += 1;
@@ -452,6 +458,34 @@ impl PromptLiveness {
         let after = self.timing();
         if after != before && after != TimingMode::Paused {
             self.reset_at(now);
+        }
+    }
+
+    /// Once a managed turn may have run a tool, silence must never replay the prompt.
+    pub(super) fn forbid_retry(&mut self) {
+        self.retry_forbidden = true;
+    }
+
+    /// Overlapping prompts to the user share a single pause. Updates can still change
+    /// tool ownership while paused, so freeze elapsed time, not the set of active tools.
+    pub(super) fn pause_permission(&mut self) {
+        self.permission_wait.get_or_insert_with(Instant::now);
+    }
+
+    pub(super) fn resume_permission(&mut self, tool: &ToolCallUpdate, more: bool) {
+        if let Some(start) = self.permission_wait.take() {
+            let now = Instant::now();
+            let window = self.window();
+            self.deadline = now + self.deadline.saturating_duration_since(start).min(window);
+            if let Some(wait) = &mut self.wait_progress {
+                wait.last = now - start.saturating_duration_since(wait.last);
+            }
+        }
+        // Parent requests rearm their full window. A projected child keeps only
+        // the time that remained on the parent's clock before waiting.
+        self.permission_settled(tool);
+        if more {
+            self.pause_permission();
         }
     }
 
@@ -820,6 +854,35 @@ mod tests {
             ToolCallUpdateFields::new().status(ToolCallStatus::InProgress),
         )));
         assert_eq!(liveness.deadline(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn overlapping_managed_permissions_freeze_elapsed_time_without_replaying() {
+        let mut live = PromptLiveness::new(&WIDENING_WINDOWS);
+        let child = serde_json::from_value(serde_json::json!({
+            "toolCallId":"child:tool", "_meta":{"opencode/child-session":{"id":"child","parentID":"root","depth":1}}
+        })).unwrap();
+        let parent = ToolCallUpdate::new("parent", ToolCallUpdateFields::new());
+        live.forbid_retry();
+        let elapsed = Duration::from_secs(20);
+        tokio::time::advance(elapsed).await;
+        live.pause_permission();
+        tokio::time::advance(Duration::from_secs(901)).await;
+        live.pause_permission();
+        live.resume_permission(&child, true);
+        assert_eq!(live.deadline(), None);
+        tokio::time::advance(Duration::from_secs(901)).await;
+        live.resume_permission(&child, false);
+        assert_eq!(
+            live.deadline(),
+            Some(Instant::now() + WIDENING_WINDOWS[0] - elapsed)
+        );
+        live.pause_permission();
+        tokio::time::advance(Duration::from_secs(901)).await;
+        live.resume_permission(&parent, false);
+        assert_eq!(live.deadline(), Some(Instant::now() + WIDENING_WINDOWS[0]));
+        assert!(!live.has_next_attempt());
+        assert_eq!(live.next_attempt(), None);
     }
 
     /// A background child's permission roundtrip does not prove parent progress either.

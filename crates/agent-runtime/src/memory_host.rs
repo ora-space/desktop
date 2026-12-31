@@ -24,6 +24,12 @@ pub struct MissingSession(String);
 #[derive(Clone, Default)]
 pub struct MemorySessionStore {
     rows: Arc<Mutex<Vec<Session>>>,
+    #[cfg(test)]
+    pub(crate) managed: Arc<Mutex<Vec<WorkspaceId>>>,
+    #[cfg(test)]
+    pub(crate) unresolved: Arc<Mutex<Vec<SessionId>>>,
+    #[cfg(test)]
+    pub(crate) stale_bindings: Arc<Mutex<Vec<SessionId>>>,
 }
 
 impl MemorySessionStore {
@@ -45,6 +51,28 @@ impl MemorySessionStore {
 
 impl SessionStore for MemorySessionStore {
     type Error = MissingSession;
+
+    #[cfg(test)]
+    fn is_managed_chat(&self, workspace_id: &WorkspaceId) -> Result<bool, Self::Error> {
+        Ok(self.managed.lock().unwrap().contains(workspace_id))
+    }
+
+    #[cfg(test)]
+    fn claim_managed_delivery(
+        &self,
+        session_id: &SessionId,
+        _intent: Option<&str>,
+    ) -> Result<(), Self::Error> {
+        if self.unresolved.lock().unwrap().contains(session_id) {
+            return Err(MissingSession(session_id.to_string()));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn managed_binding_stale(&self, id: &SessionId) -> Result<bool, Self::Error> {
+        Ok(self.stale_bindings.lock().unwrap().contains(id))
+    }
 
     fn accept_version(
         &self,
