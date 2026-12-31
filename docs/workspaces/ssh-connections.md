@@ -6,6 +6,10 @@ A saved SSH connection lets Ora log in to a Linux server and keep one stream to 
 `ora-remote-helper`. The agent stays on the user's computer. Adding servers is switched off in the
 interface (`SSH_CONNECTIONS_AVAILABLE`) until projects on a server can be opened.
 
+The rules and their reasons are decided in the specs ADR
+[One system `ssh` process per remote connection, with a fixed identity](https://github.com/ora-space/specs/blob/main/decisions/desktop/core/remote-workspace/connection/0-one-ssh-connection-with-fixed-identity.md). This page only says
+where the code is and how far it goes today.
+
 ## Where things live
 
 | Part                                                | Owns                                                                                                            |
