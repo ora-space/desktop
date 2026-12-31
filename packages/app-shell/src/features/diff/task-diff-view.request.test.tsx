@@ -179,14 +179,15 @@ describe("TaskDiffView file requests", () => {
     async (mode) => {
       const paths = ["demo.md", "packages/app/demo.md", "unrelated/demo.md"];
       const missing = vi.fn();
+      let failed = true;
       const request = renderRequestedDiff({
         hasBaseline: false,
         path: "demo.md",
         onFileNotFound: missing,
-        getWorkspaceStatus: async () => ({
-          entries: [],
-          workspacePrefix: "packages/app",
-        }),
+        getWorkspaceStatus: async () => {
+          if (failed) throw new Error("status unavailable");
+          return { entries: [], workspacePrefix: "packages/app" };
+        },
         getWorkspaceDiff: async ({ selection }) => {
           if (selection.kind === "files")
             return {
@@ -216,6 +217,11 @@ describe("TaskDiffView file requests", () => {
           };
         },
       });
+      const user = userEvent.setup();
+      await screen.findByRole("alert");
+      expect(missing).not.toHaveBeenCalled();
+      failed = false;
+      await user.click(screen.getByRole("button", { name: "刷新变更" }));
       if (mode === "files") {
         await userEvent
           .setup()

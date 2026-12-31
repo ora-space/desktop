@@ -196,19 +196,23 @@ export function TaskDiffView({
   );
   const statusQuery = useWorkspaceStatus(workspaceId, gitReadsEnabled);
   const prefix = statusQuery.data?.workspacePrefix;
+  // A failed initial status read leaves the project prefix unknown. Keep
+  // the link pending until retry instead of matching a same-named root file.
+  const awaitingPrefix =
+    gitReadsEnabled && !hasBaseline && statusQuery.data === undefined;
   const fileRequest = useMemo(() => {
     if (
       !navigationRequest?.workspaceRelative ||
       isAbsoluteWorkspacePath(navigationRequest.path)
     )
       return navigationRequest;
-    if (statusQuery.isLoading) return undefined;
+    if (awaitingPrefix) return undefined;
     if (!prefix) return navigationRequest;
     const relative = navigationRequest.path
       .replaceAll("\\", "/")
       .replace(/^\.\//, "");
     return { ...navigationRequest, path: prefix + "/" + relative };
-  }, [navigationRequest, prefix, statusQuery.isLoading]);
+  }, [navigationRequest, prefix, awaitingPrefix]);
   const onFileNotFound = useMemo(() => {
     if (!prefix || !openWorkspaceFile) return openWorkspaceFile;
     const base = prefix + "/";
