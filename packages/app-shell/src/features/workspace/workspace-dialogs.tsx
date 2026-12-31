@@ -15,7 +15,6 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-  toast,
 } from "@ora/ui";
 import { IconTrash } from "@tabler/icons-react";
 import { EntityDialog, type EntityField } from "./entity-dialog";
