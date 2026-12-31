@@ -99,6 +99,9 @@ function createHost(initial: RemoteConnection[]) {
     calls: [] as string[],
     removesCredentials: true,
     answers: [] as AnswerRemotePromptRequest[],
+    /** How many answers still get lost on the way, and those that did. */
+    losesAnswers: 0,
+    lostAnswers: [] as AnswerRemotePromptRequest[],
     /** What a test asks the person before it goes on. */
     asks: null as ((id: string) => Promise<void>) | null,
   };
@@ -147,6 +150,11 @@ function createHost(initial: RemoteConnection[]) {
     connectRemote: record("connect"),
     disconnectRemote: record("disconnect"),
     answerRemotePrompt: async (request) => {
+      if (host.losesAnswers > 0) {
+        host.losesAnswers -= 1;
+        host.lostAnswers.push(request);
+        throw new Error("lost");
+      }
       host.answers.push(request);
       host.connections = host.connections.map((connection) =>
         connection.id === request.connectionId
@@ -245,15 +253,17 @@ it("leaves nothing behind when a tested server is not saved", async () => {
   await screen.findByText("还没有添加服务器。");
 });
 
-it("points to the connection that already exists", async () => {
-  const { user } = await renderPage([
+it("points to the connection that already exists and still adds another", async () => {
+  const { host, user } = await renderPage([
     connectionOf({ host: "gpu.example", user: "bob" }),
   ]);
   const dialog = await fillNewServer(user);
-  expect(within(dialog).getByRole("alert")).toHaveTextContent("Build server");
-  expect(
-    within(dialog).getByRole("button", { name: "测试连接" }),
-  ).toBeDisabled();
+  expect(within(dialog).getByText(/已经添加过.*Build server/)).toBeVisible();
+
+  // After a server was set up anew, adding its address again is the only way back to it.
+  await user.click(within(dialog).getByRole("button", { name: "测试连接" }));
+  await within(dialog).findByRole("button", { name: "保存" });
+  expect(host.connections.map(({ id }) => id)).toEqual(["c1", "new-1"]);
 });
 
 it("asks for a password without offering to keep it by default", async () => {
@@ -373,9 +383,7 @@ it("asks for the password when the one from the form could not be handed over", 
   const { host, client } = createHost([
     connectionOf({ state: { kind: "awaitingInput" }, prompt: PASSWORD_PROMPT }),
   ]);
-  const answerPrompt = vi
-    .spyOn(client.remoteConnection, "answerPrompt")
-    .mockRejectedValueOnce(new Error("lost"));
+  host.losesAnswers = 1;
   const withdraw = offerPassword("c1", { value: "secret", remember: false });
   render(
     <StrictMode>
@@ -390,7 +398,9 @@ it("asks for the password when the one from the form could not be handed over", 
   );
 
   expect(await screen.findByRole("dialog", { name: /登录/ })).toBeVisible();
-  expect(answerPrompt).toHaveBeenCalledOnce();
+  expect(host.lostAnswers.map(({ answer }) => answer)).toEqual([
+    { kind: "text", value: "secret", remember: false },
+  ]);
   expect(host.answers).toEqual([]);
   withdraw();
 });
@@ -520,7 +530,8 @@ it("says what comes next according to the state of the connection", async () => 
   ]);
 });
 
-it("lists what uses a connection instead of deleting it", async () => {
+// Deleting it after a confirmation is not built yet; until then the dialog only lists them.
+it("lists what uses a connection, which cannot be deleted yet", async () => {
   const { host, user } = await renderPage([connectionOf({})]);
   host.dependents = [
     { kind: "project", id: "p", name: "App" },

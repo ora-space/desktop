@@ -6,6 +6,10 @@ A saved SSH connection lets Ora log in to a Linux server and keep one stream to 
 `ora-remote-helper`. The agent stays on the user's computer. Adding servers is switched off in the
 interface (`SSH_CONNECTIONS_AVAILABLE`) until projects on a server can be opened.
 
+The rules and their reasons are decided in the specs ADR
+[One system `ssh` process per remote connection, with a fixed identity](https://github.com/ora-space/specs/blob/main/decisions/desktop/core/remote-workspace/connection/0-one-ssh-connection-with-fixed-identity.md). This page only says
+where the code is and how far it goes today.
+
 ## Where things live
 
 | Part                                                | Owns                                                                                                            |
@@ -25,9 +29,11 @@ interface (`SSH_CONNECTIONS_AVAILABLE`) until projects on a server can be opened
   before anything is contacted.
 - `ssh` asks through `ora-askpass`. Ora carries that program inside itself, writes it to a private
   directory at the first login, and checks it before every login. Starting Ora writes and starts
-  nothing for SSH. The first login also removes private directories a crashed Ora left behind. The
-  program reaches Ora through a channel only the current user can open. A secret never appears in
-  arguments, environment variables or files.
+  nothing for SSH. The first login also removes private directories a crashed Ora left behind, but
+  only those that provably belong to the current user and that no other user can change: by owner
+  and mode on Unix, by owner and access list on Windows. The program reaches Ora through a channel
+  only the current user can open. A secret never appears in arguments, environment variables or
+  files.
 - A first login shows the fingerprint. The confirmed host key is stored with the connection, and a
   different one ends every later login before a secret is sent. There is no way to ignore that.
 - A password, or the passphrase of a chosen key file, is stored in the secure store only when the
@@ -72,8 +78,11 @@ the stored connection changes. The interface then reads the list again.
 - Changing the login method or the key removes the credential that no longer applies. The interface
   says so when the secure store does not remove it, as it does for forgetting a credential and for
   deleting a connection.
-- A connection that a project or session uses cannot be deleted. The transaction that deletes it
-  checks this again and names the dependents.
+- A connection that a project or session uses is only refused for now: the transaction that deletes
+  it checks this again and names the dependents. That is not the final rule. Under D8 of the ADR the
+  person sees this list, confirms, and the connection is deleted, while those projects and sessions
+  stay but can no longer be used. This arrives once projects on a server can be opened and commands
+  there can be ended.
 
 ## The embedded programs
 

@@ -7,7 +7,8 @@
 pub const ADDRESS_VARIABLE: &str = "ORA_ASKPASS_ADDRESS";
 /// Carries the token that ties a question to one login attempt.
 pub const TOKEN_VARIABLE: &str = "ORA_ASKPASS_TOKEN";
-/// The argument that makes the program exit successfully without contacting anything.
+/// The argument that makes the program exit successfully without contacting anything, as long as
+/// neither variable above is set: with them it is a question that happens to read like this.
 pub const SELF_TEST_ARGUMENT: &str = "--ora-self-test";
 /// Prompts and answers are short; a longer length prefix is not one of ours.
 pub const MAX_MESSAGE_BYTES: usize = 16 * 1024;

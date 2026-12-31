@@ -1,8 +1,9 @@
 //! Started by `ssh` for one question: hands the prompt to Ora and prints the answer.
 //!
 //! Nothing is stored and nothing is reported, because `ssh` shows this program's error output to
-//! nobody. Without an answer the program does not even exit: `ssh` would take that for an empty
-//! password and send it.
+//! nobody. Without an answer the program never exits successfully, because `ssh` would take that
+//! for an empty password and send it. It waits for longer than Ora lets a login take, so Ora has
+//! ended `ssh` by then, and exits with a failure only so that it does not stay behind.
 
 // Without a console subsystem Windows does not flash a window for every question. `ssh` passes
 // the standard output handle explicitly, so the answer still reaches it.
@@ -62,7 +63,13 @@ fn ask(prompt: &str) -> Result<Option<Zeroizing<Vec<u8>>>> {
 
 fn main() {
     let prompt = std::env::args_os().nth(1).unwrap_or_default();
-    if prompt == SELF_TEST_ARGUMENT {
+    // `ssh` always passes on where to ask, and Ora's own check of the program never does. A server
+    // may word a question exactly like that check's argument; it is asked like any other, because
+    // exiting here would answer it with an empty line.
+    let comes_from_ssh = [ADDRESS_VARIABLE, TOKEN_VARIABLE]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some());
+    if prompt == SELF_TEST_ARGUMENT && !comes_from_ssh {
         return;
     }
     let printed = ask(&prompt.to_string_lossy()).and_then(|answer| match answer {

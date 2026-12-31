@@ -1,7 +1,8 @@
 //! What Ora keeps about one connection, split between the database and the secure store.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ora_application::Clock as _;
 use ora_db::SqliteRemoteConnectionRepository;
@@ -22,6 +23,20 @@ use uuid::Uuid;
 use super::credential::{self, CredentialStore};
 use crate::clock::SystemClock;
 
+/// Makes every change of a connection's entry in the secure store one step with the state that
+/// allows the entry, for all who change it: a login that remembers, and a removal of what is out
+/// of use. Without it a removal could land between the two halves of a save and take the entry
+/// away from under a state that says it is there.
+#[derive(Clone, Default)]
+pub(super) struct CredentialChanges(Arc<Mutex<HashMap<RemoteConnectionId, Arc<Mutex<()>>>>>);
+
+impl CredentialChanges {
+    fn of(&self, id: &RemoteConnectionId) -> Arc<Mutex<()>> {
+        let mut changes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(changes.entry(id.clone()).or_default())
+    }
+}
+
 /// The stored side of one connection.
 #[derive(Clone)]
 pub(super) struct StoredConnection {
@@ -29,6 +44,8 @@ pub(super) struct StoredConnection {
     repository: SqliteRemoteConnectionRepository,
     store: Arc<dyn CredentialStore>,
     clock: SystemClock,
+    /// Held while the entry and its state change together.
+    credential_change: Arc<Mutex<()>>,
 }
 
 /// Hides which record failed behind what the person can be told.
@@ -42,13 +59,21 @@ impl StoredConnection {
         repository: SqliteRemoteConnectionRepository,
         store: Arc<dyn CredentialStore>,
         clock: SystemClock,
+        changes: &CredentialChanges,
     ) -> Self {
         Self {
+            credential_change: changes.of(&id),
             id,
             repository,
             store,
             clock,
         }
+    }
+
+    fn changing_credential(&self) -> MutexGuard<'_, ()> {
+        self.credential_change
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Reads the row as it is now.
@@ -160,6 +185,7 @@ impl Records for StoredConnection {
         let Some(entry) = credential::seal(profile, key, secret) else {
             return Ok(());
         };
+        let _change = self.changing_credential();
         self.set_credential(RemoteCredential::Disabled)?;
         let remembered = self
             .store
@@ -167,7 +193,7 @@ impl Records for StoredConnection {
             .map_err(failed)
             .and_then(|()| self.set_credential(RemoteCredential::Saved));
         if remembered.is_err()
-            && let Err(error) = self.discard_credential()
+            && let Err(error) = self.discard_changing_credential()
         {
             ora_warn!(connection_id = %self.id, error = %error, "SSH credential that could not be remembered was not removed");
         }
@@ -177,11 +203,38 @@ impl Records for StoredConnection {
     /// The state changes first: whatever happens to the entry afterwards, including a crash, it is
     /// not used again, not even after a restart.
     fn discard_credential(&self) -> Result<(), RecordError> {
+        let _change = self.changing_credential();
+        self.discard_changing_credential()
+    }
+}
+
+impl StoredConnection {
+    /// Does what [`Records::discard_credential`] does, for a caller that is already changing the
+    /// credential.
+    fn discard_changing_credential(&self) -> Result<(), RecordError> {
         let disabled = self.set_credential(RemoteCredential::Disabled);
         self.store.delete(self.id.as_ref()).map_err(failed)?;
         // The entry is gone, so a state that could not be written no longer matters for safety.
         disabled?;
         self.set_credential(RemoteCredential::None)
+    }
+
+    /// Removes an entry that is out of use, for example one listed as left over at the start. A
+    /// login may have saved an entry anew since it was listed; that one is in use and stays.
+    pub(super) fn remove_unused_credential(&self) -> Result<(), RecordError> {
+        let _change = self.changing_credential();
+        if !self
+            .repository
+            .is_credential_unused(&self.id)
+            .map_err(failed)?
+        {
+            return Ok(());
+        }
+        self.store.delete(self.id.as_ref()).map_err(failed)?;
+        if let Err(error) = self.repository.credential_removed(&self.id) {
+            ora_warn!(connection_id = %self.id, error = %error, "removal of an SSH credential was not recorded");
+        }
+        Ok(())
     }
 }
 
