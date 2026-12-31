@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -76,11 +77,37 @@ export function ConversationNavigator({
   const [preview, setPreview] = useState<AnchorPreview | null>(null);
   const [previousControlHovered, setPreviousControlHovered] = useState(false);
   const [nextControlHovered, setNextControlHovered] = useState(false);
-  const anchors =
-    providedAnchors ??
-    conversationAnchors(turns ?? [], t, hideInitialUserMessage);
+  const anchors = useMemo(
+    () =>
+      providedAnchors ??
+      conversationAnchors(turns ?? [], hideInitialUserMessage),
+    [providedAnchors, turns, hideInitialUserMessage],
+  );
+  const matchedActiveIndex = anchors.findIndex(
+    (anchor) => anchor.id === activeAnchorId,
+  );
+  const activeIndex =
+    matchedActiveIndex >= 0
+      ? matchedActiveIndex
+      : Math.max(0, anchors.length - 1);
+  // max-h-48 fits twelve h-4 ticks. Keep another viewport on each side.
+  const windowed = placement === "container" && anchors.length > 36;
+  const [firstVisible, setFirstVisible] = useState(activeIndex);
+  const start = windowed
+    ? Math.min(Math.max(0, firstVisible - 12), anchors.length - 36)
+    : 0;
+  const end = windowed ? start + 36 : anchors.length;
+  const visible = useMemo(
+    () =>
+      anchors
+        .slice(start, end)
+        .map((anchor) =>
+          "turn" in anchor ? projectAnchor(anchor, t) : anchor,
+        ),
+    [anchors, start, end, t],
+  );
   const previewAnchorId = preview?.anchorId ?? null;
-  const previewAnchor = anchors.find((anchor) => anchor.id === previewAnchorId);
+  const previewAnchor = visible.find((anchor) => anchor.id === previewAnchorId);
   const lastGeneratedAnchorId = anchors.at(-1)?.id;
 
   /** Positions the preview beside the actual tick while keeping it inside the viewport. */
@@ -142,6 +169,19 @@ export function ConversationNavigator({
     );
     if (!list || !track) return;
 
+    // A jump can target a tick outside the mounted range. Move only the rail.
+    if (
+      windowed &&
+      matchedActiveIndex >= 0 &&
+      (!activeButton || previousAnchorCountRef.current === null)
+    ) {
+      const height = track.scrollHeight / anchors.length;
+      list.scrollTop = Math.max(
+        0,
+        (matchedActiveIndex + 1) * height - list.clientHeight,
+      );
+      if (!activeButton) setFirstVisible(matchedActiveIndex);
+    }
     const previousCount = previousAnchorCountRef.current;
     const addedCount =
       previousCount === null ? 0 : Math.max(0, anchors.length - previousCount);
@@ -205,7 +245,13 @@ export function ConversationNavigator({
 
     previousAnchorCountRef.current = anchors.length;
     previousTrackHeightRef.current = trackHeight;
-  }, [activeAnchorId, anchors.length, lastGeneratedAnchorId]);
+  }, [
+    activeAnchorId,
+    anchors.length,
+    lastGeneratedAnchorId,
+    windowed,
+    matchedActiveIndex,
+  ]);
 
   const showRail = anchors.length >= minAnchors;
   useLayoutEffect(() => {
@@ -285,13 +331,6 @@ export function ConversationNavigator({
 
   if (!showRail) return null;
 
-  const matchedActiveIndex = anchors.findIndex(
-    (anchor) => anchor.id === activeAnchorId,
-  );
-  const activeIndex =
-    matchedActiveIndex >= 0
-      ? matchedActiveIndex
-      : Math.max(0, anchors.length - 1);
   const isAtLastAnchor = activeIndex === anchors.length - 1;
   const isAtNavigationEnd = isAtLastAnchor && isAtTail;
 
@@ -360,15 +399,35 @@ export function ConversationNavigator({
               pointerPositionRef.current = null;
               setPreview(null);
             }}
-            onScroll={syncPreviewWithPointer}
+            onScroll={(event) => {
+              const track = anchorTrackRef.current;
+              if (windowed && track?.scrollHeight) {
+                setFirstVisible(
+                  Math.floor(
+                    (event.currentTarget.scrollTop * anchors.length) /
+                      track.scrollHeight,
+                  ),
+                );
+              }
+              syncPreviewWithPointer();
+            }}
             className="scrollbar-hide relative max-h-48 overflow-y-auto overscroll-contain py-px"
           >
             <div
               ref={anchorTrackRef}
               data-testid="conversation-anchor-track"
+              style={
+                windowed
+                  ? {
+                      paddingTop: `calc(var(--spacing) * ${start * 4})`,
+                      paddingBottom: `calc(var(--spacing) * ${(anchors.length - end) * 4})`,
+                      overflowAnchor: "none",
+                    }
+                  : undefined
+              }
               className="flex flex-col items-end"
             >
-              {anchors.map((anchor) => {
+              {visible.map((anchor) => {
                 const active = anchor.id === activeAnchorId;
                 const previewed = anchor.id === previewAnchorId;
                 const baseWidth = ANCHOR_WIDTH[anchor.role];
@@ -495,54 +554,62 @@ export function ConversationNavigator({
   );
 }
 
-/** Builds stable prompt/response pairs so line length communicates message role. */
+interface TurnAnchor {
+  id: string;
+  turn: ChatTurn;
+  number: number;
+  role: ConversationAnchor["role"];
+}
+
+/** Keep navigation order independent of which previews are mounted. */
 function conversationAnchors(
   turns: ChatTurn[],
-  t: ReturnType<typeof useTranslation>["t"],
   hideInitialUserMessage: boolean,
-): ConversationAnchor[] {
-  return turns.flatMap((turn, index) => {
+): TurnAnchor[] {
+  const anchors: TurnAnchor[] = [];
+  turns.forEach((turn, index) => {
     const number = index + 1;
-    const anchors: ConversationAnchor[] = [];
     if (!hideInitialUserMessage || index > 0) {
-      const userPreview = previewMessage(
-        turn.userMessage.content,
-        t("chat.untitledTurn", { index: number }),
-      );
-      const userSummary = summarizeMessage(
-        userPreview,
-        t("chat.untitledTurn", { index: number }),
-      );
+      anchors.push({ id: `${turn.id}:user`, turn, number, role: "user" });
+    }
+    if (turn.items.length || turn.status !== "streaming") {
       anchors.push({
-        id: `${turn.id}:user`,
-        label: t("chat.userAnchorLabel", { index: number }),
-        preview: userPreview,
-        summary: userSummary,
-        role: "user",
+        id: `${turn.id}:response`,
+        turn,
+        number,
+        role: "assistant",
       });
     }
-    if (turn.items.length === 0 && turn.status === "streaming") return anchors;
-    const assistantPreview = responsePreview(turn, t("chat.assistantReplied"));
-    const assistantSummary = summarizeMessage(
-      assistantPreview,
-      t("chat.assistantReplied"),
-    );
-    return [
-      ...anchors,
-      {
-        id: `${turn.id}:response`,
-        label: t("chat.responseAnchorLabel", { index: number }),
-        preview: assistantPreview,
-        summary: assistantSummary,
-        role: "assistant" as const,
-      },
-    ];
   });
+  return anchors;
+}
+
+function projectAnchor(
+  { id, turn, role, number }: TurnAnchor,
+  t: ReturnType<typeof useTranslation>["t"],
+): ConversationAnchor {
+  const user = role === "user";
+  const fallback = user
+    ? t("chat.untitledTurn", { index: number })
+    : t("chat.assistantReplied");
+  const preview = user
+    ? previewMessage(turn.userMessage.content, fallback)
+    : responsePreview(turn, fallback);
+  return {
+    id,
+    role,
+    preview,
+    label: user
+      ? t("chat.userAnchorLabel", { index: number })
+      : t("chat.responseAnchorLabel", { index: number }),
+    summary: summarizeMessage(preview, fallback),
+  };
 }
 
 /** Chooses the latest readable Agent activity for the response preview. */
 function responsePreview(turn: ChatTurn, fallback: string): string {
-  for (const item of [...turn.items].reverse()) {
+  for (let index = turn.items.length - 1; index >= 0; index--) {
+    const item = turn.items[index]!;
     switch (item.kind) {
       case "message":
       case "thought":
