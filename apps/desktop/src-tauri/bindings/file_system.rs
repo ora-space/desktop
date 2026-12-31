@@ -4,6 +4,21 @@ use super::{Binding, Permission};
 
 pub(super) const BINDINGS: &[Binding] = &[
     Binding::Unary {
+        operation: "listManagedDirectory",
+        handler: "commands::files::list_managed_directory",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
+        operation: "readManagedFile",
+        handler: "commands::files::read_managed_file",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
+        operation: "saveManagedFileAs",
+        handler: "commands::files::save_managed_file_as",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
         operation: "listWorkspaceDirectory",
         handler: "commands::files::list_workspace_directory",
         permission: Permission::MainWebview,

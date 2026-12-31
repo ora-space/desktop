@@ -176,6 +176,11 @@ export type DiscoverAgentResponse = {
   commands?: Array<AgentCommand>;
 };
 
+export type DiscoverManagedRequest = {
+  agentRef: string;
+  includeCommands: boolean;
+};
+
 /**
  * Requests the live detection status of every application-scoped agent runtime.
  */
@@ -212,6 +217,13 @@ export type GetSessionRequest = { sessionId: string };
  * Returns one session payload after a successful fetch.
  */
 export type GetSessionResponse = { session: Session };
+
+export type ListManagedRequest = { measure?: boolean };
+
+export type ListManagedResponse = {
+  chats: Array<ManagedChatInfo>;
+  permissions: Array<ManagedPermission>;
+};
 
 /**
  * Requests the full visible session list.
@@ -269,6 +281,31 @@ export type LoadSessionEvent =
  */
 export type LoadSessionRequest = { sessionId: string };
 
+export type ManagedChatInfo = {
+  workspaceId: string;
+  intentId: string;
+  delivery: string;
+  relativePath: string;
+  sessionId: string | null;
+  createdAt: number;
+  updatedAt: number;
+  path: string | null;
+  size: number | null;
+  state: ManagedDirectoryState;
+  identity: string | null;
+};
+
+export type ManagedDirectoryState =
+  | "available"
+  | "missing"
+  | "changed"
+  | "unavailable";
+
+export type ManagedPermission = {
+  sessionId: string;
+  request: SessionPermissionRequest;
+};
+
 /**
  * Streams one prompt turn and ends with the provider's typed stop reason.
  */
@@ -314,6 +351,11 @@ export type PromptSessionEvent =
  * Carries one or more ACP content blocks to the provider session.
  */
 export type PromptSessionRequest = {
+  /**
+   * Present only for the first dispatch of a managed draft. Never treat a delayed
+   * duplicate as a follow-up, even after the original prompt has finished.
+   */
+  managedIntentId?: string;
   sessionId: string;
   prompt: Array<import("@agentclientprotocol/sdk").ContentBlock>;
   /**
@@ -341,6 +383,11 @@ export type PromptSessionRequest = {
    * resolves each one to its current `SKILL.md` before the prompt reaches the agent.
    */
   selectedSkills?: Array<SelectedSkill>;
+};
+
+export type RecoverManagedRequest = {
+  workspaceId: string;
+  identity: string | null;
 };
 
 /**
@@ -510,6 +557,15 @@ export type SessionSourceRange = {
  */
 export type SessionStatus = "running" | "stopped";
 
+export type SetManagedAutoAllowRequest = {
+  expectedAgentRef: string;
+  expectedIdentity: string;
+  sessionId: string;
+  enabled: boolean;
+};
+
+export type SetManagedAutoAllowResponse = Record<symbol, never>;
+
 /**
  * Sets one selectable configuration option on a persisted session.
  *
@@ -528,6 +584,12 @@ export type SetSessionConfigRequest = {
  * session's streams and `getSessionOptions`, never through this answer.
  */
 export type SetSessionConfigResponse = Record<symbol, never>;
+
+export type StartManagedRequest = {
+  intentId: string;
+  agentRef: string;
+  model: string | null;
+};
 
 /**
  * Creates and persists one provider-backed session when the user first sends.
