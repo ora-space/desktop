@@ -98,6 +98,7 @@ export function MessageList({
     turns,
     taskId !== undefined || projectId !== undefined,
     embedded,
+    onServer,
   );
   const artifactIndex = artifactIndices?.[turns.length - 1];
   const chatLinkValue = useMemo(() => {

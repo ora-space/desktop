@@ -85,6 +85,8 @@ for both. The differences:
 - A file that is too large and a file that is not text are reported separately.
 - Without a connection the panel keeps what it read and says that it may be out of date, while `@`
   says that files are unavailable and lists none.
+- Links in chats tell paths apart that differ only in case, from collecting the paths of a turn to
+  opening one. On this computer such paths are one file.
 
 ## In the interface
 
