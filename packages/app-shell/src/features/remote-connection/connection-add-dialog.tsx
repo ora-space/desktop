@@ -86,8 +86,7 @@ export function ConnectionAddDialog({ onClose }: { onClose: () => void }) {
     host.trim() !== "" &&
     user.trim() !== "" &&
     parsePort(port) !== undefined &&
-    isLoginComplete(login) &&
-    duplicate === undefined;
+    isLoginComplete(login);
   const hasPassed = report !== null && report.failure === null;
 
   /** Whatever was tested no longer describes the form. */
@@ -168,8 +167,12 @@ export function ConnectionAddDialog({ onClose }: { onClose: () => void }) {
                 edited();
               }}
             />
+            {/* Only a hint: after a server was set up anew, adding it again is the way back. */}
             {duplicate !== undefined && (
-              <p role="alert" className="break-words text-sm text-destructive">
+              <p
+                role="status"
+                className="break-words text-sm text-muted-foreground"
+              >
                 {t("remote.add.duplicate", {
                   name: `${duplicate.name} (${connectionAddress(duplicate)})`,
                 })}

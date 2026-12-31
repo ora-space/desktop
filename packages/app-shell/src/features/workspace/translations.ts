@@ -26,6 +26,7 @@ export const workspaceTranslations = {
     "managed.scope":
       "聊天记录独立，文件共享。独立目录不能限制 Agent 的文件访问。未提交给 Ora 的操作由 Agent 管理。",
     "managed.model": "所选模型不可用，请重新选择。",
+    "managed.useDefault": "使用 Agent 默认模型",
     "managed.setup": "配置 Agent",
     "managed.saveFailed": "无法保存发送状态，未发送。",
     "workspace.workflowRenderError.title": "无法显示这个工作流",
@@ -109,6 +110,7 @@ export const workspaceTranslations = {
       "该任务的会话记录、Git 工作树及其 ora/* 分支将被删除。未提交的修改和仅存在于该分支的提交将永久丢失，此操作无法撤销。",
     "delete.directTaskDescription":
       "仅删除该会话记录；项目目录本身不受影响，此操作无法撤销。",
+    "delete.queued": " 将同时删除 {{total}} 条排队消息。",
     "delete.entryDescription":
       "将永久删除此入口的 {{total}} 个版本（含原版）及 {{pending}} 个未完成的编辑。独立分支会保留。",
     "delete.sessionDescription": "该 Agent 会话将被永久删除，此操作无法撤销。",
@@ -246,6 +248,7 @@ export const workspaceTranslations = {
     "managed.scope":
       "Chat histories are separate. Branches share files. This folder does not restrict file access. The agent manages operations it does not submit to Ora.",
     "managed.model": "The selected model is unavailable. Choose another model.",
+    "managed.useDefault": "Use Agent default model",
     "managed.setup": "Configure agent",
     "managed.saveFailed": "Could not save delivery state. Message not sent.",
     "workspace.workflowRenderError.title": "Unable to display this workflow",
@@ -337,6 +340,7 @@ export const workspaceTranslations = {
       "This task's session history, Git worktree, and its ora/* branch will be deleted. Uncommitted changes and commits that exist only on that branch will be permanently lost. This cannot be undone.",
     "delete.directTaskDescription":
       "Only this session's history is deleted; the project directory itself is untouched. This cannot be undone.",
+    "delete.queued": " This also deletes {{total}} queued messages.",
     "delete.entryDescription":
       "Permanently delete {{total}} versions (including the original) and {{pending}} unfinished edits. Independent branches will be kept.",
     "delete.sessionDescription":

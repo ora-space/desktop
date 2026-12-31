@@ -1,6 +1,16 @@
+import { findModelOption } from "@ora/chat";
 import { useQuery } from "@tanstack/react-query";
 import { create } from "zustand";
 import { useContractsClient } from "../../contracts-client-context";
+
+// A lone mode or thought-level control is not a model a user can confirm.
+// Keep the legacy fallback only when the provider omitted its category.
+export function managedModelOption(
+  options: Parameters<typeof findModelOption>[0],
+) {
+  const option = findModelOption(options);
+  return !option?.category || option.category === "model" ? option : null;
+}
 
 export const managedChatKey = ["session", "managed"] as const;
 export function useManagedChats(poll = false) {

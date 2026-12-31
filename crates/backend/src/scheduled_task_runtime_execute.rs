@@ -137,6 +137,7 @@ impl DesktopScheduledRunExecutor {
                 },
             ));
         let request = PromptSessionRequest {
+            queued: false,
             managed_intent_id: None,
             session_id: session_id.to_string(),
             prompt: vec![ContentBlock::Text(TextContent::new(

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use super::wire::SELF_TEST_ARGUMENT;
+use super::wire::{ADDRESS_VARIABLE, SELF_TEST_ARGUMENT, TOKEN_VARIABLE};
 use crate::private_dir::{PrivateDirectory, is_exclusive, remove_leftovers};
 
 /// Marks the directories this module creates.
@@ -141,12 +141,15 @@ fn write_executable(path: &Path, contents: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
-/// Starts the program without a question.
+/// Starts the program without a question. It takes the argument for one unless it is told where
+/// to ask, so nothing of that may reach it from Ora's own environment.
 fn self_test(path: &Path) -> io::Result<()> {
     let mut attempts_left = 20;
     loop {
         let started = Command::new(path)
             .arg(SELF_TEST_ARGUMENT)
+            .env_remove(ADDRESS_VARIABLE)
+            .env_remove(TOKEN_VARIABLE)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

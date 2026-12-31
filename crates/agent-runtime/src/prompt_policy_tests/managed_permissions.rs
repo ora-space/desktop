@@ -459,6 +459,88 @@ fn managed_start_returns_real_model_choices_without_prompting_on_discovery_misma
 }
 
 #[test]
+fn managed_first_send_rechecks_rebuilt_model_before_claim_or_history() {
+    run_case(async {
+        use agent_client_protocol_schema::v1::SessionUpdate;
+        let mut f = Fixture::with_load_support(false).await;
+        let saved = f.seed_session("draft");
+        f.manager
+            .inner
+            .store
+            .managed
+            .lock()
+            .unwrap()
+            .push(saved.workspace_id);
+        let receipts = f.manager.inner.store.receipts.clone();
+        let mut request = prompt("draft");
+        request.managed_intent_id = Some("intent".into());
+        request.model = Some("B".into());
+        let manager = f.manager.clone();
+        let admission = tokio::spawn(async move { manager.prompt_session(request).await });
+        let setup = f.next_frame().await;
+        assert_eq!(setup["method"], "session/new");
+        let options = json!([{"id":"model","name":"Model","category":"model","type":"select",
+            "currentValue":"C","options":[{"value":"C","name":"C"}]}]);
+        f.agent.send(AgentInput::RawFrame(json!({
+            "jsonrpc":"2.0","id":setup["id"],"result":{"sessionId":"replacement","configOptions":options}
+        }))).unwrap();
+        let mut stream = admission.await.unwrap().unwrap();
+        let Some(Ok(PromptSessionEvent::SessionUpdate {
+            update: SessionUpdate::ConfigOptionUpdate(update),
+            ..
+        })) = stream.recv().await
+        else {
+            panic!("missing replacement choices")
+        };
+        assert_eq!(
+            crate::model_config::current_model(&update.config_options).as_deref(),
+            Some("C")
+        );
+        let failure = stream.recv().await.unwrap().unwrap_err();
+        assert!(matches!(
+            failure.public_error(),
+            ora_contracts::PublicError::AgentModelDiscoveryFailed(_)
+        ));
+        assert!(f.frames.try_recv().is_err());
+        assert_eq!(receipts.lock().unwrap().claims, 0);
+        assert_eq!(
+            f.manager.find_session("draft").unwrap().agent_session_id,
+            "draft"
+        );
+        let history =
+            ora_history::read_session_history(&f._directory.path().join("sessions"), "draft")
+                .unwrap();
+        assert!(
+            history
+                .lines
+                .iter()
+                .all(|line| matches!(line.record, ora_history::HistoryRecord::Meta(_)))
+        );
+
+        // The user explicitly accepts the provider default on the same intent.
+        let mut confirmed = prompt("draft");
+        confirmed.managed_intent_id = Some("intent".into());
+        let mut stream = opened(f.manager.prompt_session(confirmed).await.unwrap()).await;
+        let sent = f.next_frame().await;
+        assert_eq!(sent["method"], "session/prompt");
+        assert_eq!(sent["params"]["sessionId"], "replacement");
+        assert_eq!(receipts.lock().unwrap().claims, 1);
+        f.agent
+            .send(AgentInput::Finish(
+                "replacement".into(),
+                StopReason::EndTurn,
+            ))
+            .unwrap();
+        assert_eq!(completion(&mut stream).await, StopReason::EndTurn);
+        assert_eq!(
+            f.manager.find_session("draft").unwrap().agent_session_id,
+            "replacement"
+        );
+        f.shutdown().await;
+    });
+}
+
+#[test]
 fn managed_successful_load_keeps_the_same_bindings_explicit_grant() {
     run_case(async {
         let mut f = Fixture::with_load_support(true).await;

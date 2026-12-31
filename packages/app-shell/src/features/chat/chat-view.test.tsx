@@ -1780,6 +1780,37 @@ describe("Composer", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
   });
 
+  it("queues text during a response and preserves the draft on refusal", async () => {
+    const user = userEvent.setup();
+    const send = vi.fn();
+    const queue = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    const stop = vi.fn();
+    renderWithI18n(
+      <Composer
+        onQueue={queue}
+        onSend={send}
+        isResponding
+        isStreaming
+        onStop={stop}
+      />,
+    );
+    const editor = screen.getByRole("textbox");
+    await user.type(editor, "next");
+    fireEvent.keyDown(editor, {
+      key: "Enter",
+      isComposing: true,
+      keyCode: 229,
+    });
+    expect(queue).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(queue).toHaveBeenCalledWith("next");
+    expect(composerText(editor)).toBe("");
+    await user.type(editor, "keep{Enter}");
+    expect(composerText(editor)).toBe("keep");
+    expect(send).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+  });
+
   it("keeps a document pasted into the next draft during an agent response", async () => {
     const user = userEvent.setup();
     const send = vi.fn();
@@ -3102,50 +3133,54 @@ describe("Composer", () => {
     ).toBeUndefined();
   });
 
-  it("restores a hard failure onto the session the draft adopted", async () => {
-    const user = userEvent.setup();
-    let rejectSend!: (error: Error) => void;
-    let sendPromise!: Promise<void>;
-    const onSend = vi.fn(() => {
-      sendPromise = new Promise<void>((_resolve, reject) => {
-        rejectSend = reject;
+  it.each(["", "new draft"])(
+    "restores a failed adopted send without overwriting %s",
+    async (next) => {
+      const user = userEvent.setup();
+      let rejectSend!: (error: Error) => void;
+      let sendPromise!: Promise<void>;
+      const onSend = vi.fn(() => {
+        sendPromise = new Promise<void>((_resolve, reject) => {
+          rejectSend = reject;
+        });
+        return sendPromise;
       });
-      return sendPromise;
-    });
-    useComposerInputStore.getState().reset();
-    useDraftSessionsStore.getState().clear();
-    const draftId = useDraftSessionsStore.getState().ensureEmptyDraft({
-      projectId: "project-1",
-      taskId: null,
-    });
-    useWorkspaceSelectionStore
-      .getState()
-      .selectDraft(draftId, null, "project-1");
-
-    renderWithI18n(<Composer onSend={onSend} isResponding={false} />);
-    const textarea = screen.getByRole("textbox");
-    await user.type(textarea, "keep on session{Enter}");
-
-    await act(() => {
+      useComposerInputStore.getState().reset();
+      useDraftSessionsStore.getState().clear();
+      const draftId = useDraftSessionsStore.getState().ensureEmptyDraft({
+        projectId: "project-1",
+        taskId: null,
+      });
       useWorkspaceSelectionStore
         .getState()
-        .selectSession("adopted-session", "task-1", "project-1");
-    });
-    await flushComposerEffects();
-    await waitFor(() => expect(composerText(textarea)).toBe(""));
+        .selectDraft(draftId, null, "project-1");
 
-    await act(async () => {
-      const error = new Error("attach failed");
-      noteFailedSendSession(error, "adopted-session");
-      rejectSend(error);
-      await sendPromise.then(
-        () => undefined,
-        () => undefined,
-      );
-      await Promise.resolve();
-    });
-    expect(composerText(textarea)).toBe("keep on session");
-  });
+      renderWithI18n(<Composer onSend={onSend} isResponding={false} />);
+      const textarea = screen.getByRole("textbox");
+      await user.type(textarea, "keep on session{Enter}");
+
+      await act(() => {
+        useWorkspaceSelectionStore
+          .getState()
+          .selectSession("adopted-session", "task-1", "project-1");
+      });
+      await flushComposerEffects();
+      await waitFor(() => expect(composerText(textarea)).toBe(""));
+
+      if (next) await user.type(textarea, next);
+      await act(async () => {
+        const error = new Error("attach failed");
+        noteFailedSendSession(error, "adopted-session");
+        rejectSend(error);
+        await sendPromise.then(
+          () => undefined,
+          () => undefined,
+        );
+        await Promise.resolve();
+      });
+      expect(composerText(textarea)).toBe(next || "keep on session");
+    },
+  );
 
   it("mentions a workspace file with @ and inserts a path chip", async () => {
     const user = userEvent.setup();

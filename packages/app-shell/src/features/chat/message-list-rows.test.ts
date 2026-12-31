@@ -104,6 +104,24 @@ describe("buildMessageListRows", () => {
     expect(rows.some((row) => row.type === "turnMeta")).toBe(false);
   });
 
+  it("shares one display sequence across rows and rebuilds it when a reply arrives", () => {
+    const turn = completedTurn("turn", "question");
+    const rows = buildMessageListRows([turn], [], false);
+    const response = rows.find((row) => row.type === "display")!;
+    const meta = rows.find((row) => row.type === "turnMeta")!;
+    expect(meta.display).toBe(response.display);
+    expect(response.display.lastMessageIndex).toBe(0);
+    const updated = {
+      ...turn,
+      items: [...turn.items, ...completedTurn("next", "follow up").items],
+    };
+    const next = buildMessageListRows([updated], [], false).find(
+      (row) => row.type === "turnMeta",
+    )!;
+    expect(next.display.lastMessageIndex).toBe(1);
+    expect(response.display.items).toHaveLength(1);
+  });
+
   it("maps navigator anchors onto the first matching flattened row", () => {
     const turns = [
       completedTurn("turn-1", "First"),

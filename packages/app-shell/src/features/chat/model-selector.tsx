@@ -1,5 +1,11 @@
-import { useManagedPermissions } from "../../state/hooks/use-managed-chats";
-import { useDraftSessionsStore } from "../../state/stores/draft-sessions-store";
+import {
+  managedModelOption,
+  useManagedPermissions,
+} from "../../state/hooks/use-managed-chats";
+import {
+  activeModelReviewSession,
+  useDraftSessionsStore,
+} from "../../state/stores/draft-sessions-store";
 import { visionTarget, type VisionTarget } from "./pdf-vision";
 import { useLayoutEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -38,6 +44,7 @@ import { useInstalledPlugins } from "../../state/hooks/use-installed-plugins";
 import {
   usePendingAgentStore,
   pendingModelKey,
+  beginModelPick,
   usePendingSwitch,
 } from "../../state/stores/pending-agent-store";
 import { useAgentModelPreferenceStore } from "../../state/stores/agent-model-preference-store";
@@ -74,12 +81,14 @@ import { missingWorkspaceDirectory } from "../../state/hooks/use-missing-workspa
  * one of those models is the other half of the same decision.
  */
 export function ModelSelector({
+  managed = false,
   hidden = false,
   onVisionTarget,
   disabled = false,
   discoveryScope,
   sessionId,
 }: {
+  managed?: boolean;
   hidden?: boolean;
   onVisionTarget?: (target: VisionTarget) => void;
   disabled?: boolean;
@@ -209,10 +218,19 @@ export function ModelSelector({
   // finished load means unattached too, until the session's answer says so. Before the load ends
   // the session stays the source: "not answered yet" is not "has no provider", and an intent
   // recorded for a session that turns out to be attached would be ignored by the next message.
+  const requiresModelChoice = useDraftSessionsStore(
+    (s) =>
+      modelSelection.sessionId !== null &&
+      s.drafts.some(
+        (d) => activeModelReviewSession(d) === modelSelection.sessionId,
+      ),
+  );
   const usesSessionOptions =
     optionsSessionId !== null &&
     (disabled || !providerLost) &&
-    (!conversationLoaded || (liveOptions?.length ?? 0) > 0);
+    (!conversationLoaded ||
+      (liveOptions?.length ?? 0) > 0 ||
+      (requiresModelChoice && boundSession?.status === "running"));
   const discovered = useAgentDiscovery(
     usesSessionOptions || directoryMissing ? null : agentCli,
     usesSessionOptions || directoryMissing ? null : workspaceId,
@@ -222,11 +240,6 @@ export function ModelSelector({
       modelSelection.draftId !== null,
   );
   const activeSessionId = usesSessionOptions ? optionsSessionId : null;
-  const requiresModelChoice = useDraftSessionsStore(
-    (s) =>
-      modelSelection.sessionId !== null &&
-      s.drafts.some((d) => d.modelReviewSessionId === modelSelection.sessionId),
-  );
   // A session can retain the last options reported before its plugin stopped.
   // They are no longer actionable once runtime availability drops, so do not
   // let that session-local snapshot outlive the agent row that owned it.
@@ -236,7 +249,11 @@ export function ModelSelector({
   // Agent preference can be resolved for it.
   const configOptions =
     sessionId !== undefined || agentIsAvailable ? liveOptions : undefined;
-  const modelOption = configOptions ? findModelOption(configOptions) : null;
+  const modelOption = configOptions
+    ? managed || requiresModelChoice
+      ? managedModelOption(configOptions)
+      : findModelOption(configOptions)
+    : null;
   // Discovery answers for one agent ref and stays cached after that agent drops
   // out of the runtime. Withholding it here mirrors `configOptions` above: a
   // catalog belonging to an unreachable agent must not outlive its row.
@@ -384,6 +401,7 @@ export function ModelSelector({
   };
 
   const selectModel = (value: string) => {
+    if (requiresModelChoice && setSessionConfig.isPending) return;
     if (!usesSessionOptions) {
       if (intentKey !== null) setPendingModel(intentKey, value);
       // Recorded alongside the surface-local intent rather than instead of it:
@@ -393,22 +411,29 @@ export function ModelSelector({
       return;
     }
     if (activeSessionId !== null && modelOption !== null) {
-      if (requiresModelChoice && intentKey !== null)
+      if (requiresModelChoice && intentKey !== null) {
+        // A provider may reject a redundant change even though the user
+        // explicitly confirmed the model it already reports.
+        if (modelOption.currentValue === value) {
+          setPendingModel(intentKey, value);
+          return;
+        }
         usePendingAgentStore.getState().clearPendingModel(intentKey);
-      setSessionConfig.mutate(
-        { sessionId: activeSessionId, configId: modelOption.id, value },
-        {
-          // The session lost its provider just before the pick reached it, so the pick is
-          // what the next attach applies, as if it had been made a moment later.
-          onSuccess: (outcome) => {
-            if (
-              (outcome === "noProvider" || requiresModelChoice) &&
-              intentKey !== null
-            )
-              setPendingModel(intentKey, value);
-          },
-        },
-      );
+      }
+      // The picker can unmount before the provider replies. Settle the captured session's
+      // intent on the request itself, independent of the mutation observer's lifetime.
+      const settle =
+        intentKey === null ? undefined : beginModelPick(intentKey, value);
+      void setSessionConfig
+        .mutateAsync({
+          sessionId: activeSessionId,
+          configId: modelOption.id,
+          value,
+        })
+        .then(
+          (outcome) => settle?.(requiresModelChoice ? "noProvider" : outcome),
+          () => settle?.("failed"),
+        );
     }
   };
 
@@ -570,7 +595,10 @@ export function ModelSelector({
                   <DropdownMenuItem
                     key={value.value}
                     className="gap-1.5 rounded-sm px-2 py-1.5 text-xs"
-                    disabled={!canSelectModel}
+                    disabled={
+                      !canSelectModel ||
+                      (requiresModelChoice && setSessionConfig.isPending)
+                    }
                     onClick={() => selectModel(value.value)}
                   >
                     {value.name}

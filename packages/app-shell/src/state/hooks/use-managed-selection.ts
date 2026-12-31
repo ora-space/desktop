@@ -1,6 +1,10 @@
 import { useEffect, useRef } from "react";
 import type { Session, Workspace, Task } from "@ora/contracts";
 import { useDraftSessionsStore } from "../stores/draft-sessions-store";
+import {
+  pendingModelKey,
+  usePendingAgentStore,
+} from "../stores/pending-agent-store";
 import { useWorkspaceSelectionStore } from "../stores/workspace-selection-store";
 import { startSessionDraft } from "../session-drafts";
 import { useManagedChats } from "./use-managed-chats";
@@ -155,8 +159,23 @@ export function useManagedSelection(
       if (store.selection.draftId === draft.id)
         store.selectSessionBeforeTask(chat.sessionId, null);
       if (chat.delivery === "accepted") drafts.remove(draft.id);
-      else if (draft.modelReviewSessionId && chat.delivery !== "created")
+      else if (draft.modelReviewSessionId && chat.delivery !== "created") {
+        // A delayed status refresh must retire the same first-send choice
+        // as an immediate failure response, even after navigating away.
+        const session = sessions.find(
+          (s) => s.id === draft.modelReviewSessionId,
+        );
+        if (session && session.id === chat.sessionId)
+          usePendingAgentStore
+            .getState()
+            .clearPendingModel(
+              pendingModelKey(
+                { projectId: null, taskId: null, sessionId: session.id },
+                session.agentRef,
+              ),
+            );
         drafts.requireModelChoice(draft.id, undefined);
+      }
     }
   }, [result.data, sessions, selection.draftId]);
   return result;

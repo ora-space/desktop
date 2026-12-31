@@ -37,6 +37,7 @@ pub struct MemorySessionStore {
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct TestReceipts {
+    pub(crate) claims: usize,
     pub(crate) attempts: usize,
     pub(crate) failures: usize,
     pub(crate) accepted: Vec<SessionId>,
@@ -74,6 +75,7 @@ impl SessionStore for MemorySessionStore {
         session_id: &SessionId,
         _intent: Option<&str>,
     ) -> Result<(), Self::Error> {
+        self.receipts.lock().unwrap().claims += 1;
         if self.unresolved.lock().unwrap().contains(session_id) {
             return Err(MissingSession(session_id.to_string()));
         }

@@ -197,6 +197,18 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         .ensure_attached(model.as_deref())
                         .await
                         .and_then(|setup| {
+                            if record_prompt.queued
+                                && model.as_deref().is_some_and(|expected| {
+                                    !crate::model_config::confirms_model(
+                                        &self.reported_config_options,
+                                        expected,
+                                    )
+                                })
+                            {
+                                return Err(crate::support::agent_model_discovery_failed(
+                                    std::io::Error::other("queued model was not confirmed"),
+                                ));
+                            }
                             if accepted.is_closed() {
                                 return Err(runtime_unavailable());
                             }

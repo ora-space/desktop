@@ -7,6 +7,8 @@ import {
 } from "@tabler/icons-react";
 import type { AgentDiscoveryScope } from "../../state/data/agent-runtime";
 import type { DiscoveredCommands } from "./agent-commands";
+import type { QueueTarget } from "@ora/chat";
+import { FollowUpList } from "./follow-up-list";
 import { Composer } from "./composer";
 import { LandingHeading } from "./empty-state";
 import { MessageList } from "./message-list";
@@ -69,6 +71,8 @@ interface ChatViewProps {
     skillPicks?: SkillPicks,
     files?: { summary: string; payload: string; userImageCount?: number },
   ) => void;
+  queueTarget?: QueueTarget;
+  onQueue?: (text: string) => boolean;
   onStop?: () => void;
   onRespondToPermission?: (
     permissionRequestId: string,
@@ -158,6 +162,8 @@ export function ChatView({
   discoveryScope = "modelsAndCommands",
   composerVisible = true,
   onSend,
+  queueTarget,
+  onQueue,
   onStop,
   onRespondToPermission,
   contextBar,
@@ -485,6 +491,19 @@ export function ChatView({
               </div>
             </section>
           ))}
+          {isResponding && !sessionId && !embedded && (
+            <p className="mb-1 px-2 text-xs text-muted-foreground">
+              {t("chat.queueWaiting")}
+            </p>
+          )}
+          {queueTarget && sessionId && (
+            <FollowUpList
+              target={queueTarget}
+              key={sessionId}
+              sessionId={sessionId}
+              blocked={disabled || sendDisabledHint !== undefined}
+            />
+          )}
           {contextBar && (
             <div
               data-slot="composer-context"
@@ -518,6 +537,7 @@ export function ChatView({
                   workspaceId={workspaceId}
                   autoFocus
                   onSend={onSend}
+                  onQueue={onQueue}
                   onStop={onStop}
                   isResponding={isResponding}
                   isStreaming={isStreaming || pendingPermissions.length > 0}

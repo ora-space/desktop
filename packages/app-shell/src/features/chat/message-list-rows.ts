@@ -1,9 +1,18 @@
 import type { ChatModelChange, ChatTurn, ChatTurnRetry } from "@ora/chat";
-import { buildTurnDisplayItems } from "./turn-item-grouping";
+import {
+  buildTurnDisplayItems,
+  type DisplayTurnItem,
+} from "./turn-item-grouping";
 import type { SessionSetupPresentation } from "./session-setup";
 
 /** Below this row count the thread stays fully mounted; jsdom tests never measure a viewport. */
 export const MESSAGE_LIST_VIRTUALIZE_MIN_ROWS = 8;
+
+/** Shared by every response row so mounting a window never regroups the turn. */
+interface TurnDisplay {
+  items: DisplayTurnItem[];
+  lastMessageIndex: number;
+}
 
 export type MessageListRow =
   | { type: "modelChange"; key: string; modelName: string }
@@ -20,6 +29,7 @@ export type MessageListRow =
       key: string;
       turnIndex: number;
       displayIndex: number;
+      display: TurnDisplay;
       responseAnchor: boolean;
     }
   | {
@@ -28,12 +38,14 @@ export type MessageListRow =
       turnIndex: number;
       displayIndex: number;
       atomIndex: number;
+      display: TurnDisplay;
       responseAnchor: boolean;
     }
   | {
       type: "turnMeta";
       key: string;
       turnIndex: number;
+      display: TurnDisplay;
       responseAnchor: boolean;
     }
   | {
@@ -114,6 +126,12 @@ export function buildMessageListRows(
       continue;
     }
     const displayItems = buildTurnDisplayItems(turn.items, turn.status);
+    const display = {
+      items: displayItems,
+      lastMessageIndex: displayItems.findLastIndex(
+        (item) => item.kind === "message",
+      ),
+    };
     let responseAnchor = true;
     const markAnchor = (): boolean => {
       if (!responseAnchor) {
@@ -131,6 +149,7 @@ export function buildMessageListRows(
             turnIndex,
             displayIndex,
             atomIndex,
+            display,
             responseAnchor: markAnchor(),
           });
         });
@@ -141,6 +160,7 @@ export function buildMessageListRows(
         key: `${turn.id}:display:${item.id}`,
         turnIndex,
         displayIndex,
+        display,
         responseAnchor: markAnchor(),
       });
     });
@@ -149,6 +169,7 @@ export function buildMessageListRows(
         type: "turnMeta",
         key: `${turn.id}:meta`,
         turnIndex,
+        display,
         responseAnchor: markAnchor(),
       });
     }

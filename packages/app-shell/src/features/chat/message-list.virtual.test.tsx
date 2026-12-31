@@ -1,5 +1,11 @@
 import { createElement, type ReactNode } from "react";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { locateSessionChild } from "./session-child-navigation";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +20,7 @@ import {
   createTestClient,
   type TestHandlers,
 } from "../../test/contracts-transport";
+import { ConversationNavigator } from "./conversation-navigator";
 import { MessageList } from "./message-list";
 import { MESSAGE_LIST_VIRTUALIZE_MIN_ROWS } from "./message-list-rows";
 
@@ -92,10 +99,67 @@ afterEach(() => {
 });
 
 describe("MessageList virtualization", () => {
+  it("windows embedded ticks while retaining history, jumps and the live tail", async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+    const turns = Array.from({ length: 500 }, (_, i) => completedTurn(i));
+    const rail = (activeAnchorId: string, history = turns) => (
+      <AppI18nProvider>
+        <ConversationNavigator
+          turns={history}
+          hideInitialUserMessage
+          placement="container"
+          activeAnchorId={activeAnchorId}
+          isAtTail={false}
+          onNavigate={onNavigate}
+          onNavigateToTail={vi.fn()}
+        />
+      </AppI18nProvider>
+    );
+    const { rerender } = render(rail("turn-499:response"));
+    const list = screen.getByTestId("conversation-anchor-list");
+    const track = screen.getByTestId("conversation-anchor-track");
+    Object.defineProperty(track, "scrollHeight", { value: 999 * 16 });
+    const tick = (id: string) =>
+      list.querySelector<HTMLButtonElement>(
+        `[data-conversation-anchor-id="${id}"]`,
+      );
+    expect(list.querySelectorAll("button").length).toBeLessThanOrEqual(36);
+    expect(tick("turn-499:response")).toHaveAttribute(
+      "aria-current",
+      "location",
+    );
+    expect(tick("turn-0:response")).toBeNull();
+    act(() => tick("turn-499:response")!.focus());
+    fireEvent.scroll(list, { target: { scrollTop: 0 } });
+    expect(tick("turn-0:response")).toHaveFocus();
+    expect(tick("turn-0:user")).toBeNull();
+    await user.click(tick("turn-0:response")!);
+    expect(onNavigate).toHaveBeenCalledWith("turn-0:response");
+    rerender(rail("turn-250:user"));
+    expect(tick("turn-250:user")).toHaveAttribute("aria-current", "location");
+    rerender(rail("turn-500:response", [...turns, completedTurn(500)]));
+    expect(tick("turn-500:response")).toHaveAttribute(
+      "aria-current",
+      "location",
+    );
+    const other = [completedTurn(701), completedTurn(702)];
+    rerender(rail("turn-702:response", other));
+    expect(list.querySelectorAll("button")).toHaveLength(3);
+    expect(tick("turn-500:response")).toBeNull();
+    rerender(rail("turn-499:response"));
+    expect(tick("turn-499:response")).toHaveAttribute(
+      "aria-current",
+      "location",
+    );
+  });
+
   it("does not mount the entire transcript before a viewport is measured", () => {
     mockViewportSize(0);
     const count = MESSAGE_LIST_VIRTUALIZE_MIN_ROWS * 3;
-    renderList(Array.from({ length: count }, (_, index) => completedTurn(index)));
+    renderList(
+      Array.from({ length: count }, (_, index) => completedTurn(index)),
+    );
     expect(screen.queryByText("answer 12")).not.toBeInTheDocument();
     expect(screen.queryByText(`answer ${count - 1}`)).not.toBeInTheDocument();
   });

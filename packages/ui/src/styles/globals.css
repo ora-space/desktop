@@ -284,6 +284,6 @@
   }
 }
 
-.dark .markdown-code-block .shiki-token {
+.dark :is(.markdown-code-block, .workspace-file-viewer) .shiki-token {
   color: var(--shiki-dark) !important;
 }

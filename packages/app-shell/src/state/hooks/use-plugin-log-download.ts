@@ -1,7 +1,10 @@
 import { toast } from "@ora/ui";
 import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useOptionalPlatform } from "../../platform";
+import {
+  PathSelectionInProgressError,
+  useOptionalPlatform,
+} from "../../platform";
 
 /** Drives one plugin log export at a time and reports its outcome through shared toasts. */
 export interface PluginLogDownloadController {
@@ -37,8 +40,12 @@ export function usePluginLogDownload(
       if (outcome === true) toast.success(t("settings.plugins.logDownloaded"));
       else if (outcome === "noLogs") toast.info(t("settings.plugins.noLogs"));
       else if (outcome !== false) toast.error(t(`settings.plugins.${outcome}`));
-    } catch {
-      toast.error(t("settings.plugins.logDownloadFailed"));
+    } catch (error) {
+      if (error instanceof PathSelectionInProgressError) {
+        toast.info(t("settings.plugins.fileDialogOpen"));
+      } else {
+        toast.error(t("settings.plugins.logDownloadFailed"));
+      }
     } finally {
       pending.current = false;
       setIsDownloading(false);

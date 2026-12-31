@@ -637,6 +637,64 @@ describe("run overview canvas", () => {
 });
 
 describe("stage details before dispatch", () => {
+  it.each(["idle", "succeeded"] as const)(
+    "isolates pending routes across segments when the first node is %s",
+    async (first) => {
+      const staged: GraphWorkflowRun = {
+        ...run,
+        status: "running",
+        definitionSnapshot: {
+          ...run.definitionSnapshot,
+          nodes: ["first", "gate", "last"].map((id, i) => ({
+            id,
+            type: "workflow" as const,
+            position: { x: i * 300, y: 0 },
+            data: {
+              title: id,
+              description: "",
+              kind: i === 1 ? ("condition" as const) : ("agent" as const),
+            },
+          })),
+          edges: [
+            { id: "a", source: "first", target: "gate" },
+            { id: "b", source: "gate", target: "last", sourceHandle: "yes" },
+          ],
+          stageLayout: {
+            stages: [{ id: "s", name: "Build", color: "blue" }],
+            byNode: { first: "s", last: "s" },
+          },
+        },
+        nodeStates: {
+          first: { status: first },
+          gate: { status: first === "idle" ? "idle" : "running" },
+        },
+      };
+      render(
+        <AppI18nProvider>
+          <div style={{ width: 1200, height: 800 }}>
+            <RunOverviewCanvas
+              run={staged}
+              focusedNodeId={null}
+              onFocusNode={vi.fn()}
+            />
+          </div>
+        </AppI18nProvider>,
+      );
+      const cards = await screen.findAllByTitle(/^1 · Build · /);
+      expect(cards).toHaveLength(2);
+      const before = cards[0].parentElement!;
+      const after = cards[1].parentElement!;
+      expect(before).not.toHaveTextContent("Undetermined");
+      expect(before).toHaveTextContent(
+        first === "idle"
+          ? "Not started 1"
+          : appI18n.t("workflowRun.status.succeeded") + " 1",
+      );
+      expect(after).toHaveTextContent("Undetermined");
+      expect(after).not.toHaveTextContent("Not started");
+    },
+  );
+
   it.each(["cancelled", "failed", "running", "resolved"] as const)(
     "shows only the applicable state for %s",
     async (scenario) => {
@@ -689,6 +747,7 @@ describe("stage details before dispatch", () => {
       else expect(card).not.toHaveTextContent("Not started");
       if (scenario === "running")
         expect(card).toHaveTextContent("Undetermined");
+      else expect(card).not.toHaveTextContent("Undetermined");
       if (status === "cancelled" || status === "failed")
         expect(card).toHaveTextContent(
           appI18n.t("workflowRun.status." + status),

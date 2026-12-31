@@ -328,6 +328,10 @@ export type PromptSessionEvent =
   | { "type": "turn_started"; turnId: string }
   | {
     "type": "prompt_accepted";
+    /**
+     * The current adapter version passed normal, failed and cancelled turn checks.
+     */
+    queueSafe?: boolean;
     turnId: string;
     /**
      * First history record `seq` of the recorded user message, when available.
@@ -356,6 +360,10 @@ export type PromptSessionEvent =
  * Carries one or more ACP content blocks to the provider session.
  */
 export type PromptSessionRequest = {
+  /**
+   * Queued follow-ups have a durable host-side delivery record. Never retry them on silence.
+   */
+  queued?: boolean;
   /**
    * Present only for the first dispatch of a managed draft. Never treat a delayed
    * duplicate as a follow-up, even after the original prompt has finished.

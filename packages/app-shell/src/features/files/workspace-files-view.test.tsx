@@ -31,6 +31,10 @@ import "../../i18n/i18n-instance";
 import { createStubPlatform } from "../../test/stub-platform";
 import { WorkspaceFilesView } from "./workspace-files-view";
 import userEvent from "@testing-library/user-event";
+import ReactMarkdown from "react-markdown";
+
+// Count parser calls while still rendering real Markdown and GFM.
+vi.mock("react-markdown", { spy: true });
 
 /** State for this test surface; no unrelated domain fixtures are initialized. */
 function createFixtureState() {
@@ -134,15 +138,16 @@ function renderRequestedFile(
   line?: number,
   endLine?: number,
   cachedRoot?: string,
+  content = 'fn main() {\n    println!("hi");\n}\n',
 ) {
   const clientHandlers: TestHandlers =
     createFixtureHandlers(createFixtureState());
   const client = createTestClient(clientHandlers);
   const readWorkspaceFile = vi.fn(async (request: { path: string }) => ({
     path: request.path,
-    content: 'fn main() {\n    println!("hi");\n}\n',
+    content,
     version: "test",
-    sizeBytes: 32,
+    sizeBytes: new TextEncoder().encode(content).byteLength,
   }));
   clientHandlers.readWorkspaceFile = readWorkspaceFile;
   clientHandlers.getTaskWorkspace = async () => ({
@@ -192,6 +197,174 @@ function renderRequestedFile(
 }
 
 describe("WorkspaceFilesView file requests", () => {
+  it("keeps YAML metadata literal and skips Markdown parsing while filtering files", async () => {
+    const user = userEvent.setup();
+    const parse = vi.mocked(ReactMarkdown);
+    parse.mockClear();
+    const { container } = renderRequestedFile(
+      ".env.md",
+      undefined,
+      undefined,
+      undefined,
+      "---\r\nname: **sample**\r\n---\r\n# Guide",
+    );
+    await screen.findByRole("heading", { name: "Guide" });
+    expect(container.querySelector("pre")).toHaveTextContent(
+      "name: **sample**",
+    );
+    expect(screen.getAllByRole("heading")).toHaveLength(1);
+    expect(parse).toHaveBeenCalled();
+    parse.mockClear();
+    await user.type(
+      screen.getByRole("textbox", { name: /筛选文件|Filter files/i }),
+      "test",
+    );
+    expect(parse).not.toHaveBeenCalled();
+  });
+
+  it("resets source mode on a new document and keeps unknown extensions literal", async () => {
+    const user = userEvent.setup();
+    const { rerender, container } = renderRequestedFile(
+      "first.md",
+      undefined,
+      undefined,
+      undefined,
+      "# Guide",
+    );
+    const open = (path: string, requestId: number) =>
+      rerender(
+        <WorkspaceFilesView
+          projectId="project-1"
+          taskId="task-1"
+          hideHeader
+          fileRequest={{ path, requestId }}
+        />,
+      );
+    await user.click(
+      await screen.findByRole("button", { name: /查看源码|View source/ }),
+    );
+    open("next.mdx", 2);
+    expect(
+      await screen.findByRole("heading", { name: "Guide" }),
+    ).toBeInTheDocument();
+    open("sample.unknown-suffix", 3);
+    await screen.findByText("# Guide");
+    expect(
+      container.querySelector("mark,.shiki-token,.markdown-code-block"),
+    ).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Guide" })).toBeNull();
+  });
+
+  it("renders safe GFM and highlighted fences, then toggles source without another read", async () => {
+    const user = userEvent.setup();
+    const content = [
+      "# Guide",
+      "",
+      "|A|B|",
+      "|---|---|",
+      "|1|2|",
+      "",
+      "[site](https://example.org) ![diagram](https://example.org/image.png)",
+      "<script>alert(1)</script>",
+      "",
+      "```python",
+      "print(42)",
+      "```",
+    ].join("\n");
+    const { container, readWorkspaceFile } = renderRequestedFile(
+      "README.MARKDOWN",
+      undefined,
+      undefined,
+      undefined,
+      content,
+    );
+    expect(
+      await screen.findByRole("heading", { name: "Guide" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("table")).toHaveTextContent("12");
+    expect(screen.getByText("diagram")).toBeInTheDocument();
+    expect(container.querySelector("a[href],img,script")).toBeNull();
+    await waitFor(
+      () =>
+        expect(
+          container.querySelector(".markdown-code-block .shiki-token"),
+        ).not.toBeNull(),
+      { timeout: 5000 },
+    );
+    await user.click(
+      screen.getByRole("button", { name: /查看源码|View source/ }),
+    );
+    expect(container.querySelector('[data-line-number="1"]')).toHaveTextContent(
+      "# Guide",
+    );
+    await user.click(screen.getByRole("button", { name: /预览|^Preview$/ }));
+    expect(screen.getByRole("heading", { name: "Guide" })).toBeInTheDocument();
+    expect(readWorkspaceFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps cited Markdown in source until preview is requested", async () => {
+    const user = userEvent.setup();
+    const { container } = renderRequestedFile(
+      "README.md",
+      1,
+      2,
+      undefined,
+      "# Title\nbody\nend",
+    );
+    await screen.findByText("README.md:1-2");
+    await waitFor(() =>
+      expect(
+        container.querySelectorAll("[data-cited-range=true]"),
+      ).toHaveLength(2),
+    );
+    fireEvent.mouseDown(container.querySelector('[data-line-number="3"]')!);
+    expect(screen.getByText("README.md")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /预览|^Preview$/ }));
+    expect(screen.getByRole("heading", { name: "Title" })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["many short rows", "- row\r\n".repeat(1500)],
+    ["one long paragraph", "a".repeat(100001)],
+    ["a deeply nested quote", "> ".repeat(5000) + "end"],
+  ])(
+    "falls back to source for Markdown with %s below the byte limit",
+    async (_, content) => {
+      const { container } = renderRequestedFile(
+        "generated.md",
+        undefined,
+        undefined,
+        undefined,
+        content,
+      );
+      expect(
+        await screen.findByText(/文档较长|Showing source/),
+      ).toBeInTheDocument();
+      expect(container.querySelector(".workspace-file-viewer")).not.toBeNull();
+      expect(
+        screen.queryByRole("button", { name: /查看源码|View source/ }),
+      ).toBeNull();
+    },
+  );
+
+  it("preserves the plain text size guard for multibyte Markdown", async () => {
+    const { container } = renderRequestedFile(
+      "large.md",
+      undefined,
+      undefined,
+      undefined,
+      "# " + "文".repeat(175000),
+    );
+    await waitFor(() =>
+      expect(
+        container.querySelector("[data-large-file-notice]"),
+      ).not.toBeNull(),
+    );
+    expect(
+      screen.queryByRole("button", { name: /查看源码|View source/ }),
+    ).toBeNull();
+  });
+
   it.each(["repo/src/main.rs", "/repo/repo/src/main.rs"])(
     "keeps a checkout-named subdirectory for %s with a cached root",
     async (path) => {
@@ -958,6 +1131,92 @@ describe("WorkspaceFilesView project scope", () => {
 });
 
 describe("WorkspaceFilesView explorer tree", () => {
+  it.each(["modified", "rescanRequired", "reselect"] as const)(
+    "reads the completed source after an incomplete first read (%s)",
+    async (trigger) => {
+      const user = userEvent.setup();
+      const handlers = createFixtureHandlers(createFixtureState());
+      const path = "main.cpp";
+      let startChange!: () => void;
+      const changed = new Promise<void>((resolve) => {
+        startChange = resolve;
+      });
+      let finishFirst!: () => void;
+      const first = new Promise<void>((resolve) => {
+        finishFirst = resolve;
+      });
+      let listings = 0;
+      let reads = 0;
+      handlers.getTaskWorkspace = () => ({
+        workspace: { rootPath: "C:/repo", branchName: "task/task-1" },
+      });
+      handlers.listWorkspaceDirectory = () => {
+        // The second listing proves the change reached the cache while
+        // the initial preview was still in flight.
+        if (++listings === 2) finishFirst();
+        return {
+          path: "",
+          entries: [{ name: path, path, kind: "file", isSymbolicLink: false }],
+        };
+      };
+      handlers.watchWorkspace = async function* (_, options) {
+        const signal = options?.signal;
+        if (!signal) throw new Error("Expected a cancellable watcher");
+        await changed;
+        if (trigger !== "reselect")
+          yield {
+            changes: [
+              trigger === "modified"
+                ? { kind: trigger, path }
+                : { kind: trigger },
+            ],
+          };
+        await new Promise<void>((resolve) => {
+          if (signal.aborted) resolve();
+          else
+            signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+      };
+      handlers.readWorkspaceFile = async (request) => {
+        if (++reads === 1) {
+          startChange();
+          if (trigger !== "reselect") await first;
+          throw new RemoteContractError(
+            {
+              code: "invalid_request",
+              params: {},
+              requestId: "eb093a72-6961-4e9f-966a-3d5187958476",
+            },
+            null,
+          );
+        }
+        return {
+          path: request.path,
+          content: "// ready",
+          version: "2",
+          sizeBytes: 8,
+        };
+      };
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+      });
+      render(
+        <WorkspaceFilesView projectId="project-1" taskId="task-1" hideHeader />,
+        {
+          wrapper: withFilesProviders(createTestClient(handlers), queryClient),
+        },
+      );
+      const select = () => screen.findByRole("button", { name: /main\.cpp/ });
+      await user.click(await select());
+      if (trigger === "reselect") {
+        await screen.findByText(/请求内容无效|The request is invalid/);
+        await user.click(await select());
+      }
+      expect(await screen.findByText("// ready")).toBeTruthy();
+      expect(reads).toBe(2);
+    },
+  );
+
   it("still opens a file for read-only viewing from a tree click", async () => {
     const user = userEvent.setup();
     const clientHandlers: TestHandlers =
