@@ -165,6 +165,7 @@ describe("Git diff recovery in the workspace review panel", () => {
     await user.click(viewByFile);
     expect(screen.getByRole("button", { name: "返回变更视图" })).toHaveFocus();
     expect(await screen.findByText("该文件的 Diff 过大")).toBeInTheDocument();
+    expect(screen.getByText(/共 3 个变更文件/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "文件" })).toBeInTheDocument();
     expect(
       getWorkspaceDiff.mock.calls.map(([request]) => request.selection),

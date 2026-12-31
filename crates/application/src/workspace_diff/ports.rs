@@ -252,6 +252,8 @@ pub struct WorkspaceStatusSnapshot {
 
 #[derive(Debug, Error)]
 pub enum WorkspaceGitWriterError {
+    #[error("unstaging would reset other staged paths")]
+    UnstageConflict,
     /// Indicates that a Git write could not be completed.
     #[error("workspace Git write failed")]
     OperationFailed(#[source] BoxRepositorySource),

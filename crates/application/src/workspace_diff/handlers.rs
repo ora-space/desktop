@@ -269,6 +269,9 @@ fn recorded_branch(worktree: &Worktree) -> Result<&str, ApplicationError> {
 /// Converts writer failures into the stable workspace Git error surface.
 fn workspace_git_writer_error(error: super::WorkspaceGitWriterError) -> ApplicationError {
     match error {
+        super::WorkspaceGitWriterError::UnstageConflict => {
+            ApplicationError::WorkspaceUnstageConflict
+        }
         super::WorkspaceGitWriterError::OperationFailed(source) => {
             ApplicationError::WorkspaceDiff { source }
         }

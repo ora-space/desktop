@@ -36,6 +36,7 @@ import { IconGitBranch, IconRefresh, IconUpload } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import { useContractsClient } from "../../contracts-client-context";
 import { localizeContractError } from "../../i18n/contract-error";
+import { normalizeDiffPath } from "../../lib/workspace-path";
 import { refreshWorkspaceReview } from "../../state/data/workspace-review";
 import { refreshWorkspaceDirectories } from "../../state/data/workspace";
 import {
@@ -113,6 +114,8 @@ function cachedDiffFile(segment: string) {
 
 interface TaskDiffViewProps {
   workspaceId: string;
+  initialScope?: WorkspaceDiffScope;
+  onScopeChange?: (scope: WorkspaceDiffScope) => void;
   /**
    * Whether this workspace has a recorded baseline commit (an isolated task
    * worktree does; a project's main checkout does not). Gates the `Branch`/
@@ -125,6 +128,7 @@ interface TaskDiffViewProps {
   toolbar?: ReactNode;
   onFileTreeOpenChange: (open: boolean) => void;
   onFileNotFound?: (path: string, location?: FileNavigationLocation) => void;
+  onFileLocated?: (requestId: number) => void;
   /** Reports the file currently shown so review layout can persist it. */
   onPreviewPathChange?: (path: string) => void;
 }
@@ -132,6 +136,8 @@ interface TaskDiffViewProps {
 export type TaskDiffViewType = "unified" | "split";
 
 export interface TaskDiffFileRequest {
+  /** Restoring a selection must never navigate away from Changes. */
+  restore?: boolean;
   path: string;
   requestId: number;
   line?: number;
@@ -163,6 +169,9 @@ const FOCUS_MODE_TOTAL_CHANGES = 2000;
 /** Renders a task worktree patch. */
 export function TaskDiffView({
   workspaceId,
+  initialScope,
+  onScopeChange,
+  onFileLocated,
   hasBaseline,
   viewType,
   fileTreeOpen,
@@ -176,8 +185,11 @@ export function TaskDiffView({
   const client = useContractsClient();
   const queryClient = useQueryClient();
   const [scope, setScope] = useState<WorkspaceDiffScope>(
-    hasBaseline ? "branch" : "unstaged",
+    initialScope ?? (hasBaseline ? "branch" : "unstaged"),
   );
+  useLayoutEffect(() => {
+    onScopeChange?.(scope);
+  }, [onScopeChange, scope]);
   const [gitActionsOpen, setGitActionsOpen] = useState(false);
   const [commitMessage, setCommitMessage] = useState("");
   const [pushOpen, setPushOpen] = useState(false);
@@ -200,7 +212,9 @@ export function TaskDiffView({
   const returnToChangesRef = useRef<HTMLButtonElement>(null);
   const refreshButtonRef = useRef<HTMLButtonElement>(null);
   const moveModeFocus = useRef(false);
+  const returningToPatch = useRef(false);
   const changeFileMode = (nextMode: boolean) => {
+    returningToPatch.current = !nextMode;
     moveModeFocus.current = true;
     setFileMode(nextMode);
   };
@@ -302,6 +316,15 @@ export function TaskDiffView({
     onPreviewPathChangeRef.current?.(path);
   }, []);
 
+  // When the patch fits again, focus the file the user just reviewed.
+  const rememberFilePreview = useCallback(
+    (path: string) => {
+      setSelectedFilePath(path);
+      notifyPreviewPath(path);
+    },
+    [notifyPreviewPath],
+  );
+
   // Let the toolbar paint before the first expensive parse, including when the
   // patch arrives asynchronously instead of being available at mount.
   const diff = diffQuery.data;
@@ -376,21 +399,51 @@ export function TaskDiffView({
   );
   // A failed refresh can still leave a usable patch. Resolve cached matches,
   // but wait for a successful read before deciding that a path is missing.
+  // A main checkout splits index and working-tree edits. Only retry an
+  // explicit jump once and only when Git status confirms the other scope.
+  const [retryId, setRetryId] = useState<number>();
+  const retryScope = useCallback(
+    (request: TaskDiffFileRequest) => {
+      if (
+        hasBaseline ||
+        request.restore ||
+        retryId === request.requestId ||
+        (scope !== "unstaged" && scope !== "staged")
+      )
+        return null;
+      if (statusQuery.isFetching) return "pending";
+      const path = normalizeDiffPath(request.path);
+      const other = scope === "unstaged" ? "staged" : "unstaged";
+      return statusQuery.data?.entries.some(
+        (entry) =>
+          entry.path === path && (other === "unstaged" || entry.isStaged),
+      )
+        ? other
+        : null;
+    },
+    [hasBaseline, retryId, scope, statusQuery.data, statusQuery.isFetching],
+  );
   const canApplyFileRequest =
     !diffPending &&
     !fileMode &&
     !parseDeferred &&
     (requestedFilePath !== undefined ||
-      diffQuery.error === null ||
+      (diffQuery.error === null && !diffQuery.isFetching) ||
       gitAvailability === "notRepository");
   if (
     fileRequest !== undefined &&
     canApplyFileRequest &&
     fileRequest.requestId !== appliedFileRequestId
   ) {
-    setAppliedFileRequestId(fileRequest.requestId);
-    if (requestedFilePath !== undefined) {
-      setSelectedFilePath(requestedFilePath);
+    const retry =
+      requestedFilePath === undefined ? retryScope(fileRequest) : null;
+    if (retry === null) {
+      setAppliedFileRequestId(fileRequest.requestId);
+      if (requestedFilePath !== undefined)
+        setSelectedFilePath(requestedFilePath);
+    } else if (retry !== "pending") {
+      setRetryId(fileRequest.requestId);
+      setScope(retry);
     }
   }
 
@@ -449,6 +502,24 @@ export function TaskDiffView({
   );
 
   useLayoutEffect(() => {
+    if (
+      returningToPatch.current &&
+      !fileMode &&
+      !diffPending &&
+      !parseDeferred
+    ) {
+      returningToPatch.current = false;
+      if (
+        !isFocusMode &&
+        activeFilePath &&
+        activeFilePath === selectedFilePath
+      ) {
+        if (fileRequest && fileRequest.requestId === appliedFileRequestId)
+          jumpScrollRequestIdRef.current = fileRequest.requestId;
+        startScrollRun(activeFilePath);
+        return;
+      }
+    }
     if (isFocusMode) return;
     if (fileRequest === undefined || diffPending) return;
     if (fileRequest.requestId !== appliedFileRequestId) return;
@@ -466,6 +537,9 @@ export function TaskDiffView({
     jumpScrollRequestIdRef.current = fileRequest.requestId;
     startScrollRun(requestedFilePath);
   }, [
+    activeFilePath,
+    fileMode,
+    parseDeferred,
     appliedFileRequestId,
     diffPending,
     fileRequest,
@@ -475,28 +549,52 @@ export function TaskDiffView({
     startScrollRun,
   ]);
 
-  // A plain folder has no diff, so every chat jump resolves here to the Files panel.
+  // A chat jump is a one-shot navigation across refreshes, scopes and both
+  // review modes. Staging or reverting the target must not reopen Files.
+  const resolvedRequestId = useRef<number | undefined>(undefined);
+  const resolveRequest = useCallback(
+    (request: TaskDiffFileRequest, result: "found" | "missing") => {
+      if (resolvedRequestId.current === request.requestId) return;
+      resolvedRequestId.current = request.requestId;
+      if (request.restore) return;
+      if (result === "found") onFileLocated?.(request.requestId);
+      else onFileNotFound?.(request.path, fileNavigationLocation(request));
+    },
+    [onFileLocated, onFileNotFound],
+  );
+  const resolveListedRequest = useCallback(
+    (request: TaskDiffFileRequest, result: "found" | "missing") => {
+      if (resolvedRequestId.current === request.requestId) return true;
+      if (result === "missing") {
+        const retry = retryScope(request);
+        if (retry === "pending") return false;
+        if (retry !== null) {
+          setRetryId(request.requestId);
+          setScope(retry);
+          return true;
+        }
+      }
+      setAppliedFileRequestId(request.requestId);
+      resolveRequest(request, result);
+      return true;
+    },
+    [resolveRequest, retryScope],
+  );
   useEffect(() => {
-    if (fileRequest === undefined || !canApplyFileRequest) {
+    if (
+      !fileRequest ||
+      !canApplyFileRequest ||
+      fileRequest.requestId !== appliedFileRequestId
+    )
       return;
-    }
-    if (fileRequest.requestId !== appliedFileRequestId) return;
-    if (requestedFilePath === undefined) {
-      onFileNotFound?.(
-        fileRequest.path,
-        fileNavigationLocation({
-          line: fileRequest.line,
-          endLine: fileRequest.endLine,
-          side: fileRequest.side,
-        }),
-      );
-    }
+    if (requestedFilePath !== undefined) resolveRequest(fileRequest, "found");
+    else resolveRequest(fileRequest, "missing");
   }, [
     fileRequest,
     appliedFileRequestId,
     requestedFilePath,
     canApplyFileRequest,
-    onFileNotFound,
+    resolveRequest,
   ]);
 
   useEffect(() => {
@@ -837,6 +935,7 @@ export function TaskDiffView({
         >
           <div>
             {localizeContractError(reviewError, t)}
+            {refreshError !== null && <div>{t("diff.cachedPatch")}</div>}
             {refreshError !== null &&
               fileRequest !== undefined &&
               !canApplyFileRequest &&
@@ -889,7 +988,8 @@ export function TaskDiffView({
             viewType={viewType}
             fileRequest={fileRequest}
             onOpenFile={onFileNotFound}
-            onPreviewPathChange={onPreviewPathChange}
+            onResolveRequest={resolveListedRequest}
+            onPreviewPathChange={rememberFilePreview}
           />
         ) : blockingError ? (
           <DiffMessage

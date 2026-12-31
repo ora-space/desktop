@@ -34,15 +34,39 @@ impl<R: GitRunner> Git<R> {
         &self,
         request: DiffRequest<'_>,
     ) -> Result<DiffFilesResponse, GitlancerError> {
+        self.changed_files(request, &["--name-status", "-z"])
+    }
+
+    /// Index writes must also account for gitlinks hidden by diff.ignoreSubmodules
+    /// or .gitmodules and intent-to-add entries omitted by the review diff.
+    pub(crate) fn staged_files_for_restore(
+        &self,
+        worktree: &crate::domain::worktree::WorktreeHandle,
+    ) -> Result<DiffFilesResponse, GitlancerError> {
+        self.changed_files(
+            DiffRequest {
+                worktree,
+                scope: DiffScope::Staged,
+                base_commit_id: None,
+            },
+            &[
+                "--name-status",
+                "-z",
+                "--ignore-submodules=none",
+                "--ita-visible-in-index",
+            ],
+        )
+    }
+
+    fn changed_files(
+        &self,
+        request: DiffRequest<'_>,
+        output: &[&str],
+    ) -> Result<DiffFilesResponse, GitlancerError> {
         let head_commit_id = self.diff_head(request.worktree)?;
         // Resolve the comparison and its response label from the same revision.
-        let tracked = self.review_output(
-            &build_tracked_diff_command(
-                &request,
-                &[],
-                &["--name-status", "-z"],
-                head_commit_id.as_str(),
-            ),
+        let tracked = self.review_paths(
+            &build_tracked_diff_command(&request, &[], output, head_commit_id.as_str()),
             MAX_DIFF_BYTES,
         )?;
         let mut files = BTreeMap::new();
@@ -64,7 +88,7 @@ impl<R: GitRunner> Git<R> {
             );
         }
         if includes_untracked(request.scope) {
-            let paths = self.review_output(
+            let paths = self.review_paths(
                 &build_untracked_command(request.worktree, &[]),
                 MAX_DIFF_BYTES,
             )?;
@@ -107,7 +131,7 @@ impl<R: GitRunner> Git<R> {
             command
                 .args
                 .extend(["--".to_string(), format!(":(top,literal){path}")]);
-            let paths = self.review_output(&command, MAX_DIFF_BYTES)?;
+            let paths = self.review_paths(&command, MAX_DIFF_BYTES)?;
             // Git's literal pathspec also matches a directory prefix. Only a
             // path returned verbatim by ls-files may reach the no-index reader.
             if paths
@@ -131,6 +155,18 @@ impl<R: GitRunner> Git<R> {
     }
 
     /// Applies the patch budget and size-error mapping to every review read.
+    /// Paths can feed index writes. Never substitute invalid bytes with another file's name.
+    fn review_paths(
+        &self,
+        command: &GitCommand,
+        max_bytes: usize,
+    ) -> Result<String, GitlancerError> {
+        self.runner()
+            .run_strict_utf8_bounded(command, max_bytes, MAX_DIFF_STDERR_BYTES)
+            .map(|output| output.stdout)
+            .map_err(|error| map_bounded_diff_error(error, max_bytes))
+    }
+
     fn review_output(
         &self,
         command: &GitCommand,

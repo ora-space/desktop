@@ -103,6 +103,7 @@ export type ContractError =
       "code": "workspace_diff_commit_message_blank";
       "params": EmptyErrorParams;
     }
+    | { "code": "workspace_unstage_conflict"; "params": EmptyErrorParams }
     | { "code": "workspace_diff_too_large"; "params": EmptyErrorParams }
     | { "code": "workspace_not_git_repository"; "params": EmptyErrorParams }
     | { "code": "workspace_busy"; "params": WorkspaceBusyParams }
@@ -482,6 +483,7 @@ export type PublicError =
     "code": "workspace_diff_commit_message_blank";
     "params": EmptyErrorParams;
   }
+  | { "code": "workspace_unstage_conflict"; "params": EmptyErrorParams }
   | { "code": "workspace_diff_too_large"; "params": EmptyErrorParams }
   | { "code": "workspace_not_git_repository"; "params": EmptyErrorParams }
   | { "code": "workspace_busy"; "params": WorkspaceBusyParams }

@@ -180,7 +180,9 @@ describe("runDiffFileScroll", () => {
     fixture.geometry.rootScrollHeight = 400;
 
     const run = startSpiedRun(fixture);
-    await settleFrames(4);
+    await settleFrames(1);
+    expect(run.spy.arrived).toBe(0);
+    await settleFrames(3);
 
     expect(fixture.scrollTo).toHaveBeenCalledWith({
       top: 2984,

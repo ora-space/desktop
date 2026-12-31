@@ -61,6 +61,31 @@ function mountReview(handlers: TestHandlers) {
 }
 
 describe("workspace review refresh", () => {
+  it("explains a protected index conflict without an internal error", async () => {
+    mountReview({
+      getWorkspaceDiff: async () => DIFF,
+      getWorkspaceStatus: async () => ({
+        entries: [{ path: "a.ts", isStaged: true, isUntracked: false }],
+      }),
+      unstageWorkspaceChanges: async () => {
+        throw new RemoteContractError(
+          {
+            code: "workspace_unstage_conflict",
+            params: {},
+            requestId: "conflict",
+          },
+          null,
+        );
+      },
+    });
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "取消暂存 a.ts" }),
+    );
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("暂存区未更改");
+    expect(alert).not.toHaveTextContent("内部错误");
+  });
   it("manual refresh reloads status as well as the patch", async () => {
     const status = vi.fn(async () => ({ entries: [] }));
     mountReview({
