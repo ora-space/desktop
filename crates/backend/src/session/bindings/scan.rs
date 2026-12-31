@@ -306,10 +306,18 @@ fn project_binding_records(
             HistoryRecord::Meta(mut meta) => {
                 legacy = meta.schema_version == 1;
                 let valid_scope = if legacy {
-                    owner.is_some_and(|repo| {
-                        repo.owns_legacy_history(session, &meta.workspace_id)
-                            .unwrap_or(false)
-                    })
+                    match owner.map(|repo| repo.owns_legacy_history(session, &meta.workspace_id)) {
+                        Some(Ok(owns_history)) => owns_history,
+                        None => false,
+                        Some(Err(_)) => {
+                            return HistoryScanOutcome {
+                                state: BindingHistoryState::Unavailable,
+                                segments: Vec::new(),
+                                file_limit_exceeded,
+                                stats,
+                            };
+                        }
+                    }
                 } else {
                     meta.workspace_id == session.workspace_id.as_ref()
                 };
