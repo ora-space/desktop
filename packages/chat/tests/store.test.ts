@@ -3174,3 +3174,31 @@ test("loading a live turn never restores answered requests or retains them past 
   await loading;
   assert.deepEqual(pending(), []);
 });
+
+test("keeps the first managed intent on one wire attempt when the route disappears", async () => {
+  const attempts: Array<string | undefined> = [];
+  const client: ChatSessionClient = {
+    load: () => events<LoadSessionEvent>([{ type: "completed" }]),
+    prompt: (request) => {
+      attempts.push(request.managedIntentId);
+      throw sessionStoppedError();
+    },
+    respondToPermission: async () => ({}),
+    getOptions: async () => ({ configOptions: null }),
+    setConfig: async () => ({ configOptions: [] }),
+  };
+  let id = 0;
+  const store = createChatStore(client, {
+    createId: () => "id-" + ++id,
+    now: () => 42,
+  });
+  await store.getState().loadSession("chat");
+  await assert.rejects(
+    store.getState().sendMessage({
+      oraSessionId: "chat",
+      text: "hello",
+      managedIntentId: "draft-id",
+    }),
+  );
+  assert.deepEqual(attempts, ["draft-id"]);
+});
