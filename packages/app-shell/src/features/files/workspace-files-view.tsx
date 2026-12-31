@@ -106,6 +106,24 @@ export type WorkspaceArtifactRequest = WorkspaceFileRequest;
 
 const MAX_VISIBLE_SEARCH_RESULTS = 500;
 
+/** Leave absolute requests pending until the checkout resolves. A relative
+ * path may already start with the checkout's own directory name. */
+function resolveRequestedPath(
+  rawPath: string,
+  cwd: string | undefined,
+  checkoutPending: boolean,
+): string | null {
+  const path = normalizeDiffPath(displayPath(rawPath));
+  if (!isAbsoluteWorkspacePath(rawPath) && !isAbsoluteWorkspacePath(path))
+    return path;
+  if (!cwd) return checkoutPending ? null : path;
+  return (
+    stripTaskCwdPrefix(rawPath, cwd) ??
+    stripTaskCwdPrefix(normalizeDiffPath(rawPath), cwd) ??
+    path
+  );
+}
+
 /** Renders the task or project explorer, ripgrep search, and bounded read-only file viewer. */
 export function WorkspaceFilesView({
   projectId,
@@ -210,21 +228,11 @@ export function WorkspaceFilesView({
     fileRequest.requestId !== appliedFileRequestId
   ) {
     const rawPath = fileRequest.path;
-    const absolute =
-      isAbsoluteWorkspacePath(rawPath) ||
-      isAbsoluteWorkspacePath(normalizeDiffPath(displayPath(rawPath)));
-    // Defer absolute-path stripping until the checkout root resolves; a later cwd
-    // load re-processes the same requestId.
-    const checkoutDeferred = absolute && checkoutPending && !cwd;
-    if (!checkoutDeferred) {
+    const targetPath = resolveRequestedPath(rawPath, cwd, checkoutPending);
+    if (targetPath !== null) {
       setAppliedFileRequestId(fileRequest.requestId);
       setPendingArtifact(null);
       setArtifactResolutionMessage(null);
-      const stripped = cwd
-        ? (stripTaskCwdPrefix(rawPath, cwd) ??
-          stripTaskCwdPrefix(normalizeDiffPath(rawPath), cwd))
-        : null;
-      const targetPath = stripped ?? normalizeDiffPath(displayPath(rawPath));
       setSelectedPath(targetPath);
       setSelectedDirectory(null);
       const parts = targetPath.split("/");
@@ -257,22 +265,15 @@ export function WorkspaceFilesView({
     artifactRequest.requestId !== appliedArtifactRequestId
   ) {
     const rawPath = artifactRequest.path.replace(/[\\/]+$/, "");
-    const absolute =
-      isAbsoluteWorkspacePath(rawPath) ||
-      isAbsoluteWorkspacePath(normalizeDiffPath(displayPath(rawPath)));
-    const checkoutDeferred = absolute && checkoutPending && !cwd;
-    if (!checkoutDeferred) {
+    const targetPath = resolveRequestedPath(rawPath, cwd, checkoutPending);
+    if (targetPath !== null) {
       setAppliedArtifactRequestId(artifactRequest.requestId);
       setSelectedPath(null);
       setSelectedDirectory(null);
       setSelectedTarget(null);
       setArtifactResolutionMessage(t("files.loading"));
-      const stripped = cwd
-        ? (stripTaskCwdPrefix(rawPath, cwd) ??
-          stripTaskCwdPrefix(normalizeDiffPath(rawPath), cwd))
-        : null;
       setPendingArtifact({
-        path: stripped ?? normalizeDiffPath(displayPath(rawPath)),
+        path: targetPath,
         line: artifactRequest.line,
         column: artifactRequest.column,
       });
@@ -285,21 +286,12 @@ export function WorkspaceFilesView({
     directoryRequest.requestId !== appliedDirectoryRequestId
   ) {
     const rawPath = directoryRequest.path.replace(/[\\/]+$/, "");
-    const absolute =
-      isAbsoluteWorkspacePath(rawPath) ||
-      isAbsoluteWorkspacePath(normalizeDiffPath(displayPath(rawPath)));
-    const checkoutDeferred = absolute && checkoutPending && !cwd;
-    if (!checkoutDeferred) {
+    const resolved = resolveRequestedPath(rawPath, cwd, checkoutPending);
+    if (resolved !== null) {
       setAppliedDirectoryRequestId(directoryRequest.requestId);
       setPendingArtifact(null);
       setArtifactResolutionMessage(null);
-      const stripped = cwd
-        ? (stripTaskCwdPrefix(rawPath, cwd) ??
-          stripTaskCwdPrefix(normalizeDiffPath(rawPath), cwd))
-        : null;
-      const targetPath = (
-        stripped ?? normalizeDiffPath(displayPath(rawPath))
-      ).replace(/\/+$/, "");
+      const targetPath = resolved.replace(/\/+$/, "");
       setSelectedPath(null);
       setSelectedTarget(null);
       setSelectedDirectory(targetPath);

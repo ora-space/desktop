@@ -10,6 +10,8 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatStore } from "@ora/chat";
 import { diffKeys } from "../../state/data/diff";
+import { useComposerInputStore } from "../../state/stores/composer-input-store";
+import { useReviewStore } from "../../state/stores/review-store";
 import { workspaceStatusKeys } from "../../state/data/workspace-status";
 import { workflowRunKeys } from "../../state/data/workflow-runs";
 import { PlatformProvider } from "../../platform";
@@ -87,16 +89,20 @@ vi.mock("../diff/task-diff-view", () => ({
 
 vi.mock("../files/workspace-review-files-panel", () => ({
   WorkspaceReviewFilesPanel: ({
+    fileRequest,
     projectId,
     taskId,
     toolbar,
   }: {
     projectId: string;
     taskId?: string;
+    fileRequest?: { path: string; line?: number; endLine?: number };
     toolbar?: ReactNode;
   }) => (
     <section
       aria-label="Files panel"
+      data-requested-path={fileRequest?.path}
+      data-range={fileRequest && `${fileRequest.line}-${fileRequest.endLine}`}
       data-project-id={projectId}
       data-task-id={taskId ?? ""}
     >
@@ -198,6 +204,8 @@ function seedRun(graph = GRAPH) {
 
 describe("WorkflowRunWorkspace", () => {
   beforeEach(() => {
+    useComposerInputStore.getState().reset();
+    useReviewStore.setState({ byContext: {} });
     useRollbackRecoveryStore.setState({ recoveries: {} });
     useWorkspaceSelectionStore.setState({
       selection: {
@@ -1053,7 +1061,7 @@ describe("WorkflowRunWorkspace", () => {
     runtime.dispose();
   });
 
-  it("opens TaskDiffView with the edited path when clicking a file in node conversation TurnDiffSummary", async () => {
+  async function openNodeConversation(interactive: boolean) {
     const graphWithAgent = JSON.stringify({
       nodes: [
         {
@@ -1072,6 +1080,7 @@ describe("WorkflowRunWorkspace", () => {
             description: "",
             agentId: "claude-code",
             prompt: "edit file",
+            agentConfig: { interactive },
           },
         },
       ],
@@ -1096,7 +1105,7 @@ describe("WorkflowRunWorkspace", () => {
               scopeId: "root",
               nodeId: "agent-1",
               nodeType: "agent",
-              status: "running",
+              status: interactive ? "pending" : "running",
               iteration: null,
               sessionId: "node-session-diff",
               input: null,
@@ -1182,6 +1191,10 @@ describe("WorkflowRunWorkspace", () => {
     const user = userEvent.setup();
 
     const platform = createStubPlatform();
+    const reveal = vi.fn(async () => undefined);
+    platform.locationActions.openDocument = reveal;
+    platform.locationActions.resolveWorkspaceCwd = async (id) =>
+      id === "workspace-run-1" ? "/repo" : "/other";
     const view = render(
       <PlatformProvider adapter={platform}>
         <Wrapper>
@@ -1197,6 +1210,37 @@ describe("WorkflowRunWorkspace", () => {
       name: /查看节点会话|View node conversation/,
     });
     await user.click(openConversationButton);
+    return { user, view, runtime, reveal };
+  }
+
+  it("opens an absolute node composer reference in the run checkout at its cited lines", async () => {
+    const { user, view, runtime, reveal } = await openNodeConversation(true);
+    const editor = await screen.findByRole("textbox");
+    act(() => editor.focus());
+    await user.paste("```4:7:/repo/repo/src/main.rs\ntext\n```");
+    await user.click(await screen.findByText("main.rs"));
+    expect(reveal).not.toHaveBeenCalled();
+    const files = await screen.findByRole("region", { name: "Files panel" });
+    expect(files).toHaveAttribute("data-requested-path", "repo/src/main.rs");
+    expect(files).toHaveAttribute("data-range", "4-7");
+    view.unmount();
+    runtime.dispose();
+  });
+
+  it("keeps a sibling checkout outside the workflow Files panel", async () => {
+    const { user, view, runtime, reveal } = await openNodeConversation(true);
+    const editor = await screen.findByRole("textbox");
+    act(() => editor.focus());
+    await user.paste("```4:7:/repo-other/src/main.rs\ntext\n```");
+    await user.click(await screen.findByText("main.rs"));
+    expect(reveal).toHaveBeenCalledWith("/repo-other/src/main.rs", "explorer");
+    expect(screen.queryByRole("region", { name: "Files panel" })).toBeNull();
+    view.unmount();
+    runtime.dispose();
+  });
+
+  it("opens TaskDiffView with the edited path when clicking a file in node conversation TurnDiffSummary", async () => {
+    const { user, view, runtime } = await openNodeConversation(false);
     const editedFileButton = await screen.findByRole("button", {
       name: /src\/edited\.ts/,
     });
