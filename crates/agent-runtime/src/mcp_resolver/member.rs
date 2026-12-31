@@ -33,14 +33,7 @@ impl EligibleMcpMember {
     /// Such a member can only be probed with a real absolute Session cwd: a probe without one
     /// would have to invent a placeholder, which the health identity forbids.
     pub fn needs_workspace_context(&self) -> bool {
-        match &self.candidate.configuration.transport {
-            ora_plugin_config::McpTransport::Stdio(transport) => {
-                transport.args.iter().any(|argument| {
-                    matches!(argument, ora_plugin_config::McpArgument::WorkspaceContext)
-                })
-            }
-            ora_plugin_config::McpTransport::Http(_) => false,
-        }
+        self.candidate.configuration.needs_workspace_context()
     }
 }
 

@@ -54,6 +54,7 @@ async function renderFileLink(
       location?: FileNavigationLocation,
     ) => void;
     cwd?: string | null;
+    onServer?: boolean;
   },
 ) {
   const openDiff = options?.openDiff ?? vi.fn();
@@ -74,6 +75,7 @@ async function renderFileLink(
                 options !== undefined && "cwd" in options
                   ? options.cwd
                   : "C:/repo",
+              onServer: options?.onServer,
             }}
           >
             <ChatFileLink source={options?.source ?? "inline-code"} raw={raw}>
@@ -89,6 +91,29 @@ async function renderFileLink(
 }
 
 describe("ChatFileLink", () => {
+  it("offers only the server path for a file on a server", async () => {
+    const platform = desktopPlatform();
+    const documentAction = vi.fn(async () => ({
+      kind: "file" as const,
+      revision: "1",
+    }));
+    await renderFileLink("src/main.rs", {
+      platform: {
+        ...platform,
+        locationActions: { ...platform.locationActions, documentAction },
+      },
+      cwd: "/data/app",
+      onServer: true,
+    });
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: /main\.rs/ }));
+
+    const items = await screen.findAllByRole("menuitem");
+    expect(items.map((item) => item.textContent)).toEqual(["复制路径"]);
+    // A file of this computer that happens to have the same path is not looked at.
+    expect(documentAction).not.toHaveBeenCalled();
+  });
+
   it.each(["pending", "unavailable"] as const)(
     "renders file paths as plain code when Files is %s",
     async (filesScope) => {
@@ -184,6 +209,7 @@ describe("ChatFileLink", () => {
       expect(openWorkspaceFile).not.toHaveBeenCalled();
     },
   );
+
   it("only requests clipboard text after the menu action", async () => {
     const platform = desktopPlatform();
     const documentAction = vi.fn(async (_path: string, action: string) =>

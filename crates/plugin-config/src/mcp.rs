@@ -67,6 +67,19 @@ pub struct CompiledMcpConfiguration {
     pub transport: McpTransport,
 }
 
+impl CompiledMcpConfiguration {
+    /// Whether the transport passes the project directory to the server as an argument.
+    pub fn needs_workspace_context(&self) -> bool {
+        match &self.transport {
+            McpTransport::Stdio(transport) => transport
+                .args
+                .iter()
+                .any(|argument| matches!(argument, McpArgument::WorkspaceContext)),
+            McpTransport::Http(_) => false,
+        }
+    }
+}
+
 /// Models the exclusive MCP Transport so illegal combinations are unrepresentable: stdio cannot
 /// carry a URL or headers, HTTP cannot carry a command, args, or env.
 #[derive(Debug, Clone, PartialEq, Eq)]

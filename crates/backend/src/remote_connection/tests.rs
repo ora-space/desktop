@@ -274,8 +274,8 @@ async fn connection_in_use_is_refused_until_its_work_can_be_ended() {
         .create_project(
             Project::new(ProjectId::new("p"), "App", AuditFields::new(1, 1, false)),
             WorkspaceLocation::Ssh {
-                connection_ref: id.clone(),
-                path: "/srv/app".to_owned(),
+                connection_id: RemoteConnectionId::new(id.clone()),
+                path: ora_domain::RemotePath::parse("/srv/app").expect("server path"),
             },
         )
         .expect("project");

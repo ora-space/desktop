@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useContractsClient } from "../../contracts-client-context";
 import { fileKeys } from "../../state/data/files";
+import { isServerDisconnectedError } from "../../state/data/remote-projects";
+import { useRemoteProject } from "../../state/hooks/use-remote-workspace";
 import {
   type ComposerMentionEntry,
   mentionEntriesFromDirectoryListing,
@@ -13,7 +15,13 @@ import {
 export const FILE_MENTION_DEBOUNCE_MS = 200;
 
 export type ComposerFileMentionStatus =
-  "inactive" | "need-project" | "loading" | "error" | "empty" | "ready";
+  | "inactive"
+  | "need-project"
+  | "server-disconnected"
+  | "loading"
+  | "error"
+  | "empty"
+  | "ready";
 
 export type ComposerFileMentionMenuStatus =
   "ready" | "loading" | "empty" | "error";
@@ -41,6 +49,7 @@ export function fileMentionMenuStatus(
     case "loading":
       return "loading";
     case "error":
+    case "server-disconnected":
       return "error";
     case "need-project":
     case "empty":
@@ -59,6 +68,8 @@ export function fileMentionStatusMessageKey(
   switch (status) {
     case "need-project":
       return "chat.actionMenu.filesNeedProject";
+    case "server-disconnected":
+      return "chat.actionMenu.filesServerDisconnected";
     case "loading":
       return "chat.actionMenu.filesSearching";
     case "error":
@@ -83,6 +94,9 @@ type ResolvedEntries = ComposerMentionEntry[] | "keep" | "clear";
  *
  * Debounce and in-flight requests keep the previous hit list visible
  * (`selectionLocked`) so the menu does not flash empty between queries.
+ *
+ * For a project on a server the same queries read that server. Without a connection the palette
+ * says so and lists nothing, not even what it read before.
  */
 export function useComposerFileMentions({
   taskId,
@@ -124,7 +138,11 @@ export function useComposerFileMentions({
   const scopeKind =
     taskId !== undefined ? "task" : projectId !== undefined ? "project" : null;
   const scopeId = taskId ?? projectId;
-  const hasScope = scopeKind !== null && scopeId !== undefined;
+  const remote = useRemoteProject(taskId === undefined ? projectId : null);
+  const isServerDisconnected =
+    remote !== null && remote.connection !== undefined && !remote.isConnected;
+  const hasScope =
+    scopeKind !== null && scopeId !== undefined && !isServerDisconnected;
   const rootListingActive = active && hasScope && debouncedAtQuery === "";
   const fileSearchActive =
     active &&
@@ -203,6 +221,7 @@ export function useComposerFileMentions({
   const searchError =
     fileSearchActive && querySettled && fileSearchQuery.isError;
   const errored = rootError || searchError;
+  const error = rootError ? rootFilesQuery.error : fileSearchQuery.error;
 
   const resolvedEntries = useMemo((): ResolvedEntries => {
     if (!active || !hasScope || errored) return "clear";
@@ -262,6 +281,8 @@ export function useComposerFileMentions({
   if (active) {
     if (scopeKind === null) {
       status = "need-project";
+    } else if (isServerDisconnected || isServerDisconnectedError(error)) {
+      status = "server-disconnected";
     } else if (fetching || (awaitingDebounce && entries.length === 0)) {
       // First open / no prior hits: searching chrome. Debounce with prior hits
       // keeps rows without the spinner; a live fetch still shows loading.

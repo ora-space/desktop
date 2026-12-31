@@ -81,3 +81,22 @@ export function parsePort(text: string): number | null | undefined {
   const port = Number(trimmed);
   return /^\d+$/.test(trimmed) && port >= 1 && port <= 65535 ? port : undefined;
 }
+
+/** The one step that moves a connection on from its state. */
+export function nextConnectionAction(state: RemoteConnectionState) {
+  switch (state.kind) {
+    case "disconnected":
+      return "connect";
+    case "connecting":
+    case "awaitingInput":
+    case "preparing":
+      return "cancel";
+    case "connected":
+    case "reconnecting":
+      return "disconnect";
+    case "loginRequired":
+      return "login";
+    case "failed":
+      return "retry";
+  }
+}

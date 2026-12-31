@@ -3,6 +3,8 @@ export const nativeSessionsTranslations = {
   "zh-CN": {
     "nativeSessions.title": "本地会话",
     "nativeSessions.subtitle": "集中浏览本机各 Agent 的全部历史会话",
+    "nativeSessions.thisComputerOnly":
+      "这里只列出这台电脑上的 Agent 会话，不会读取服务器。",
     "nativeSessions.refresh": "刷新列表",
     "nativeSessions.search": "搜索标题、内容或目录…",
     "nativeSessions.loading": "正在扫描本地会话…",
@@ -117,6 +119,8 @@ export const nativeSessionsTranslations = {
     "nativeSessions.title": "Local sessions",
     "nativeSessions.subtitle":
       "Browse every conversation left by local coding agents",
+    "nativeSessions.thisComputerOnly":
+      "Only agent sessions on this computer are listed. Servers are not read.",
     "nativeSessions.refresh": "Refresh list",
     "nativeSessions.search": "Search title, prompt, or path…",
     "nativeSessions.loading": "Scanning local sessions…",

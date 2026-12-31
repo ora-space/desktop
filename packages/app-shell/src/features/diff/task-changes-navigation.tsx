@@ -7,7 +7,11 @@ import {
 
 interface TaskChangesNavigationProviderProps extends Pick<
   TaskChangesNavigation,
-  "workspaceCwd" | "workspaceId" | "workspaceCwdPending" | "filesScope"
+  | "workspaceCwd"
+  | "onServer"
+  | "workspaceId"
+  | "workspaceCwdPending"
+  | "filesScope"
 > {
   children: ReactNode;
   onOpenDiff: (path: string, location?: FileNavigationLocation) => void;
@@ -27,6 +31,7 @@ interface TaskChangesNavigationProviderProps extends Pick<
 export function TaskChangesNavigationProvider({
   children,
   workspaceCwd,
+  onServer = false,
   workspaceId,
   workspaceCwdPending,
   filesScope,
@@ -39,6 +44,7 @@ export function TaskChangesNavigationProvider({
     <TaskChangesNavigationContext.Provider
       value={{
         workspaceCwd,
+        onServer,
         workspaceId,
         workspaceCwdPending,
         filesScope,

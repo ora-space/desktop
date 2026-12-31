@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Button,
@@ -32,7 +32,17 @@ import { offerPassword } from "./typed-passwords";
  * Adds a server. The test runs against a connection that already exists on the host, so a server
  * that passed stays logged in; leaving without saving removes that connection and its password.
  */
-export function ConnectionAddDialog({ onClose }: { onClose: () => void }) {
+export function ConnectionAddDialog({
+  onClose,
+  onAdded,
+  titleNote,
+}: {
+  onClose: () => void;
+  /** Takes over from here with the added server, for a flow that goes on after this dialog. */
+  onAdded?: (connectionId: string) => void;
+  /** What the flow has to say about servers, beside the title. */
+  titleNote?: ReactNode;
+}) {
   const { t } = useTranslation();
   const connections = useRemoteConnections();
   const [name, setName] = useState("");
@@ -116,18 +126,24 @@ export function ConnectionAddDialog({ onClose }: { onClose: () => void }) {
           onSubmit={(event) => {
             event.preventDefault();
             if (isTesting) return;
-            if (hasPassed) onClose();
-            else if (canTest) runTest();
+            if (hasPassed) {
+              if (onAdded !== undefined && draftId !== null) onAdded(draftId);
+              else onClose();
+            } else if (canTest) runTest();
           }}
         >
           <div className="max-h-[calc(min(44rem,100dvh-2rem)-4.5rem)] space-y-4 overflow-y-auto p-4">
             <DialogHeader className="pr-8">
-              <DialogTitle>{t("remote.add")}</DialogTitle>
+              <DialogTitle className="flex items-center gap-1.5">
+                {t("remote.add")}
+                {titleNote}
+              </DialogTitle>
               <DialogDescription>
                 {t("remote.add.description")}
               </DialogDescription>
             </DialogHeader>
             <AddressFields
+              autoFocus
               host={host}
               port={port}
               disabled={isTesting}
@@ -198,7 +214,11 @@ export function ConnectionAddDialog({ onClose }: { onClose: () => void }) {
               {t("common.cancel")}
             </Button>
             {hasPassed ? (
-              <Button type="submit">{t("common.save")}</Button>
+              <Button type="submit">
+                {onAdded === undefined
+                  ? t("common.save")
+                  : t("remote.add.next")}
+              </Button>
             ) : (
               <Button type="submit" disabled={!canTest || isTesting}>
                 {isTesting && <IconLoader2 className="animate-spin" />}

@@ -6,6 +6,7 @@ import { AppI18nProvider } from "../../i18n/i18n";
 import { PlatformProvider } from "../../platform";
 import { useSurfaceStore } from "../../state/stores/surface-store";
 import { createSurfaceTestPlatform } from "../../test/surface-test-platform";
+import { useTaskChangesNavigation } from "../diff/task-changes-navigation-context";
 import { WorkspaceReviewLayout } from "./workspace-review-layout";
 
 vi.mock("../diff/task-diff-view", () => ({
@@ -15,7 +16,12 @@ vi.mock("../diff/task-diff-view", () => ({
 }));
 
 vi.mock("../../state/hooks/use-workspace-cwd", () => ({
-  useWorkspaceCwd: () => ({ data: "/repo" }),
+  useWorkspaceRoot: () => ({
+    root: "/repo",
+    isUnresolved: false,
+    isPending: false,
+    onServer: false,
+  }),
 }));
 
 vi.mock("../files/workspace-review-files-panel", () => ({
@@ -66,6 +72,39 @@ beforeEach(() => {
     records: {},
     failures: {},
     sidePanelInstance: null,
+  });
+});
+
+describe("WorkspaceReviewLayout for a project on a server", () => {
+  it("opens a changed file from the chat in Files, since there are no changes to show", async () => {
+    function OpenDiff() {
+      const navigation = useTaskChangesNavigation();
+      return (
+        <button
+          type="button"
+          onClick={() => navigation?.openDiff("src/main.rs")}
+        >
+          open
+        </button>
+      );
+    }
+    const user = userEvent.setup();
+    render(
+      <AppI18nProvider>
+        <PlatformProvider
+          adapter={createSurfaceTestPlatform({ embedded: true }).platform}
+        >
+          <WorkspaceReviewLayout context={taskContext} onServer>
+            <OpenDiff />
+          </WorkspaceReviewLayout>
+        </PlatformProvider>
+      </AppI18nProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "open" }));
+
+    expect(screen.getByLabelText("Files panel")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Task diff")).toBeNull();
   });
 });
 

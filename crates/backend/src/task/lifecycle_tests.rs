@@ -149,7 +149,8 @@ fn running_session_blocks_both_cascades_and_stopped_session_is_retired_with_its_
                 .await
                 .expect("delete project"),
             DeleteProjectResponse {
-                project_id: project.id
+                project_id: project.id,
+                kept_agent_directory: None,
             }
         );
     });

@@ -165,6 +165,7 @@ pub(crate) mod native_session;
 pub(crate) mod plugin;
 pub(crate) mod project;
 pub(crate) mod remote_connection;
+pub(crate) mod remote_project;
 pub(crate) mod scheduled_task;
 pub(crate) mod session;
 pub(crate) mod settings;

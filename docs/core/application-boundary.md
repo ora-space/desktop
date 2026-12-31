@@ -49,7 +49,8 @@ construct and inspect every model.
 Workspace state is modelled with independent enums rather than optional fields: `WorkspaceKind`
 (`Main`, `Isolated`), `WorkspaceLifecycle` (`Provisioning`, `Active`, `Unavailable`, `Retiring`,
 `Deleted`), `WorkspaceLocation` (local filesystem, SSH or a remote target that carries only
-references and opaque locators, never credentials) and `WorkspaceProvisioningState`.
+references and opaque locators, never credentials; see
+[Projects on a server](../workspaces/remote-projects.md)) and `WorkspaceProvisioningState`.
 
 ### Identifiers
 

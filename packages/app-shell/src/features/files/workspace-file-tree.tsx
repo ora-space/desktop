@@ -16,6 +16,7 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
   Input,
+  cn,
   toast,
 } from "@ora/ui";
 import {
@@ -35,6 +36,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { localizeContractError } from "../../i18n/contract-error";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
+import { openProjectPath } from "../../lib/open-project-path";
 import { joinOsAbsolutePath } from "../../lib/workspace-path";
 import { addComposerFileSelection } from "../../state/actions/add-composer-file-selection";
 import { usePlatform } from "../../platform";
@@ -45,6 +47,7 @@ import {
   parentPath,
   type FilesScope,
 } from "../../state/data/files";
+import { isServerDisconnectedError } from "../../state/data/remote-projects";
 import { WorkspaceFileIcon } from "./workspace-file-visuals";
 
 export interface FileCreateDraft {
@@ -59,6 +62,8 @@ export interface FileExplorerClipboard {
 
 export interface FileExplorerSessionValue {
   cwd: string | undefined;
+  /** Files on a server: only looking and copying paths, nothing that writes or opens them here. */
+  readOnly: boolean;
   clipboard: FileExplorerClipboard | null;
   createDraft: FileCreateDraft | null;
   renamePath: string | null;
@@ -139,7 +144,11 @@ export function DirectoryTree({
       </p>
     );
   }
-  if (directoryQuery.error) {
+  // What was listed before the server was lost stays; the panel says that it may be out of date.
+  const showsEarlierListing =
+    directoryQuery.data !== undefined &&
+    isServerDisconnectedError(directoryQuery.error);
+  if (directoryQuery.error && !showsEarlierListing) {
     return (
       <p className="px-3 py-2 text-xs text-destructive">
         {localizeContractError(directoryQuery.error, t)}
@@ -184,6 +193,14 @@ export function DirectoryTree({
           onSelectFile={onSelectFile}
         />
       ))}
+      {directoryQuery.data?.omitted !== undefined && (
+        <p
+          className="py-1 pr-2 text-xs text-muted-foreground"
+          style={{ paddingLeft: `${8 + depth * 14}px` }}
+        >
+          {t("files.entriesOmitted", { count: directoryQuery.data.omitted })}
+        </p>
+      )}
     </>
   );
 }
@@ -205,9 +222,21 @@ function WorkspaceTreeEntry({
   const isExpanded = isDirectory && expanded.has(entry.path);
   const createParent = isDirectory ? entry.path : parentPath(entry.path);
   const renaming = session.renamePath === entry.path;
+  const open = () => {
+    if (entry.problem !== undefined) return;
+    if (isDirectory) onToggleDirectory(entry.path);
+    else onSelectFile(entry.path);
+  };
 
   const onRowKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent.isComposing) return;
+    // Keep native button activation (Enter/Space) without swallowing Tab.
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      open();
+      return;
+    }
+    if (session.readOnly) return;
     const withMeta = event.ctrlKey || event.metaKey;
     if (event.key === "F2") {
       event.preventDefault();
@@ -232,13 +261,7 @@ function WorkspaceTreeEntry({
     if (event.key === "Delete" || event.key === "Backspace") {
       event.preventDefault();
       session.onDelete(entry.path, entry.name, entry.kind);
-      return;
     }
-    // Keep native button activation (Enter/Space) without swallowing Tab.
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
-    if (isDirectory) onToggleDirectory(entry.path);
-    else onSelectFile(entry.path);
   };
 
   return (
@@ -275,11 +298,8 @@ function WorkspaceTreeEntry({
                 : "border-transparent"
             }`}
             style={{ paddingLeft: `${8 + depth * 14}px` }}
-            onClick={() =>
-              isDirectory
-                ? onToggleDirectory(entry.path)
-                : onSelectFile(entry.path)
-            }
+            aria-disabled={entry.problem !== undefined}
+            onClick={open}
             onKeyDown={onRowKeyDown}
           >
             {isDirectory ? (
@@ -296,7 +316,19 @@ function WorkspaceTreeEntry({
             ) : (
               <WorkspaceFileIcon path={entry.path} />
             )}
-            <span className="truncate">{entry.name}</span>
+            <span
+              className={cn(
+                "truncate",
+                entry.problem !== undefined && "text-muted-foreground",
+              )}
+            >
+              {entry.name}
+            </span>
+            {entry.problem !== undefined && (
+              <span className="ml-auto shrink-0 pl-2 text-[11px] text-muted-foreground">
+                {t(`files.problem.${entry.problem}`)}
+              </span>
+            )}
           </div>
         )}
       </FileTreeContextMenu>
@@ -334,6 +366,7 @@ export function FileTreeRootMenu({ children }: { children: ReactNode }) {
 
 /**
  * One explorer-row context menu: create, cut/copy/paste/rename/delete, copy paths, and reveal.
+ * Read-only files offer the paths alone.
  *
  * The trigger is a host `div` with `preventDefault` on `contextmenu` so WebKit/WebView2
  * still delivers the event, matching the sidebar tree rows.
@@ -387,7 +420,11 @@ function FileTreeContextMenu({
       return;
     }
     try {
-      await locationActions.open("explorer", absolutePath);
+      await openProjectPath(locationActions, {
+        target: "explorer",
+        path: absolutePath,
+        onServer: session.readOnly,
+      });
     } catch {
       toast.error(
         t("locationActions.openFailed", {
@@ -413,42 +450,46 @@ function FileTreeContextMenu({
         className="w-52"
         onClick={(event) => event.stopPropagation()}
       >
-        <ContextMenuItem onClick={onNewFile}>
-          <IconFilePlus />
-          {t("files.newFile")}
-        </ContextMenuItem>
-        <ContextMenuItem onClick={onNewFolder}>
-          <IconFolderPlus />
-          {t("files.newFolder")}
-        </ContextMenuItem>
-        <ContextMenuSeparator />
-        <ContextMenuItem disabled={!canEditEntry} onClick={onCut}>
-          <IconCut />
-          {t("files.cut")}
-        </ContextMenuItem>
-        <ContextMenuItem disabled={!canEditEntry} onClick={onCopy}>
-          <IconCopy />
-          {t("files.copy")}
-        </ContextMenuItem>
-        <ContextMenuItem disabled={!canPaste} onClick={onPaste}>
-          <IconClipboard />
-          {t("files.paste")}
-        </ContextMenuItem>
-        <ContextMenuItem disabled={!canEditEntry} onClick={onRename}>
-          <IconPencil />
-          {t("files.rename")}
-        </ContextMenuItem>
-        {onDelete !== undefined && (
-          <ContextMenuItem
-            variant="destructive"
-            disabled={!canEditEntry}
-            onClick={onDelete}
-          >
-            <IconTrash />
-            {t("common.delete")}
-          </ContextMenuItem>
+        {!session.readOnly && (
+          <>
+            <ContextMenuItem onClick={onNewFile}>
+              <IconFilePlus />
+              {t("files.newFile")}
+            </ContextMenuItem>
+            <ContextMenuItem onClick={onNewFolder}>
+              <IconFolderPlus />
+              {t("files.newFolder")}
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+            <ContextMenuItem disabled={!canEditEntry} onClick={onCut}>
+              <IconCut />
+              {t("files.cut")}
+            </ContextMenuItem>
+            <ContextMenuItem disabled={!canEditEntry} onClick={onCopy}>
+              <IconCopy />
+              {t("files.copy")}
+            </ContextMenuItem>
+            <ContextMenuItem disabled={!canPaste} onClick={onPaste}>
+              <IconClipboard />
+              {t("files.paste")}
+            </ContextMenuItem>
+            <ContextMenuItem disabled={!canEditEntry} onClick={onRename}>
+              <IconPencil />
+              {t("files.rename")}
+            </ContextMenuItem>
+            {onDelete !== undefined && (
+              <ContextMenuItem
+                variant="destructive"
+                disabled={!canEditEntry}
+                onClick={onDelete}
+              >
+                <IconTrash />
+                {t("common.delete")}
+              </ContextMenuItem>
+            )}
+            <ContextMenuSeparator />
+          </>
         )}
-        <ContextMenuSeparator />
         {targetKind !== "root" && (
           <ContextMenuItem
             onClick={() =>
@@ -472,14 +513,18 @@ function FileTreeContextMenu({
           <IconCopy />
           {t("files.copyRelativePath")}
         </ContextMenuItem>
-        <ContextMenuSeparator />
-        <ContextMenuItem
-          disabled={absolutePath === null}
-          onClick={() => void reveal()}
-        >
-          <IconFolderShare />
-          {t("files.revealInFileManager")}
-        </ContextMenuItem>
+        {!session.readOnly && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem
+              disabled={absolutePath === null}
+              onClick={() => void reveal()}
+            >
+              <IconFolderShare />
+              {t("files.revealInFileManager")}
+            </ContextMenuItem>
+          </>
+        )}
       </ContextMenuContent>
     </ContextMenu>
   );

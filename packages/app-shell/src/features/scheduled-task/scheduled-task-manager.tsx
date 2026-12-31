@@ -14,6 +14,7 @@ import {
 import { localizeContractError } from "../../i18n/contract-error";
 import { useAvailableAgents } from "../../state/hooks/use-available-agents";
 import { useProjects } from "../../state/hooks/use-projects";
+import { useRemoteProjectIds } from "../../state/hooks/use-remote-workspace";
 import { useProjectsWithoutGit } from "../../state/hooks/use-workspace-git";
 import {
   useDeleteScheduledTask,
@@ -59,6 +60,12 @@ export function ScheduledTaskManager() {
   const projects = useMemo(
     () => projectsQuery.data ?? [],
     [projectsQuery.data],
+  );
+  const remoteProjectIds = useRemoteProjectIds();
+  // A schedule cannot run on a server yet, so those projects are not offered as a target.
+  const targetProjects = useMemo(
+    () => projects.filter((project) => !remoteProjectIds.has(project.id)),
+    [projects, remoteProjectIds],
   );
   const tasks = tasksQuery.data ?? [];
   const projectNames = useMemo(
@@ -142,14 +149,14 @@ export function ScheduledTaskManager() {
         </div>
         <Button
           onClick={() => setEditing(null)}
-          disabled={projects.length === 0 || agents.length === 0}
+          disabled={targetProjects.length === 0 || agents.length === 0}
         >
           <IconPlus />
           {t("scheduledTask.new")}
         </Button>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto p-6">
-        {projects.length === 0 && (
+        {targetProjects.length === 0 && (
           <p className="mb-4 rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
             {t("scheduledTask.noProjects")}
           </p>
@@ -286,7 +293,7 @@ export function ScheduledTaskManager() {
           key={editing?.id ?? "new"}
           open
           task={editing}
-          projects={projects}
+          projects={targetProjects}
           agents={agents}
           onOpenChange={(open) => !open && setEditing(undefined)}
         />

@@ -353,6 +353,42 @@ describe("ComposerFileChipView navigation", () => {
     expect(open).toHaveBeenCalledWith(path, "explorer");
   });
 
+  it("opens nothing on this computer for a path outside a project on a server", async () => {
+    const user = userEvent.setup();
+    const editorRef = createRef<ComposerEditorHandle>();
+    const platform = createStubPlatform();
+    const open = vi.fn(async () => undefined);
+    platform.locationActions.openDocument = open;
+    const openWorkspaceFile = vi.fn();
+    render(
+      <AppI18nProvider>
+        <PlatformProvider adapter={platform}>
+          <TaskChangesNavigationProvider
+            workspaceCwd="/srv/app"
+            onServer
+            onOpenDiff={vi.fn()}
+            onOpenWorkspaceFile={openWorkspaceFile}
+          >
+            <ComposerEditor
+              ref={editorRef}
+              ariaLabel="Message"
+              onSubmit={vi.fn()}
+            />
+          </TaskChangesNavigationProvider>
+        </PlatformProvider>
+      </AppI18nProvider>,
+    );
+    act(() =>
+      editorRef.current?.insertFileChips([
+        { path: "/etc/hosts", kind: "file" },
+      ]),
+    );
+    const chip = await screen.findByText("hosts");
+    await user.click(chip);
+    expect(open).not.toHaveBeenCalled();
+    expect(openWorkspaceFile).not.toHaveBeenCalled();
+  });
+
   it.each(["html", "text"])(
     "routes pasted %s references through guarded reveal only",
     async (format) => {

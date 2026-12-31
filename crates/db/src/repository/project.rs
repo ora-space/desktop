@@ -28,6 +28,18 @@ impl ProjectRepository for SqliteProjectRepository {
         self.pool
             .with_connection_mut(|connection| {
                 let transaction = Transaction::new(connection, TransactionBehavior::Immediate)?;
+                // Checked under the write lock: a connection is only deleted while nothing uses it,
+                // so a project must not appear for one that was deleted a moment ago.
+                if let WorkspaceLocation::Ssh { connection_id, .. } = &main_workspace_location {
+                    let exists: bool = transaction.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM remote_connections WHERE id = ?1 AND is_deleted = 0)",
+                        params![connection_id.as_ref()],
+                        |row| row.get(0),
+                    )?;
+                    if !exists {
+                        return Err(crate::DatabaseError::RemoteConnectionMissing);
+                    }
+                }
                 transaction.execute(
                     "INSERT INTO projects (id, name, repository_kind, repository_url, default_branch, created_at, updated_at, is_deleted)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -215,12 +227,12 @@ fn encode_location(location: &WorkspaceLocation) -> (&'static str, Option<&str>,
             serde_json::json!({ "path": path }).to_string(),
         ),
         WorkspaceLocation::Ssh {
-            connection_ref,
+            connection_id,
             path,
         } => (
             "ssh",
             None,
-            serde_json::json!({ "connection_ref": connection_ref, "path": path }).to_string(),
+            serde_json::json!({ "connection_ref": connection_id, "path": path }).to_string(),
         ),
         WorkspaceLocation::RemoteTarget {
             plugin_id,
@@ -239,13 +251,14 @@ fn encode_location(location: &WorkspaceLocation) -> (&'static str, Option<&str>,
 /// A local checkout is never provisioned by Ora, so it is active from the start. Whether its
 /// directory exists is a runtime fact that every cwd resolution re-checks; freezing a probe taken
 /// at creation into the lifecycle left Workspaces stuck in `provisioning` forever, since nothing
-/// ever promotes them. Remote locations still wait for their provisioner.
+/// ever promotes them. An SSH directory is confirmed on the server before the project is written, so
+/// it is active too. Plugin-provided targets still wait for their provisioner.
 fn initial_workspace_state(
     location: &WorkspaceLocation,
 ) -> (&'static str, &'static str, &'static str, Option<&str>) {
     match location {
         WorkspaceLocation::LocalFilesystem { .. } => ("active", "ready", "local_git", None),
-        WorkspaceLocation::Ssh { .. } => ("provisioning", "pending", "ssh", None),
+        WorkspaceLocation::Ssh { .. } => ("active", "ready", "ssh", None),
         WorkspaceLocation::RemoteTarget { plugin_id, .. } => {
             ("provisioning", "pending", "remote_target", Some(plugin_id))
         }

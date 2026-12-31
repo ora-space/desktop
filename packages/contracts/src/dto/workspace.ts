@@ -28,10 +28,11 @@ export type Workspace = {
  * time without telling Ora, and every session start, model discovery, and file operation then
  * fails. Probing on list lets clients explain that state instead of showing empty results.
  */
-export type WorkspaceDirectory = { "kind": "present"; git: WorkspaceGit } | {
-  "kind": "missing";
-  path: string;
-} | { "kind": "remote" };
+export type WorkspaceDirectory =
+  | { "kind": "present"; git: WorkspaceGit }
+  | { "kind": "missing"; path: string }
+  | { "kind": "ssh"; connectionId: string; path: string }
+  | { "kind": "remote" };
 
 /**
  * Reports whether Git operations can act on a workspace directory that exists.

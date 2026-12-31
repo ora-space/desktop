@@ -14,6 +14,7 @@ mod plugin;
 mod project;
 mod proxy;
 mod remote_connection;
+mod remote_project;
 mod runtime_log_level;
 mod scheduled_task;
 mod session;
@@ -36,6 +37,7 @@ pub(super) fn frontend_endpoints() -> Vec<FrontendEndpoint> {
         developer_mode::ENDPOINTS,
         notification_preferences::ENDPOINTS,
         remote_connection::ENDPOINTS,
+        remote_project::ENDPOINTS,
         runtime_log_level::ENDPOINTS,
         task::ENDPOINTS,
         scheduled_task::ENDPOINTS,

@@ -19,7 +19,7 @@ server 名称是规范插件 id（`<namespace>/<identifier>`），按 id 排序�
 
 - stdio 映射为 ACP `McpServer::Stdio`；命令会被重新检查，必须是当前包版本里的普通文件。
 - HTTP 映射为 `McpServer::Http`，要求 Agent 声明 HTTP MCP 能力（否则 `mcp_http_capability_missing`）。
-- `{ "context": "workspace" }` 变成会话的绝对 cwd；字面量 `"."` 保持 `"."`。环境变量和 header 变成 ACP 的 name/value 列表。
+- `{ "context": "workspace" }` 变成会话的绝对 cwd；字面量 `"."` 保持 `"."`。项目在服务器上时，这个 cwd 不是项目目录，所以使用该参数的插件不会提供给会话。环境变量和 header 变成 ACP 的 name/value 列表。
 - 非空集合要求 Agent 支持 `session/load`，因为这是唯一能把变化后的集合送达运行中会话的帧。如果 Agent 不能 load 会话，setup 在 ACP `initialize` 之后、发出任何会话 setup 帧之前就失败，包括重建时的 `session/new`：重建要么带着真实快照，要么不发生。
 
 ## 实时刷新

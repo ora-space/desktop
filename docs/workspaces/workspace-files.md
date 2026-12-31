@@ -4,7 +4,9 @@ English | [中文](workspace-files.zh.md)
 
 The Files panel browses a checkout, views text, searches by name and content, refreshes on native
 file changes, and supports create, cut/copy/paste, rename and confirmed delete from the explorer
-tree. The viewer itself is read-only. The same operations back `@` file mentions in the composer.
+tree. The viewer itself is read-only. The same operations back `@` file mentions in the composer. For
+a project on a server they read that server and change nothing; see
+[Projects on a server](remote-projects.md#reading-files).
 
 ## Ownership
 

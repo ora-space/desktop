@@ -18,7 +18,14 @@ export type DeleteProjectRequest = { projectId: string };
 /**
  * Returns the deleted project identifier after a successful delete request.
  */
-export type DeleteProjectResponse = { projectId: string };
+export type DeleteProjectResponse = {
+  projectId: string;
+  /**
+   * Where files an Agent left on this computer remain, for a project on a server. Ora does not
+   * know whether they matter, so it keeps them and says where they are.
+   */
+  keptAgentDirectory?: string;
+};
 
 /**
  * Identifies which project to fetch.

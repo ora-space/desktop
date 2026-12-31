@@ -42,7 +42,9 @@ import { useSessions } from "../../state/hooks/use-sessions";
 import { useSkills } from "../../state/hooks/use-skills";
 import { useAgents } from "../../state/hooks/use-agents";
 import { useWorkspaces } from "../../state/hooks/use-workspaces";
-import { useWorkspaceCwd } from "../../state/hooks/use-workspace-cwd";
+import { useWorkspaceRoot } from "../../state/hooks/use-workspace-cwd";
+import { useOpenRemoteProject } from "../../state/hooks/use-remote-projects";
+import { useRemoteWorkspace } from "../../state/hooks/use-remote-workspace";
 import { sessionKeys } from "../../state/data/sessions";
 import { refreshWorkspaceReview } from "../../state/data/workspace-review";
 import { refreshWorkspaceDirectories } from "../../state/data/workspace";
@@ -96,6 +98,8 @@ import {
   type SessionSetupPresentation,
   useSessionSetupStore,
 } from "../chat/session-setup";
+import { MachineBadge } from "../remote-project/machine-badge";
+import { ServerStatus } from "../remote-project/server-status";
 import { LocationActionsButton } from "./location-actions-button";
 import { WorkspaceDirectoryBanner } from "./workspace-directory-banner";
 import { SurfaceLauncher } from "../surface/surface-launcher";
@@ -424,7 +428,14 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
   // A deleted project folder still opens here; naming it is what keeps an empty model list
   // and a refused send from reading as an agent or plugin fault.
   const missingDirectory = useMissingWorkspaceDirectory(selectedWorkspaceId);
-  const workspaceCwdQuery = useWorkspaceCwd(selectedWorkspaceId);
+  const { root: workspaceRoot } = useWorkspaceRoot(selectedWorkspaceId);
+  const remote = useRemoteWorkspace(selectedWorkspaceId);
+  useOpenRemoteProject(
+    remote,
+    selectedWorkspaceId,
+    selection.projectId,
+    conversationKeyFor(selection),
+  );
 
   useEffect(() => {
     if (session) rememberVersion(session);
@@ -1712,6 +1723,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
           </DragRegion>
           {sidebarCollapsed && <ManagedPendingButton />}
           <SessionUsageSlot sessionId={selection.sessionId} />
+          <MachineBadge workspaceId={selectedWorkspaceId} />
           <LocationActionsButton workspaceId={selectedWorkspaceId} />
           <SurfaceLauncher />
           <WindowControls />
@@ -1719,6 +1731,13 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         <SessionAgentBanner session={session} />
         <SessionMcpHealthBanner session={session} />
         <WorkspaceDirectoryBanner missingPath={missingDirectory} />
+        {remote?.connection !== undefined && (
+          <ServerStatus
+            connection={remote.connection}
+            detail={t("remoteProject.banner.detail")}
+            className="mx-3 mb-2 sm:mx-4"
+          />
+        )}
         {targetAgentCli === null && managedDraft && (
           <Button
             variant="ghost"
@@ -1807,7 +1826,10 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
           />
         )}
         <SessionHistoryNotices session={session} />
-        <WorkspaceReviewLayout context={reviewContext}>
+        <WorkspaceReviewLayout
+          context={reviewContext}
+          onServer={remote !== null}
+        >
           <WorkspaceChatPane
             sessionId={selection.sessionId}
             managed={!!managedChat || managedDraft}
@@ -1845,6 +1867,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
             managedDraft={managedDraft}
             sendBlock={sendBlock}
             missingDirectory={missingDirectory}
+            remote={remote}
             targetAgentReadiness={targetAgentReadiness}
             showContextBar={
               selection.projectId !== null && pendingTurn === null
@@ -1971,11 +1994,12 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
             {t("workspace.overview")}
           </span>
         </DragRegion>
+        <MachineBadge workspaceId={selectedWorkspaceId} />
         <LocationActionsButton workspaceId={selectedWorkspaceId} />
         <SurfaceLauncher />
         <WindowControls />
       </header>
-      <WorkspaceReviewLayout context={reviewContext}>
+      <WorkspaceReviewLayout context={reviewContext} onServer={remote !== null}>
         <div className="flex min-h-0 flex-1 items-center justify-center p-6">
           <section className="w-full max-w-xl">
             <div className="mb-6 flex size-11 items-center justify-center rounded-lg border border-border bg-muted">
@@ -2005,7 +2029,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
                     {t("workspace.repository")}
                   </div>
                   <p className="mt-2 truncate text-sm font-medium">
-                    {workspaceCwdQuery.data ?? overviewProject?.name}
+                    {workspaceRoot ?? overviewProject?.name}
                   </p>
                 </div>
                 <div className="bg-background p-4">

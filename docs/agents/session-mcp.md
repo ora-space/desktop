@@ -36,6 +36,8 @@ all-or-nothing: the runtime never sends a partial list.
 - HTTP maps to `McpServer::Http` and requires the agent to advertise HTTP MCP capability
   (`mcp_http_capability_missing` otherwise).
 - `{ "context": "workspace" }` becomes the Session's absolute cwd; a literal `"."` stays `"."`.
+  When the project is on a server, that cwd is not the project, so plugins using this argument are
+  left out of the Session.
   Environment variables and headers become ACP name/value lists.
 - A non-empty set requires `session/load` support, because that is the only frame that can carry a
   changed set to a running Session. If the agent cannot load sessions, setup fails after ACP

@@ -6,6 +6,9 @@ import { createDebouncedJSONStorage } from "./debounced-json-storage";
 /** Shape of the create dialog currently driven from the workspace tree. */
 export type DialogState =
   | { kind: "project" }
+  /** A project on a server, starting with what is still open: which server, or its directory. */
+  | { kind: "remoteProject"; from: "chooseServer" | "addServer" }
+  | { kind: "remoteProject"; from: "directory"; connectionId: string }
   | { kind: "task"; projectId: string }
   | { kind: "session"; workspaceId: string; entity?: Session }
   | {

@@ -15,6 +15,20 @@ impl WorkflowRuns {
         &self,
         request: DryRunWorkflowScriptRequest,
     ) -> Result<DryRunWorkflowScriptResponse, BackendError> {
+        let workspace_id = request
+            .workspace_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(ora_domain::WorkspaceId::new);
+        // A script has nowhere to run for a project on a server; running it without the project
+        // would only produce a misleading result on this computer.
+        if let Some(id) = &workspace_id
+            && let Ok(crate::workspace::WorkspaceExecution::Remote(_)) =
+                crate::task::workspace_execution(&self.pool, id)
+        {
+            return Err(crate::workspace::location_unsupported());
+        }
         let origin = match request.workflow_id.as_deref().filter(|id| !id.is_empty()) {
             Some(id) => {
                 let repository = SqliteWorkflowRepository::new(self.pool.clone());
@@ -33,17 +47,11 @@ impl WorkflowRuns {
             }
             None => WorkflowOrigin::Unknown,
         };
-        let workspace_cwd = request
-            .workspace_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .map(|id| {
-                let workspace_id = ora_domain::WorkspaceId::new(id.to_string());
-                self.agent_runtime
-                    .workspace_cwd(&workspace_id)
-                    .map_err(|err| format!("could not resolve workspace `{id}`: {err}"))
-            });
+        let workspace_cwd = workspace_id.map(|id| {
+            self.agent_runtime
+                .workspace_cwd(&id)
+                .map_err(|err| format!("could not resolve workspace `{id}`: {err}"))
+        });
         let backend = crate::workflow::run::script::LocalProcessBackend;
         let holder = crate::worktree_admission::Holder {
             kind: "script_dry_run",

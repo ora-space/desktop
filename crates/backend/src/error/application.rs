@@ -132,6 +132,11 @@ impl From<ApplicationError> for BackendError {
                 PublicError::TaskNotFound(EmptyErrorParams {}),
                 "task not found",
             ),
+            ApplicationError::WorkspaceLocationUnsupported => (
+                ErrorClassification::Conflict,
+                PublicError::WorkspaceLocationUnsupported(EmptyErrorParams {}),
+                "operation is not supported for this workspace location",
+            ),
             ApplicationError::TaskWorktreeRequiresGitRepository => (
                 ErrorClassification::InvalidRequest,
                 PublicError::WorktreeRequiresGitRepository(EmptyErrorParams {}),

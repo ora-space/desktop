@@ -6,8 +6,8 @@ use ora_contracts::{
     UpdateScheduledTaskRequest,
 };
 use ora_domain::{
-    AuditFields, Project, ProjectId, ScheduledTask, ScheduledTaskId, Workspace, WorkspaceId,
-    WorkspaceKind, WorkspaceLifecycle, WorkspaceLocation,
+    AuditFields, Project, ProjectId, RemoteConnectionId, RemotePath, ScheduledTask,
+    ScheduledTaskId, Workspace, WorkspaceId, WorkspaceKind, WorkspaceLifecycle, WorkspaceLocation,
 };
 use pretty_assertions::assert_eq;
 
@@ -501,6 +501,63 @@ fn disabled_local_draft_does_not_require_a_current_git_worktree_target() {
     let response = handler.handle(request).expect("create disabled draft");
 
     assert!(!response.task.enabled);
+}
+
+/// The recorded branch and the disabled state each skip a later check, so neither may decide whether
+/// a project on a server is refused.
+#[test]
+fn a_disabled_task_cannot_target_a_server_project_with_a_recorded_branch() {
+    let repository = Arc::new(MemoryScheduledTaskRepository::default());
+    let mut request = create_request();
+    request.enabled = false;
+    let created = create_handler(repository.clone())
+        .handle(request.clone())
+        .expect("create local task")
+        .task;
+    let projects = Arc::new(MemoryProjectRepository::with_projects(vec![
+        git_project("project-1"),
+        git_project("server"),
+    ]));
+    let workspaces = Arc::new(MemoryWorkspaceRepository::with_workspaces(vec![
+        main_workspace("project-1"),
+        Workspace {
+            location: WorkspaceLocation::Ssh {
+                connection_id: RemoteConnectionId::new("connection"),
+                path: RemotePath::parse("/srv/app").expect("server path"),
+            },
+            ..main_workspace("server")
+        },
+    ]));
+
+    request.project_id = "server".to_string();
+    let create = CreateScheduledTaskHandler::new(
+        repository.clone(),
+        projects.clone(),
+        workspaces.clone(),
+        AcceptingTargetValidator,
+        FixedIdGenerator,
+        FixedClock(NOW),
+    )
+    .handle(request);
+    let mut retarget = keep_consent_request(&created);
+    retarget.project_id = "server".to_string();
+    let update = UpdateScheduledTaskHandler::new(
+        repository.clone(),
+        projects,
+        workspaces,
+        AcceptingTargetValidator,
+        FixedClock(NOW + 1_000),
+    )
+    .handle(retarget);
+
+    assert_eq!(
+        (create.err(), update.err()),
+        (
+            Some(ApplicationError::WorkspaceLocationUnsupported),
+            Some(ApplicationError::WorkspaceLocationUnsupported),
+        )
+    );
+    assert_eq!(repository.tasks.lock().expect("lock tasks").len(), 1);
 }
 
 fn create_handler(

@@ -17,28 +17,47 @@ export function isAbsoluteWorkspacePath(path: string): boolean {
 }
 
 /**
- * Bidirectional suffix match used by Changes requests and chat-link classification.
- * Comparison is case-insensitive so Windows worktrees and main Workspace checkouts agree.
+ * Returns the form of a path to compare or to use as a key.
+ *
+ * `matchCase` is for a directory on a server, where two paths that differ in case are two files.
  */
-export function pathsMatchForWorkspace(left: string, right: string): boolean {
-  const a = normalizeDiffPath(left).toLowerCase();
-  const b = normalizeDiffPath(right).toLowerCase();
+export function comparablePath(path: string, matchCase: boolean): string {
+  return matchCase ? path : path.toLowerCase();
+}
+
+/**
+ * Bidirectional suffix match used by Changes requests and chat-link classification.
+ * Comparison is case-insensitive so Windows worktrees and main Workspace checkouts agree, except
+ * on a server (`matchCase`).
+ */
+export function pathsMatchForWorkspace(
+  left: string,
+  right: string,
+  matchCase = false,
+): boolean {
+  const a = comparablePath(normalizeDiffPath(left), matchCase);
+  const b = comparablePath(normalizeDiffPath(right), matchCase);
   return a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
 }
 
 /**
  * Strips a task cwd prefix from an ACP path so Files/Diff receive a workspace-relative
  * path. Returns null when the path is not under that cwd.
+ *
+ * `matchCase` is for a directory on a server, where two paths that differ in case are two files.
  */
-export function stripTaskCwdPrefix(path: string, cwd: string): string | null {
+export function stripTaskCwdPrefix(
+  path: string,
+  cwd: string,
+  matchCase = false,
+): string | null {
   const normalizedPath = normalizeDiffPath(path);
   const normalizedCwd = normalizeDiffPath(cwd).replace(/\/+$/, "");
   if (normalizedCwd === "") return null;
-  const pathLower = normalizedPath.toLowerCase();
-  const cwdLower = normalizedCwd.toLowerCase();
-  if (pathLower === cwdLower) return "";
-  const prefix = `${cwdLower}/`;
-  if (!pathLower.startsWith(prefix)) return null;
+  const comparedPath = comparablePath(normalizedPath, matchCase);
+  const comparedCwd = comparablePath(normalizedCwd, matchCase);
+  if (comparedPath === comparedCwd) return "";
+  if (!comparedPath.startsWith(`${comparedCwd}/`)) return null;
   return normalizedPath.slice(normalizedCwd.length + 1);
 }
 

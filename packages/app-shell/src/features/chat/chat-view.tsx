@@ -85,6 +85,8 @@ interface ChatViewProps {
    * built here so the chat pane stays unaware of workspace entities.
    */
   contextBar?: ReactNode;
+  /** One line below the heading of an empty chat, about where the work happens. */
+  landingHint?: string;
   /** Actions beside session information, leaving the full width for the composer. */
   composerActions?: ReactNode;
   /**
@@ -170,6 +172,7 @@ export function ChatView({
   onStop,
   onRespondToPermission,
   contextBar,
+  landingHint,
   composerActions,
   trailing,
   conversationNavigation,
@@ -307,6 +310,14 @@ export function ChatView({
         <div className="mt-auto w-full px-3 pt-10 sm:px-6">
           <div className="mx-auto w-full max-w-[760px]">
             <LandingHeading />
+            {landingHint !== undefined && (
+              <p
+                data-selectable
+                className="-mt-4 mb-6 text-xs break-words text-muted-foreground"
+              >
+                {landingHint}
+              </p>
+            )}
           </div>
         </div>
       ) : turns.length === 0 && isLoading ? (

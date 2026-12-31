@@ -3,8 +3,8 @@ pub use managed::ManagedChat;
 
 use ora_application::WorkspaceRepository;
 use ora_domain::{
-    AuditFields, ProjectId, Workspace, WorkspaceId, WorkspaceKind, WorkspaceLifecycle,
-    WorkspaceLocation,
+    AuditFields, ProjectId, RemoteConnectionId, RemotePath, Workspace, WorkspaceId, WorkspaceKind,
+    WorkspaceLifecycle, WorkspaceLocation,
 };
 use rusqlite::{OptionalExtension, Row, params};
 
@@ -186,8 +186,12 @@ pub(super) fn map_workspace_row(row: &Row<'_>) -> Result<Workspace, crate::Datab
             path: required_locator_string(&locator, "path")?,
         },
         "ssh" => WorkspaceLocation::Ssh {
-            connection_ref: required_locator_string(&locator, "connection_ref")?,
-            path: required_locator_string(&locator, "path")?,
+            connection_id: RemoteConnectionId::new(required_locator_string(
+                &locator,
+                "connection_ref",
+            )?),
+            path: RemotePath::parse(&required_locator_string(&locator, "path")?)
+                .map_err(ora_domain::DomainModelError::from)?,
         },
         "remote_target" => WorkspaceLocation::RemoteTarget {
             plugin_id: row.get::<_, Option<String>>("plugin_id")?.ok_or_else(|| {

@@ -38,18 +38,27 @@ where
         &self,
         request: CreateProjectRequest,
     ) -> Result<CreateProjectResponse, ApplicationError> {
+        self.handle_at(
+            request.name,
+            WorkspaceLocation::local_filesystem(request.main_workspace_path),
+        )
+    }
+
+    /// Creates a project whose main Workspace is at any kind of location.
+    pub fn handle_at(
+        &self,
+        name: String,
+        main_workspace_location: WorkspaceLocation,
+    ) -> Result<CreateProjectResponse, ApplicationError> {
         let now = self.clock.now_timestamp_millis();
         let project = DomainProject::new(
             self.id_generator.generate_project_id(),
-            request.name,
+            name,
             AuditFields::new(now, now, false),
         );
         let project = self
             .repository
-            .create_project(
-                project,
-                WorkspaceLocation::local_filesystem(request.main_workspace_path),
-            )
+            .create_project(project, main_workspace_location)
             .map_err(ApplicationError::from_project_repository_error)?;
 
         Ok(CreateProjectResponse {

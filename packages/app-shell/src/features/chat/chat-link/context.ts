@@ -6,6 +6,8 @@ export interface ChatLinkContextValue {
   /** Present for task conversations; Desktop OS handoff resolves through this id. */
   taskId?: string;
   cwd?: string | null;
+  /** The project is on a server, so nothing here can be opened with a program on this computer. */
+  onServer?: boolean;
 }
 
 export const ChatLinkContext = createContext<ChatLinkContextValue | null>(null);

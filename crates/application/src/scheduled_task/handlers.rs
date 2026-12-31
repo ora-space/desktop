@@ -107,7 +107,11 @@ where
 
         let now = self.clock.now_timestamp_millis();
         let project_id = ProjectId::new(request.project_id);
-        let project = require_git_project(self.projects.as_ref(), &project_id)?;
+        let project = require_local_git_project(
+            self.projects.as_ref(),
+            self.workspaces.as_ref(),
+            &project_id,
+        )?;
         let branch = resolve_worktree_base_branch(
             &project,
             &project_id,
@@ -327,7 +331,11 @@ where
             .now_timestamp_millis()
             .max(existing.audit_fields.updated_at.saturating_add(1));
         let project_id = ProjectId::new(request.project_id);
-        let project = require_git_project(self.projects.as_ref(), &project_id)?;
+        let project = require_local_git_project(
+            self.projects.as_ref(),
+            self.workspaces.as_ref(),
+            &project_id,
+        )?;
         let project_changed = project_id != existing.project_id;
         let resolved_branch = if project_changed || existing.worktree_base_branch.is_none() {
             Some(resolve_worktree_base_branch(
@@ -538,12 +546,18 @@ where
         })
 }
 
-fn require_git_project<Projects>(
+/// Loads the project a task targets, refusing one that is not a Git repository on this computer.
+///
+/// The location is checked here, for every definition, because the later checks may be skipped: a
+/// recorded branch needs no probe, and a disabled task is not validated against its target.
+fn require_local_git_project<Projects, Workspaces>(
     projects: &Projects,
+    workspaces: &Workspaces,
     project_id: &ProjectId,
 ) -> Result<ora_domain::Project, ApplicationError>
 where
     Projects: ProjectRepository,
+    Workspaces: WorkspaceRepository,
 {
     let project = projects
         .find_project(project_id)
@@ -554,7 +568,17 @@ where
     if project.repository_kind != "git" {
         return Err(ApplicationError::ScheduledTaskRequiresGitProject);
     }
-    Ok(project)
+    // A missing main Workspace stays the concern of the checks that need its directory.
+    match workspaces
+        .find_main_workspace(project_id)
+        .map_err(ApplicationError::from_workspace_repository_error)?
+        .map(|workspace| workspace.location)
+    {
+        None | Some(WorkspaceLocation::LocalFilesystem { .. }) => Ok(project),
+        Some(WorkspaceLocation::Ssh { .. } | WorkspaceLocation::RemoteTarget { .. }) => {
+            Err(ApplicationError::WorkspaceLocationUnsupported)
+        }
+    }
 }
 
 /// Resolves the branch to freeze as the task's worktree base: the project's persisted default when
@@ -584,7 +608,7 @@ where
         .filter(ora_domain::Workspace::is_admissible)
         .ok_or(ApplicationError::ScheduledTaskRequiresGitProject)?;
     let WorkspaceLocation::LocalFilesystem { path } = workspace.location else {
-        return Err(ApplicationError::ScheduledTaskRequiresGitProject);
+        return Err(ApplicationError::WorkspaceLocationUnsupported);
     };
     target_validator
         .resolve_default_branch(std::path::Path::new(&path))
@@ -622,7 +646,7 @@ where
         .filter(ora_domain::Workspace::is_admissible)
         .ok_or(ApplicationError::ScheduledTaskRequiresGitProject)?;
     let WorkspaceLocation::LocalFilesystem { path } = workspace.location else {
-        return Err(ApplicationError::ScheduledTaskRequiresGitProject);
+        return Err(ApplicationError::WorkspaceLocationUnsupported);
     };
     target_validator
         .validate_git_worktree_target(std::path::Path::new(&path))

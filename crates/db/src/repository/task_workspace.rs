@@ -205,9 +205,9 @@ fn insert_workspace(
             serde_json::json!({ "path": path }).to_string()
         }
         WorkspaceLocation::Ssh {
-            connection_ref,
+            connection_id,
             path,
-        } => serde_json::json!({ "connection_ref": connection_ref, "path": path }).to_string(),
+        } => serde_json::json!({ "connection_ref": connection_id, "path": path }).to_string(),
         WorkspaceLocation::RemoteTarget {
             target_ref,
             locator,

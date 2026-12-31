@@ -13,10 +13,16 @@ export interface TurnDiffFile {
   deletions: number;
 }
 
-/** Merges repeated edits to a path so the summary represents its complete turn-level change. */
+/**
+ * Merges repeated edits to a path so the summary represents its complete turn-level change.
+ *
+ * `matchCase` is for a project on a server, where a path that differs from `cwd` only in case is
+ * outside it.
+ */
 export function collectTurnDiffFiles(
   turn: ChatTurn,
   cwd?: string,
+  matchCase = false,
 ): TurnDiffFile[] {
   const files = new Map<
     string,
@@ -31,7 +37,7 @@ export function collectTurnDiffFiles(
     newText: string,
     fragment = false,
   ) {
-    const path = displayPath(rawPath, cwd);
+    const path = displayPath(rawPath, cwd, matchCase);
     if (!path) return;
     const previous = files.get(path);
     // Separate raw replacements can target unrelated regions. Only chain
@@ -181,11 +187,15 @@ function stringField(
 }
 
 /** Removes the private managed-worktree prefix from absolute provider paths. */
-export function displayPath(path: string, cwd?: string): string {
+export function displayPath(
+  path: string,
+  cwd?: string,
+  matchCase = false,
+): string {
   if (!isAbsoluteWorkspacePath(path)) {
     return path.replaceAll("\\", "/").replace(/^\.\//, "");
   }
-  if (cwd) return stripTaskCwdPrefix(path, cwd) ?? path;
+  if (cwd) return stripTaskCwdPrefix(path, cwd, matchCase) ?? path;
   const managedWorktreePath = path.match(
     /[\\/]worktrees[\\/][^\\/]+[\\/](.+)$/,
   )?.[1];

@@ -97,7 +97,7 @@ where
                 project_id: project_id.to_string(),
             })?;
         let WorkspaceLocation::LocalFilesystem { path } = workspace.location else {
-            return Err(ApplicationError::TaskWorktreeRequiresGitRepository);
+            return Err(ApplicationError::WorkspaceLocationUnsupported);
         };
         let branches = self
             .branch_lister

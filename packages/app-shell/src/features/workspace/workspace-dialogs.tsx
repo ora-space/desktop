@@ -20,6 +20,8 @@ import {
 } from "@ora/ui";
 import { IconTrash } from "@tabler/icons-react";
 import { EntityDialog, type EntityField } from "./entity-dialog";
+import { LocationSwitch } from "../remote-project/location-switch";
+import { RemoteProjectDialog } from "../remote-project/remote-project-dialog";
 import { RunWorkflowDialog } from "../workflow-run/run-workflow-dialog";
 import {
   useCreateProject,
@@ -38,8 +40,9 @@ import {
 import { useSettingsStore } from "../../state/stores/settings-store";
 import { localizeContractError } from "../../i18n/contract-error";
 import { useProjectBranches } from "../../state/hooks/use-project-branches";
+import { useRemoteProject } from "../../state/hooks/use-remote-workspace";
 import { useWorkspaceGitAvailability } from "../../state/hooks/use-workspace-git";
-import { projectNameFromPath } from "./workspace-dialogs-utils";
+import { projectNameFromPath } from "../../lib/project-name";
 
 /**
  * Hosts every workspace create/delete dialog.
@@ -57,7 +60,11 @@ export function WorkspaceDialogs() {
   const deleteTarget = useUiStore((s) => s.deleteTarget);
   const setDeleteTarget = useUiStore((s) => s.setDeleteTarget);
   const runWorkflowDialog = dialog?.kind === "runWorkflow" ? dialog : null;
-  const entityDialog = dialog && dialog.kind !== "runWorkflow" ? dialog : null;
+  const remoteProjectDialog = dialog?.kind === "remoteProject" ? dialog : null;
+  const entityDialog =
+    dialog && dialog.kind !== "runWorkflow" && dialog.kind !== "remoteProject"
+      ? dialog
+      : null;
 
   return (
     <>
@@ -65,6 +72,12 @@ export function WorkspaceDialogs() {
         <WorkspaceEntityDialog
           dialog={entityDialog}
           onOpenChange={(open) => !open && setDialog(null)}
+        />
+      )}
+      {remoteProjectDialog && (
+        <RemoteProjectDialog
+          dialog={remoteProjectDialog}
+          onClose={() => setDialog(null)}
         />
       )}
       <RunWorkflowDialog
@@ -136,6 +149,9 @@ function DeleteEntityDialog({
   const deleteTask = useDeleteTask();
   const deleteSession = useDeleteSession();
   const deleteWorkflowRun = useDeleteWorkflowRun();
+  const remote = useRemoteProject(
+    target?.kind === "project" ? target.id : null,
+  );
 
   const confirmDelete = async () => {
     if (!target || deleting) return;
@@ -151,7 +167,17 @@ function DeleteEntityDialog({
             listSync: "defer",
           });
         }
-        await deleteProject.mutateAsync({ projectId: target.id });
+        const { keptAgentDirectory } = await deleteProject.mutateAsync({
+          projectId: target.id,
+        });
+        if (keptAgentDirectory !== undefined) {
+          // Stays until dismissed: nothing in Ora leads to this directory afterwards.
+          toast.warning(t("delete.keptAgentDirectory"), {
+            description: keptAgentDirectory,
+            duration: Infinity,
+            closeButton: true,
+          });
+        }
       }
       if (target.kind === "task") {
         // The backend protects every task with a running provider session.
@@ -226,20 +252,22 @@ function DeleteEntityDialog({
       open={target !== null}
       onOpenChange={(open) => !deleting && onOpenChange(open)}
     >
-      <AlertDialogContent>
+      <AlertDialogContent className="grid-cols-1 overflow-x-hidden">
         <AlertDialogHeader>
-          <AlertDialogTitle>
+          <AlertDialogTitle className="max-w-full break-words">
             {t("delete.title", { name: target?.name ?? "" })}
           </AlertDialogTitle>
-          <AlertDialogDescription>
+          <AlertDialogDescription className="max-w-full break-words">
             {target?.kind === "session" && target.versions
               ? t("delete.entryDescription", {
                   total: target.versions.length - (target.pending ?? 0),
                   pending: target.pending ?? 0,
                 })
-              : target
-                ? t(`delete.${target.kind}Description`)
-                : ""}
+              : target === null
+                ? ""
+                : target.kind === "project" && remote !== null
+                  ? t("delete.remoteProjectDescription", { path: remote.path })
+                  : t(`delete.${target.kind}Description`)}
             {queuedCount > 0 && t("delete.queued", { total: queuedCount })}
             {info && (
               <>
@@ -281,7 +309,7 @@ function WorkspaceEntityDialog({
   dialog,
   onOpenChange,
 }: {
-  dialog: Exclude<DialogState, { kind: "runWorkflow" }>;
+  dialog: Exclude<DialogState, { kind: "runWorkflow" | "remoteProject" }>;
   onOpenChange: (open: boolean) => void;
 }) {
   const { t } = useTranslation();
@@ -294,7 +322,8 @@ function WorkspaceEntityDialog({
   // from stale state; explain instead of listing branches that cannot exist. Branches wait for
   // the folder check so a plain folder never issues a Git branch listing.
   const projectGit = useWorkspaceGitAvailability({ projectId: taskProjectId });
-  const worktreeUnavailable = projectGit === "notRepository";
+  const worktreeUnavailable =
+    projectGit === "notRepository" || projectGit === "onServer";
   const { data: projectBranches = [], isLoading: branchesLoading } =
     useProjectBranches(projectGit === "available" ? taskProjectId : null);
   let title: string;
@@ -333,7 +362,10 @@ function WorkspaceEntityDialog({
     };
   } else if (dialog.kind === "task" && worktreeUnavailable) {
     title = t("dialog.createWorktree");
-    description = t("dialog.worktreeRequiresGitRepository");
+    description =
+      projectGit === "onServer"
+        ? t("errors.workspace_location_unsupported")
+        : t("dialog.worktreeRequiresGitRepository");
     submitLabel = t("dialog.createTask");
     fields = [];
     submit = async () => {};
@@ -400,6 +432,9 @@ function WorkspaceEntityDialog({
       submitLabel={submitLabel}
       pendingLabel={pendingLabel}
       fields={fields}
+      header={
+        dialog.kind === "project" ? <LocationSwitch location="local" /> : null
+      }
       submitBlocked={worktreeUnavailable}
       onOpenChange={onOpenChange}
       onSubmit={submit}

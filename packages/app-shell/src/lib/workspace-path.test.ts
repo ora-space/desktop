@@ -32,6 +32,13 @@ describe("pathsMatchForWorkspace", () => {
       true,
     );
   });
+
+  it("tells names apart that differ in case on a server", () => {
+    const matches = (left: string, right: string) =>
+      pathsMatchForWorkspace(left, right, true);
+    expect(matches("/data/app/src/Main.rs", "src/Main.rs")).toBe(true);
+    expect(matches("/data/app/src/Main.rs", "src/main.rs")).toBe(false);
+  });
 });
 
 describe("isAbsoluteWorkspacePath", () => {
@@ -43,6 +50,13 @@ describe("isAbsoluteWorkspacePath", () => {
 });
 
 describe("stripTaskCwdPrefix", () => {
+  it("keeps names apart that differ only in case when the server does", () => {
+    expect([
+      stripTaskCwdPrefix("/data/app/Main.rs", "/data/app", true),
+      stripTaskCwdPrefix("/data/App/main.rs", "/data/app", true),
+    ]).toEqual(["Main.rs", null]);
+  });
+
   it("returns the workspace-relative remainder with original casing", () => {
     expect(stripTaskCwdPrefix("C:\\Repo\\src\\Main.rs", "c:/repo")).toBe(
       "src/Main.rs",

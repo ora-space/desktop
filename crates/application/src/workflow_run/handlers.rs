@@ -117,6 +117,14 @@ where
             .find_workspace(&workspace_id)
             .map_err(ApplicationError::from_workflow_run_repository_error)?
             .ok_or_else(|| workspace_admission_error(&workspace_id, "workspace not found"))?;
+        // Before anything else: a workflow would otherwise be refused for a reason the user could
+        // try to fix, although no project on a server can run one.
+        let WorkspaceLocation::LocalFilesystem {
+            path: workspace_root,
+        } = &workspace.location
+        else {
+            return Err(ApplicationError::WorkspaceLocationUnsupported);
+        };
         if !workspace.is_admissible() {
             return Err(workspace_admission_error(
                 &workspace_id,
@@ -148,18 +156,9 @@ where
         let kickoff_input = request
             .kickoff_input
             .or_else(|| graph.start_node().and_then(|node| node.instruction.clone()));
-        let workspace_root = match workspace.location {
-            WorkspaceLocation::LocalFilesystem { path } => path,
-            WorkspaceLocation::Ssh { .. } | WorkspaceLocation::RemoteTarget { .. } => {
-                return Err(workspace_admission_error(
-                    &workspace_id,
-                    "workflow execution does not support this workspace location yet",
-                ));
-            }
-        };
         let skill_receipt = self
             .workspace_initializer
-            .initialize_workspace(&graph, Path::new(&workspace_root))
+            .initialize_workspace(&graph, Path::new(workspace_root))
             .map_err(ApplicationError::from_start_prerequisites_error)?;
         let start_node_id = graph.start_node().map(|node| node.id.clone());
         let mut variable_pool = WorkflowVariablePool::from_graph(&graph);

@@ -121,6 +121,7 @@ export function ChatFileLink({
     index: chatLink?.index ?? { edited: [], referenced: [] },
     hasNavigation: navigation !== null && chatLink !== null,
     cwd: chatLink?.cwd,
+    onServer: chatLink?.onServer,
   });
 
   if (classified.kind === "web") {
@@ -147,8 +148,10 @@ export function ChatFileLink({
   // Only an explicitly absolute citation can be revealed without a Files scope.
   // An index hit may have a different spelling, including a relative one.
   const parsed = filesBlocked && needsFiles ? parseChatHref(raw) : null;
+  // On a server the same spelling names another file, so nothing here may reveal it.
   const revealPath =
     parsed?.kind === "file" &&
+    chatLink?.onServer !== true &&
     isAbsoluteWorkspacePath(parsed.path) &&
     host?.locationActions.openDocument &&
     host.locationActions.canRevealInFileManager !== false
@@ -233,6 +236,7 @@ function LinkedChatFile({
   }, [chatLink.taskId, chatLink.cwd, locationActions]);
 
   const cwd = desktopCwd ?? chatLink.cwd ?? null;
+  const onServer = chatLink.onServer ?? false;
   const refreshed = classifyChatCandidate({
     source,
     raw,
@@ -240,6 +244,7 @@ function LinkedChatFile({
     hasNavigation: true,
     canOpenDocument: !!locationActions.openDocument,
     cwd,
+    onServer,
   });
   // A late-resolved cwd can turn an unopenable absolute hit into a real target;
   // directory and artifact hits refresh the same way as file hits.
@@ -252,7 +257,8 @@ function LinkedChatFile({
     revealPath || cwd === null
       ? null
       : joinOsAbsolutePath(classified.displayPath, cwd);
-  const actions = useDocumentActions(osPath);
+  // These read and open files of this computer, where a path of a server names another file.
+  const actions = useDocumentActions(onServer ? null : osPath);
   const ariaLabel = t(
     classified.kind === "directory" || classified.kind === "artifact"
       ? "chat.fileLink.pathAria"
@@ -262,17 +268,17 @@ function LinkedChatFile({
   const linkClassName = [CHAT_FILE_LINK_CLASS, className]
     .filter((part) => part !== undefined && part !== "")
     .join(" ");
-  const showPreviewInFiles = classified.kind === "diff" && !filesBlocked;
-  const diffBadge =
-    classified.kind === "diff" ? (
-      <span
-        className={CHAT_DIFF_BADGE_CLASS}
-        aria-hidden="true"
-        data-diff-reference="true"
-      >
-        <IconFileDiff className="size-3" stroke={2.25} />
-      </span>
-    ) : null;
+  const showsDiff = classified.kind === "diff" && !onServer;
+  const showPreviewInFiles = showsDiff && !filesBlocked;
+  const diffBadge = showsDiff ? (
+    <span
+      className={CHAT_DIFF_BADGE_CLASS}
+      aria-hidden="true"
+      data-diff-reference="true"
+    >
+      <IconFileDiff className="size-3" stroke={2.25} />
+    </span>
+  ) : null;
   const triggerChildren =
     source === "inline-code" ? (
       <code className={CHAT_FILE_LINK_CODE_CLASS}>{children}</code>
@@ -301,7 +307,7 @@ function LinkedChatFile({
 
   const reveal = async () => {
     const target = revealPath ?? osPath;
-    if (!target || !locationActions.openDocument) return;
+    if (!target || onServer || !locationActions.openDocument) return;
     try {
       await locationActions.openDocument(target, "explorer");
     } catch {
@@ -354,35 +360,40 @@ function LinkedChatFile({
           )}
           {osPath !== null && (
             <>
-              {classified.kind !== "document" && classified.kind !== "diff" && (
-                <ContextMenuItem
-                  onClick={() => openClassified(classified, navigation)}
-                >
-                  {t("locationActions.openFile")}
-                </ContextMenuItem>
+              {!onServer && (
+                <>
+                  {classified.kind !== "document" &&
+                    classified.kind !== "diff" && (
+                    <ContextMenuItem
+                      onClick={() => openClassified(classified, navigation)}
+                    >
+                      {t("locationActions.openFile")}
+                    </ContextMenuItem>
+                  )}
+                  {locationActions.openDocument && (
+                    <ContextMenuItem
+                      onClick={() => void actions.launch("document")}
+                    >
+                      {t("locationActions.defaultApp")}
+                    </ContextMenuItem>
+                  )}
+                  {locationActions.openDocument &&
+                    locationActions.canRevealInFileManager !== false && (
+                      <ContextMenuItem onClick={() => void reveal()}>
+                        {t("locationActions.explorer")}
+                      </ContextMenuItem>
+                    )}
+                  {locationActions.openDocument &&
+                    locationActions.canRevealInFileManager !== false &&
+                    classified.kind !== "document" && (
+                      <ContextMenuItem
+                        onClick={() => void actions.launch("vscode")}
+                      >
+                        {t("locationActions.vscode")}
+                      </ContextMenuItem>
+                    )}
+                </>
               )}
-              {locationActions.openDocument && (
-                <ContextMenuItem
-                  onClick={() => void actions.launch("document")}
-                >
-                  {t("locationActions.defaultApp")}
-                </ContextMenuItem>
-              )}
-              {locationActions.openDocument &&
-                locationActions.canRevealInFileManager !== false && (
-                  <ContextMenuItem onClick={() => void reveal()}>
-                    {t("locationActions.explorer")}
-                  </ContextMenuItem>
-                )}
-              {locationActions.openDocument &&
-                locationActions.canRevealInFileManager !== false &&
-                classified.kind !== "document" && (
-                  <ContextMenuItem
-                    onClick={() => void actions.launch("vscode")}
-                  >
-                    {t("locationActions.vscode")}
-                  </ContextMenuItem>
-                )}
               <ContextMenuItem onClick={() => void copyPath()}>
                 {t("locationActions.copyPath")}
               </ContextMenuItem>

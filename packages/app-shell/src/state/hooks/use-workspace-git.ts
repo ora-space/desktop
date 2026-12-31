@@ -8,17 +8,20 @@ import { useWorkspaces } from "./use-workspaces";
  * - `checking`: the shared workspace list has not loaded yet.
  * - `notRepository`: the backend's last probe found a present folder outside any Git
  *   repository, so Git features must explain that instead of failing.
+ * - `onServer`: the project is on an SSH server, where Ora does not run Git yet. Whether the
+ *   directory there is a repository makes no difference.
  * - `available`: everything else, including a confirmed repository, a probe the backend could
- *   not answer, a missing or remote folder, and a failed list. Those keep the previous
- *   behavior so an inconclusive probe never hides a working feature.
+ *   not answer, a missing folder, and a failed list. Those keep the previous behavior so an
+ *   inconclusive probe never hides a working feature.
  */
 export type WorkspaceGitAvailability =
-  "checking" | "notRepository" | "available";
+  "checking" | "notRepository" | "onServer" | "available";
 
 /** Reads the Git availability the backend reported for one listed workspace. */
 function workspaceGitAvailability(
   workspace: Workspace | undefined,
 ): Exclude<WorkspaceGitAvailability, "checking"> {
+  if (workspace?.directory.kind === "ssh") return "onServer";
   return workspace?.directory.kind === "present" &&
     workspace.directory.git === "notRepository"
     ? "notRepository"
@@ -54,7 +57,7 @@ export function useWorkspaceGitAvailability(
 }
 
 /**
- * Lists the projects whose main folder the backend last reported as `notRepository`.
+ * Lists the projects that cannot use Git features: a plain folder, or a directory on a server.
  *
  * For lists that act on many projects at once (the scheduled-task switches), where calling the
  * per-target hook per row is not possible. A list still loading or failed yields no project, so
@@ -69,7 +72,7 @@ export function useProjectsWithoutGit(): ReadonlySet<string> {
           .filter(
             (workspace) =>
               workspace.kind === "main" &&
-              workspaceGitAvailability(workspace) === "notRepository",
+              workspaceGitAvailability(workspace) !== "available",
           )
           .map((workspace) => workspace.projectId),
       ),

@@ -74,10 +74,12 @@ export function ComposerFileChipView({ node, editor, getPos }: NodeViewProps) {
     (!relativeDiff && workspace?.filesScope === "unavailable")
       ? null
       : workspace;
-  // Paste can also create chips. Only guarded reveal may handle external paths.
+  // Paste can also create chips. Only guarded reveal may handle external paths, and none of a
+  // project on a server: such a path is of the server, whatever it names on this computer.
   const external =
     absolute &&
     !local &&
+    workspace?.onServer !== true &&
     locations?.canRevealInFileManager !== false &&
     locations?.openDocument;
   // Armed by the select-only mousedown branch so the click completing that

@@ -28,6 +28,7 @@ import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import { useChatStore } from "../../chat-store-context";
 import type { AgentReadiness } from "../../state/hooks/use-target-agent-readiness";
+import type { RemoteWorkspace } from "../../state/hooks/use-remote-workspace";
 import { useSteering } from "./use-steering";
 import { ChatView } from "../chat/chat-view";
 import { BranchBar } from "../chat/branch-bar";
@@ -100,6 +101,8 @@ interface WorkspaceChatPaneProps {
   sendBlock?: string;
   /** Resolved folder path when the workspace checkout is gone; null when present or unknown. */
   missingDirectory: string | null;
+  /** The server the project is on; null for a project on this computer. */
+  remote: RemoteWorkspace | null;
   targetAgentReadiness: AgentReadiness;
   showContextBar: boolean;
   onSend: (
@@ -160,6 +163,7 @@ export function WorkspaceChatPane({
   managedDraft,
   sendBlock,
   missingDirectory,
+  remote,
   targetAgentReadiness,
   showContextBar,
   onSend,
@@ -302,7 +306,9 @@ export function WorkspaceChatPane({
         ? t("chat.workspaceDirectoryMissing")
         : canChat && targetAgentReadiness === "blocked"
           ? t("chat.pickAvailableAgent")
-          : undefined);
+          : canChat && remote?.connection?.state.kind === "reconnecting"
+            ? t("remoteProject.sendWaits")
+            : undefined);
   // A failed background session-create settles onto the draft conversation, so
   // the conversation error already covers the start-up failure path. A pending
   // send has no conversation to settle onto and carries its own.
@@ -492,6 +498,15 @@ export function WorkspaceChatPane({
         // A persisted or optimistic session already fixes its project and
         // execution context, so the pickers only belong to a blank composer.
         contextBar={showContextBar ? <ComposerContextBar /> : undefined}
+        landingHint={
+          remote === null
+            ? undefined
+            : t("remoteProject.mode.landing", {
+                name:
+                  remote.connection?.name ?? t("remoteProject.machine.server"),
+                path: remote.path,
+              })
+        }
         // Failures land in chatError; the rejection also lets the composer
         // restore unsent text when the surface never left the draft.
         queueTarget={queueTarget}

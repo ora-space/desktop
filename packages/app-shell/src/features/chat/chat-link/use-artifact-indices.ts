@@ -11,7 +11,9 @@ import {
 } from "./artifact-index";
 
 import { preparePathLookup } from "./classify";
+import { cachePerPathCase } from "./path-case";
 import type { ToolOutputArtifacts } from "./tool-output-paths";
+import type { ToolOutputRequest } from "./tool-output.worker";
 
 // A frame budget cannot preempt one long parse. Measure common ACP text
 // fields without serializing the entire tool on the render thread.
@@ -30,30 +32,39 @@ function isLarge(tool: ChatToolCall) {
 
 // Single-turn conversations have no prior turns to invalidate their index.
 // Keep only the final index, never a cumulative chain or a session identifier.
-const singleTurnIndices = new WeakMap<ChatTurn, SessionArtifactIndex[]>();
+const singleTurnCache = cachePerPathCase<ChatTurn, SessionArtifactIndex[]>();
 
 /** Keep bulk transcript parsing out of the first paint. Publish complete
- * indices only, so paths never inherit a partial or previous session's verdict. */
+ * indices only, so paths never inherit a partial or previous session's verdict.
+ * `matchCase` is for a project on a server, whose paths are case-sensitive. */
 export function useArtifactIndices(
   turns: ChatTurn[],
   enabled: boolean,
   embedded: boolean,
+  matchCase = false,
 ) {
-  const [cache] = useState(() => new Map<string, TurnArtifactCacheEntry>());
+  const [caches] = useState(() => ({
+    caseSensitive: new Map<string, TurnArtifactCacheEntry>(),
+    caseInsensitive: new Map<string, TurnArtifactCacheEntry>(),
+  }));
+  const cache = matchCase ? caches.caseSensitive : caches.caseInsensitive;
+  const singleTurnIndices = singleTurnCache(matchCase);
   const [finished, setFinished] = useState<symbol>();
   const [, refresh] = useReducer((value: number) => value + 1, 0);
   const batch = useMemo(() => {
     if (!enabled) return null;
-    const tools = pendingToolOutputs(turns);
+    const tools = pendingToolOutputs(turns, matchCase);
     // Keep small incremental updates synchronous to avoid flickering links.
     const large = tools.filter(isLarge);
     return (embedded && tools.length >= 8) || large.length
       ? { tools, large, token: Symbol() }
       : null;
-  }, [turns, enabled, embedded]);
+  }, [turns, enabled, embedded, matchCase]);
 
   // Keep processing the same immutable tool when only streaming text changes.
-  const large = batch?.large.find(needsToolArtifacts);
+  const large = batch?.large.find((tool) =>
+    needsToolArtifacts(tool, matchCase),
+  );
   useEffect(() => {
     if (!large) return;
     const tool = large;
@@ -63,8 +74,8 @@ export function useArtifactIndices(
       if (cancelled) return;
       cancelled = true;
       worker?.terminate();
-      if (result) rememberToolArtifacts(tool, result);
-      else toolArtifacts(tool);
+      if (result) rememberToolArtifacts(tool, result, matchCase);
+      else toolArtifacts(tool, matchCase);
       refresh();
     }
     try {
@@ -78,7 +89,7 @@ export function useArtifactIndices(
         finish();
       };
       worker.onmessageerror = () => finish();
-      worker.postMessage(tool);
+      worker.postMessage({ tool, matchCase } satisfies ToolOutputRequest);
     } catch {
       finish();
     }
@@ -86,7 +97,7 @@ export function useArtifactIndices(
       cancelled = true;
       worker?.terminate();
     };
-  }, [large]);
+  }, [large, matchCase]);
 
   useEffect(() => {
     if (!batch || large) return;
@@ -97,11 +108,15 @@ export function useArtifactIndices(
         : undefined;
     function* prepare() {
       for (const tool of tools) {
-        toolArtifacts(tool);
+        toolArtifacts(tool, matchCase);
         yield;
       }
       if (!only || !batch?.large.length || singleTurnIndices.has(only)) return;
-      const indices = collectCumulativeArtifactIndices([only], cache);
+      const indices = collectCumulativeArtifactIndices(
+        [only],
+        cache,
+        matchCase,
+      );
       yield;
       const index = indices[0]!;
       for (const paths of [
@@ -110,7 +125,8 @@ export function useArtifactIndices(
         index.directories,
         index.unknown,
       ]) {
-        if (paths && paths.length >= 1024) yield* preparePathLookup(paths);
+        if (paths && paths.length >= 1024)
+          yield* preparePathLookup(paths, matchCase);
       }
       singleTurnIndices.set(only, indices);
     }
@@ -127,7 +143,7 @@ export function useArtifactIndices(
     }
     let frame = requestAnimationFrame(parseSlice);
     return () => cancelAnimationFrame(frame);
-  }, [batch, large, turns, cache]);
+  }, [batch, large, turns, cache, singleTurnIndices, matchCase]);
 
   const ready = enabled && (!batch || batch.token === finished);
   return useMemo(() => {
@@ -162,8 +178,8 @@ export function useArtifactIndices(
         : undefined;
     const existing = only && singleTurnIndices.get(only);
     if (existing) return existing;
-    const indices = collectCumulativeArtifactIndices(turns, cache);
+    const indices = collectCumulativeArtifactIndices(turns, cache, matchCase);
     if (only) singleTurnIndices.set(only, indices);
     return indices;
-  }, [ready, enabled, turns, cache]);
+  }, [ready, enabled, turns, cache, singleTurnIndices, matchCase]);
 }

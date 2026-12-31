@@ -1,4 +1,6 @@
-use crate::{AuditFields, DomainModelError, ProjectId, WorkspaceId};
+use crate::{
+    AuditFields, DomainModelError, ProjectId, RemoteConnectionId, RemotePath, WorkspaceId,
+};
 use serde::{Deserialize, Serialize};
 
 /// Identifies whether a workspace is the project's canonical checkout or an isolated checkout.
@@ -74,9 +76,12 @@ pub enum WorkspaceLocation {
     LocalFilesystem {
         path: String,
     },
+    /// A directory on a server reached through a saved connection. The pair is the identity: the
+    /// same path behind another connection is another Workspace, and nothing else about the server
+    /// is repeated here because the connection owns it.
     Ssh {
-        connection_ref: String,
-        path: String,
+        connection_id: RemoteConnectionId,
+        path: RemotePath,
     },
     RemoteTarget {
         plugin_id: String,

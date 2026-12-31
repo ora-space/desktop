@@ -63,7 +63,12 @@ vi.mock("./task-diff-view", () => ({
 }));
 
 vi.mock("../../state/hooks/use-workspace-cwd", () => ({
-  useWorkspaceCwd: () => ({ data: "/repo" }),
+  useWorkspaceRoot: () => ({
+    root: "/repo",
+    isUnresolved: false,
+    isPending: false,
+    onServer: false,
+  }),
 }));
 
 vi.mock("../files/workspace-review-files-panel", () => ({

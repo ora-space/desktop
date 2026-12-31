@@ -2,8 +2,9 @@ import { useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Button } from "@ora/ui";
-import { IconFolder, IconRefresh } from "@tabler/icons-react";
+import { IconFolder, IconRefresh, IconServer } from "@tabler/icons-react";
 import { refreshWorkspaceDirectories } from "../../state/data/workspace";
+import type { WorkspaceGitAvailability } from "../../state/hooks/use-workspace-git";
 
 /**
  * Replaces the Changes panel for a workspace whose folder is not a Git repository.
@@ -24,10 +25,61 @@ export function TaskDiffNotGitState({ toolbar }: { toolbar?: ReactNode }) {
   };
 
   return (
+    <DiffUnavailable
+      toolbar={toolbar}
+      icon={<IconFolder />}
+      title={t("diff.notGitTitle")}
+      detail={t("diff.notGitDetail")}
+      gitAvailability="notRepository"
+    >
+      <Button size="sm" variant="outline" disabled={checking} onClick={recheck}>
+        <IconRefresh />
+        {checking ? t("diff.notGitRechecking") : t("diff.notGitRecheck")}
+      </Button>
+    </DiffUnavailable>
+  );
+}
+
+/**
+ * Replaces the Changes panel for a project on a server, where Ora does not run Git yet.
+ *
+ * It says so instead of offering a re-check: nothing the user does on the server changes it.
+ */
+export function TaskDiffOnServerState({ toolbar }: { toolbar?: ReactNode }) {
+  const { t } = useTranslation();
+  return (
+    <DiffUnavailable
+      toolbar={toolbar}
+      icon={<IconServer />}
+      title={t("diff.onServerTitle")}
+      detail={t("diff.onServerDetail")}
+      gitAvailability="onServer"
+    />
+  );
+}
+
+/** The panel without a diff: why there is none, below the toolbar that leads to Files. */
+function DiffUnavailable({
+  toolbar,
+  icon,
+  title,
+  detail,
+  gitAvailability,
+  children,
+}: {
+  toolbar: ReactNode;
+  icon: ReactNode;
+  title: string;
+  detail: string;
+  gitAvailability: WorkspaceGitAvailability;
+  children?: ReactNode;
+}) {
+  const { t } = useTranslation();
+  return (
     <section
       className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background"
       aria-label={t("diff.taskChanges")}
-      data-workspace-git="notRepository"
+      data-workspace-git={gitAvailability}
     >
       {toolbar !== undefined && (
         <header className="flex min-h-12 shrink-0 items-center justify-end gap-0.5 border-b border-border px-3 py-2 sm:px-4">
@@ -36,24 +88,14 @@ export function TaskDiffNotGitState({ toolbar }: { toolbar?: ReactNode }) {
       )}
       <div className="flex min-h-0 flex-1 items-center justify-center p-8">
         <div className="max-w-sm text-center">
-          <IconFolder className="mx-auto size-6 text-muted-foreground" />
-          <h2 className="mt-3 text-sm font-semibold">
-            {t("diff.notGitTitle")}
-          </h2>
-          <p className="mt-1 text-xs leading-5 text-muted-foreground">
-            {t("diff.notGitDetail")}
-          </p>
-          <div className="mt-4">
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={checking}
-              onClick={recheck}
-            >
-              <IconRefresh />
-              {checking ? t("diff.notGitRechecking") : t("diff.notGitRecheck")}
-            </Button>
+          <div className="flex justify-center text-muted-foreground [&_svg]:size-6">
+            {icon}
           </div>
+          <h2 className="mt-3 text-sm font-semibold">{title}</h2>
+          <p className="mt-1 text-xs leading-5 text-muted-foreground">
+            {detail}
+          </p>
+          {children !== undefined && <div className="mt-4">{children}</div>}
         </div>
       </div>
     </section>

@@ -45,8 +45,9 @@ import {
   stripTaskCwdPrefix,
 } from "../../lib/workspace-path";
 import { useTaskWorkspace } from "../../state/hooks/use-task-workspace";
+import { useRemoteWorkspace } from "../../state/hooks/use-remote-workspace";
 import { useWorkspaces } from "../../state/hooks/use-workspaces";
-import { useWorkspaceCwd } from "../../state/hooks/use-workspace-cwd";
+import { useWorkspaceRoot } from "../../state/hooks/use-workspace-cwd";
 import {
   WorkspaceFileViewer,
   type WorkspaceFileMatchTarget,
@@ -56,6 +57,7 @@ import {
   workspaceFileVisual,
 } from "./workspace-file-visuals";
 import { watchWorkspaceContinuously } from "../../state/data/file-watch";
+import { isServerDisconnectedError } from "../../state/data/remote-projects";
 import {
   directoryQueryKey,
   fileQueryKey,
@@ -74,6 +76,7 @@ import {
   type FileCreateDraft,
   type FileExplorerClipboard,
 } from "./workspace-file-tree";
+import { RemoteFilesBar } from "./remote-files-bar";
 import { isWorkspacePathInside, uniqueCopyName } from "./unique-copy-name";
 
 interface WorkspaceFilesViewProps {
@@ -117,14 +120,15 @@ function resolveRequestedPath(
   rawPath: string,
   cwd: string | undefined,
   checkoutPending: boolean,
+  matchCase: boolean,
 ): string | null {
   const path = normalizeDiffPath(displayPath(rawPath));
   if (!isAbsoluteWorkspacePath(rawPath) && !isAbsoluteWorkspacePath(path))
     return path;
   if (!cwd) return checkoutPending ? null : path;
   return (
-    stripTaskCwdPrefix(rawPath, cwd) ??
-    stripTaskCwdPrefix(normalizeDiffPath(rawPath), cwd) ??
+    stripTaskCwdPrefix(rawPath, cwd, matchCase) ??
+    stripTaskCwdPrefix(normalizeDiffPath(rawPath), cwd, matchCase) ??
     path
   );
 }
@@ -163,11 +167,11 @@ export function WorkspaceFilesView({
             workspace.kind === "main",
         )
       : undefined;
-  const workspaceCwdQuery = useWorkspaceCwd(projectWorkspace?.id);
+  const projectRoot = useWorkspaceRoot(projectWorkspace?.id);
+  const remote = useRemoteWorkspace(projectWorkspace?.id);
+  const isOnServer = remote !== null;
   const cwd =
-    scope.kind === "task"
-      ? workspaceQuery.data?.rootPath
-      : workspaceCwdQuery.data;
+    scope.kind === "task" ? workspaceQuery.data?.rootPath : projectRoot.root;
   // Absolute ACP paths need the checkout root before we consume requestId; otherwise
   // a later cwd load cannot re-strip and readWorkspaceFile/readProjectFile reject roots.
   // A failed checkout query never yields a root, so treat pending and error alike:
@@ -175,9 +179,7 @@ export function WorkspaceFilesView({
   const checkoutPending =
     scope.kind === "task"
       ? workspaceQuery.isPending || workspaceQuery.isError
-      : workspacesPending ||
-        workspaceCwdQuery.isPending ||
-        workspaceCwdQuery.isError;
+      : workspacesPending || projectRoot.isUnresolved;
   const [internalSurface, setInternalSurface] = useState<"explorer" | "search">(
     "explorer",
   );
@@ -236,7 +238,12 @@ export function WorkspaceFilesView({
     fileRequest.requestId !== appliedFileRequestId
   ) {
     const rawPath = fileRequest.path;
-    const targetPath = resolveRequestedPath(rawPath, cwd, checkoutPending);
+    const targetPath = resolveRequestedPath(
+      rawPath,
+      cwd,
+      checkoutPending,
+      isOnServer,
+    );
     if (targetPath !== null) {
       setAppliedFileRequestId(fileRequest.requestId);
       setPendingArtifact(null);
@@ -273,7 +280,12 @@ export function WorkspaceFilesView({
     artifactRequest.requestId !== appliedArtifactRequestId
   ) {
     const rawPath = artifactRequest.path.replace(/[\\/]+$/, "");
-    const targetPath = resolveRequestedPath(rawPath, cwd, checkoutPending);
+    const targetPath = resolveRequestedPath(
+      rawPath,
+      cwd,
+      checkoutPending,
+      isOnServer,
+    );
     if (targetPath !== null) {
       setAppliedArtifactRequestId(artifactRequest.requestId);
       setSelectedPath(null);
@@ -294,7 +306,12 @@ export function WorkspaceFilesView({
     directoryRequest.requestId !== appliedDirectoryRequestId
   ) {
     const rawPath = directoryRequest.path.replace(/[\\/]+$/, "");
-    const resolved = resolveRequestedPath(rawPath, cwd, checkoutPending);
+    const resolved = resolveRequestedPath(
+      rawPath,
+      cwd,
+      checkoutPending,
+      isOnServer,
+    );
     if (resolved !== null) {
       setAppliedDirectoryRequestId(directoryRequest.requestId);
       setPendingArtifact(null);
@@ -345,7 +362,10 @@ export function WorkspaceFilesView({
     });
   }, [fileRequestId, queryClient, scope, selectedPath]);
 
+  // Nothing watches files on a server; they are read again when the connection comes back.
+  const isWatchable = !isOnServer && !workspacesPending;
   useEffect(() => {
+    if (!isWatchable) return;
     const controller = new AbortController();
     void watchWorkspaceContinuously({
       signal: controller.signal,
@@ -354,7 +374,7 @@ export function WorkspaceFilesView({
         invalidateScopedFileQueries(queryClient, scope, batch.changes),
     });
     return () => controller.abort();
-  }, [queryClient, scope, scopeApi]);
+  }, [isWatchable, queryClient, scope, scopeApi]);
 
   const fileQuery = useQuery({
     queryKey: fileQueryKey(scope, selectedPath ?? ""),
@@ -385,7 +405,10 @@ export function WorkspaceFilesView({
   ) {
     const entry = artifactParentQuery.data.entries.find(
       (candidate) =>
-        candidate.path.toLowerCase() === pendingArtifact.path.toLowerCase(),
+        candidate.path === pendingArtifact.path ||
+        // Two names on a server that differ in case are two files.
+        (!isOnServer &&
+          candidate.path.toLowerCase() === pendingArtifact.path.toLowerCase()),
     );
     if (entry === undefined) {
       setArtifactResolutionMessage(t("errors.file_system_path_not_found"));
@@ -666,7 +689,11 @@ export function WorkspaceFilesView({
                   )}
                   {fileQuery.isLoading ? (
                     <ViewerMessage>{t("files.loading")}</ViewerMessage>
-                  ) : fileQuery.error ? (
+                  ) : fileQuery.error &&
+                    !(
+                      fileQuery.data !== undefined &&
+                      isServerDisconnectedError(fileQuery.error)
+                    ) ? (
                     <ViewerMessage>
                       {localizeContractError(fileQuery.error, t)}
                     </ViewerMessage>
@@ -761,6 +788,7 @@ export function WorkspaceFilesView({
                       <FileExplorerSession
                         value={{
                           cwd,
+                          readOnly: isOnServer,
                           clipboard,
                           createDraft,
                           renamePath,
@@ -825,7 +853,10 @@ export function WorkspaceFilesView({
                 searchQuery.data.results.length >
                   MAX_VISIBLE_SEARCH_RESULTS) && (
                 <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
-                  {t("files.resultsTruncated")}
+                  {searchQuery.data.results.length >
+                    MAX_VISIBLE_SEARCH_RESULTS || !isOnServer
+                    ? t("files.resultsTruncated")
+                    : t("files.resultsIncomplete")}
                 </p>
               )}
           </aside>
@@ -872,9 +903,12 @@ export function WorkspaceFilesView({
     </AlertDialog>
   );
 
+  const serverBar = remote === null ? null : <RemoteFilesBar remote={remote} />;
+
   if (hideHeader) {
     return (
       <section className="flex h-full min-h-0 flex-col bg-background">
+        {serverBar}
         {body}
         {deleteDialog}
       </section>
@@ -914,6 +948,7 @@ export function WorkspaceFilesView({
         </Button>
         {toolbar}
       </header>
+      {serverBar}
       {body}
       {deleteDialog}
     </section>

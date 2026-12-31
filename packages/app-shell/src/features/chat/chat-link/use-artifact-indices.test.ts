@@ -113,7 +113,10 @@ it("offloads a single large output and drops a late result after switching sessi
     { initialProps: first },
   );
   const old = OutputWorker.started[0]!;
-  expect(old.postMessage).toHaveBeenCalledWith(first[0]!.items[0]);
+  expect(old.postMessage).toHaveBeenCalledWith({
+    tool: first[0]!.items[0],
+    matchCase: false,
+  });
   expect(result.current).toBeUndefined();
   rerender([...first]);
   expect(OutputWorker.started).toHaveLength(1);
@@ -195,4 +198,38 @@ it("keeps reopened single-turn links while indexing a follow-up", () => {
   expect(result.current).toBeUndefined();
   act(() => vi.runAllTimers());
   expect(result.current?.[1].referenced).toEqual(["src/a.ts", "src/b.ts"]);
+});
+
+it("reads the same history again once it is known to be about a server", () => {
+  const turns = history("src/Foo.ts\nsrc/foo.ts");
+  const { result, rerender } = renderHook(
+    (matchCase: boolean) => useArtifactIndices(turns, true, false, matchCase),
+    { initialProps: false },
+  );
+  expect(result.current?.[0].referenced).toEqual(["src/Foo.ts"]);
+  rerender(true);
+  expect(result.current?.[0].referenced).toEqual(["src/Foo.ts", "src/foo.ts"]);
+  rerender(false);
+  expect(result.current?.[0].referenced).toEqual(["src/Foo.ts"]);
+});
+
+it("parses a large output again when the way of comparing paths changes", () => {
+  vi.useFakeTimers();
+  OutputWorker.started = [];
+  vi.stubGlobal("Worker", OutputWorker);
+  const turns = largeHistory();
+  const { result, rerender } = renderHook(
+    (matchCase: boolean) => useArtifactIndices(turns, true, false, matchCase),
+    { initialProps: false },
+  );
+  rerender(true);
+  const [local, server] = OutputWorker.started;
+  expect(local!.terminate).toHaveBeenCalled();
+  expect(server!.postMessage).toHaveBeenCalledWith({
+    tool: turns[0]!.items[0],
+    matchCase: true,
+  });
+  act(() => server!.complete("src/server.ts"));
+  act(() => vi.runAllTimers());
+  expect(result.current?.[0].referenced).toEqual(["src/server.ts"]);
 });
