@@ -1,4 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { toast } from "@ora/ui";
+import { appI18n } from "../../i18n/i18n-instance";
 import { act, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -10,6 +12,29 @@ import { createStubPlatform } from "../../test/stub-platform";
 import { pluginKeys } from "../../state/data/plugins";
 import { useMarketplaceSyncStore } from "../../state/stores/marketplace-sync-store";
 import { MarketplaceAutoSyncBridge } from "./marketplace-auto-sync-bridge";
+
+it("refreshes installed agents once without ending a concurrent sync", async () => {
+  const { platform, emit } = platformWithAutoSync(() => undefined);
+  const { queryClient } = await renderBridge(platform);
+  const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+  const notice = vi
+    .spyOn(toast, "success")
+    .mockImplementation(() => "installed");
+  act(() => {
+    emit({ kind: "started" });
+    emit({ kind: "default_installed", identifier: "example.agent" });
+  });
+  expect(invalidate).toHaveBeenCalledWith({
+    queryKey: pluginKeys.installedPlugins,
+  });
+  expect(useMarketplaceSyncStore.getState().hostRefreshing).toBe(true);
+  expect(notice).toHaveBeenCalledWith(
+    appI18n.t("settings.plugins.defaultInstalled", {
+      identifier: "example.agent",
+    }),
+  );
+  notice.mockRestore();
+});
 
 afterEach(() => {
   act(() =>

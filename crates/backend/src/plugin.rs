@@ -1,3 +1,4 @@
+mod defaults;
 mod hook_lifecycle;
 mod listing;
 mod logo_roots;
@@ -55,10 +56,10 @@ use ora_plugin_lifecycle::{
 use ora_plugin_manager::{Installer, PluginContribution, PluginManager};
 use ora_plugin_registry::RegistryIndex;
 use ora_utils::http::{ProxyConfig, ReqwestDownloader, S3Config};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::PoisonError;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -119,7 +120,7 @@ impl PluginNotificationSink for BroadcastNotificationSink {
     /// nothing is lost. Agent ACP traffic arrives once per frame and normally has no broadcast
     /// subscriber, so the note is trace-level: at debug it would add a record per frame.
     fn on_notification(&self, notification: InboundNotification) {
-        if self.sender.send(notification.clone()).is_err() {
+        if self.sender.receiver_count() == 0 || self.sender.send(notification.clone()).is_err() {
             ora_trace!(
                 message = "plugin notification had no broadcast subscriber; delivered to generation taps only",
                 plugin_id = %notification.plugin_id,
@@ -127,7 +128,7 @@ impl PluginNotificationSink for BroadcastNotificationSink {
                 method = %notification.method,
             );
         }
-        self.taps.deliver(&notification);
+        self.taps.deliver(notification);
     }
 }
 
@@ -162,6 +163,9 @@ pub(crate) struct PluginApi {
     /// file, so two of them must never overlap. It guards no value of its own: holding it *is*
     /// the rebuild slot.
     rebuilding: Mutex<()>,
+    defaults: defaults::DefaultInstalls,
+    // Order durable source edits against the final background package rename.
+    source_commit: Mutex<()>,
     /// Secret-free wakeup that asks live Sessions to re-read Desired MCP.
     mcp_wakeup: OnceLock<Arc<dyn Fn() + Send + Sync>>,
     /// Runs the lifecycle commands Hook packages declare, and holds this session's results.
@@ -172,7 +176,7 @@ pub(crate) struct PluginApi {
     origins: SourceNamespaceOrigins,
     clock: SystemClock,
     /// Test-only transport substitution for production-entry marketplace qualification.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     local_marketplace_releases: Mutex<BTreeMap<String, PathBuf>>,
 }
 
@@ -296,12 +300,14 @@ impl PluginApi {
             ),
             pack_installations: SqlitePackInstallationRepository::new(pool),
             rebuilding: Mutex::new(()),
+            defaults: defaults::DefaultInstalls::default(),
+            source_commit: Mutex::new(()),
             mcp_wakeup: OnceLock::new(),
             hook_lifecycle,
             mcp_health,
             origins,
             clock,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             local_marketplace_releases: Mutex::new(BTreeMap::new()),
         })
     }
@@ -310,7 +316,7 @@ impl PluginApi {
     ///
     /// Resolution, host selection, digest verification, installation, finalization, and runtime
     /// coordination remain on the production path; only the network transfer is kept offline.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn use_local_marketplace_release(&self, plugin_id: &str, artifact: PathBuf) {
         self.local_marketplace_releases
             .lock()
@@ -319,7 +325,7 @@ impl PluginApi {
     }
 
     /// Returns the local transfer override registered for one marketplace package in tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn local_marketplace_release(&self, plugin_id: &PluginId) -> Option<PathBuf> {
         self.local_marketplace_releases
             .lock()
@@ -382,6 +388,10 @@ impl PluginApi {
         &self,
         request: AddMarketplaceSourceRequest,
     ) -> Result<AddMarketplaceSourceResponse, BackendError> {
+        let _commit = self
+            .source_commit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let sources = self
             .marketplace_sources
             .add(
@@ -395,6 +405,7 @@ impl PluginApi {
                 self.clock.now_timestamp_millis(),
             )
             .map_err(map_marketplace_source_error)?;
+        self.defaults.invalidate();
         Ok(AddMarketplaceSourceResponse { sources })
     }
 
@@ -403,10 +414,15 @@ impl PluginApi {
         &self,
         request: DeleteMarketplaceSourceRequest,
     ) -> Result<DeleteMarketplaceSourceResponse, BackendError> {
+        let _commit = self
+            .source_commit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let sources = self
             .marketplace_sources
             .delete(&request.url)
             .map_err(map_marketplace_source_error)?;
+        self.defaults.invalidate();
         Ok(DeleteMarketplaceSourceResponse { sources })
     }
 
@@ -415,10 +431,15 @@ impl PluginApi {
         &self,
         request: UpdateMarketplaceSourceRequest,
     ) -> Result<UpdateMarketplaceSourceResponse, BackendError> {
+        let _commit = self
+            .source_commit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let sources = self
             .marketplace_sources
             .update(request, self.clock.now_timestamp_millis())
             .map_err(map_marketplace_source_error)?;
+        self.defaults.invalidate();
         Ok(UpdateMarketplaceSourceResponse { sources })
     }
 

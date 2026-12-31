@@ -35,6 +35,7 @@ pub(crate) struct SessionMcpHost {
     host_servers: Vec<McpServer>,
     task_verdict_server: Option<McpServer>,
     handoff_server: Option<McpServer>,
+    checklist_server: Option<McpServer>,
 }
 
 impl SessionMcpHost {
@@ -46,6 +47,7 @@ impl SessionMcpHost {
             host_servers: Vec::new(),
             task_verdict_server: None,
             handoff_server: None,
+            checklist_server: None,
         }
     }
 
@@ -59,6 +61,7 @@ impl SessionMcpHost {
             host_servers: Vec::new(),
             task_verdict_server: None,
             handoff_server: None,
+            checklist_server: None,
         }
     }
 
@@ -86,6 +89,7 @@ impl SessionMcpHost {
             host_servers: self.host_servers.clone(),
             task_verdict_server: None,
             handoff_server: None,
+            checklist_server: None,
         }
     }
 
@@ -95,10 +99,12 @@ impl SessionMcpHost {
         host_servers: Vec<McpServer>,
         task_verdict_server: Option<McpServer>,
         handoff_server: Option<McpServer>,
+        checklist_server: Option<McpServer>,
     ) -> Self {
         self.host_servers = host_servers;
         self.task_verdict_server = task_verdict_server;
         self.handoff_server = handoff_server;
+        self.checklist_server = checklist_server;
         self
     }
 
@@ -115,6 +121,14 @@ impl SessionMcpHost {
         let mut view = self.with_selection(selection);
         view.host_servers.extend(self.handoff_server.clone());
         view.handoff_server = self.handoff_server.clone();
+        view
+    }
+
+    /// Isolates the runtime checklist tool from completion, verdict and handoff endpoints.
+    pub(crate) fn checklist_view(&self, selection: SessionMcpSelection) -> Self {
+        let mut view = self.with_selection(selection);
+        view.host_servers.extend(self.checklist_server.clone());
+        view.checklist_server = self.checklist_server.clone();
         view
     }
 
@@ -135,6 +149,10 @@ impl SessionMcpHost {
         if capabilities.contains(ora_domain::SessionHostCapabilities::WorkflowHandoff) {
             view.host_servers.extend(self.handoff_server.clone());
             view.handoff_server = self.handoff_server.clone();
+        }
+        if capabilities.contains(ora_domain::SessionHostCapabilities::WorkflowChecklist) {
+            view.host_servers.extend(self.checklist_server.clone());
+            view.checklist_server = self.checklist_server.clone();
         }
         view
     }
@@ -169,6 +187,11 @@ impl SessionMcpHost {
             supported = supported
                 && (self.handoff_server.is_some()
                     || self.has_named_http_server("ora-workflow-handoff"));
+        }
+        if capability.contains(ora_domain::SessionHostCapabilities::WorkflowChecklist) {
+            supported = supported
+                && (self.checklist_server.is_some()
+                    || self.has_named_http_server("ora-workflow-checklist"));
         }
         supported
     }

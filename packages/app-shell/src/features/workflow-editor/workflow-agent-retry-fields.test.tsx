@@ -93,7 +93,7 @@ function persistedConfig(): Record<string, unknown> {
 }
 
 function retrySwitch(): HTMLElement {
-  return screen.getByRole("switch", { name: "Retry on failure" });
+  return screen.getByRole("switch", { name: "Retry before sending" });
 }
 
 function maxRetriesInput(): HTMLInputElement {
@@ -166,8 +166,8 @@ describe("Agent retry settings", () => {
       .getAllByRole("listitem")
       .map((item) => item.textContent);
     expect(items).toEqual([
-      "Reruns this node when the agent session fails, or when the agent's reply doesn't match the structured output schema, is a refusal, or stops for an unknown reason.",
-      "When retrying after a reply problem, the agent is told why the previous attempt failed.",
+      "Retries setup failures only when the workflow can confirm the prompt was never sent.",
+      "After session binding, a timeout, disconnect or invalid reply will not restart this node.",
       "After the first wait, each wait doubles, up to 600 seconds. File changes are not rolled back before a retry.",
       "Nodes in interactive mode are never retried.",
     ]);
@@ -550,7 +550,7 @@ describe("Agent retry settings", () => {
       screen.getByRole("switch", { name: "Interactive mode" }),
     ).toBeChecked();
     expect(
-      screen.queryByRole("switch", { name: "Retry on failure" }),
+      screen.queryByRole("switch", { name: "Retry before sending" }),
     ).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Max retries")).not.toBeInTheDocument();
     expect(
@@ -575,7 +575,7 @@ describe("Agent retry settings", () => {
     await user.click(interactive);
 
     expect(
-      screen.queryByRole("switch", { name: "Retry on failure" }),
+      screen.queryByRole("switch", { name: "Retry before sending" }),
     ).not.toBeInTheDocument();
     expect(persistedConfig()).toMatchObject({
       interactive: true,
@@ -604,7 +604,9 @@ describe("Agent retry settings", () => {
     await appI18n.changeLanguage("zh-CN");
     render(<Harness node={agentNode()} />);
 
-    expect(screen.getByRole("switch", { name: "失败自动重试" })).toBeChecked();
+    expect(
+      screen.getByRole("switch", { name: "发送前失败自动重试" }),
+    ).toBeChecked();
     expect(screen.getByLabelText("最多重试次数")).toHaveValue(2);
     expect(screen.getByLabelText("首次等待（秒）")).toHaveValue(10);
     expect(

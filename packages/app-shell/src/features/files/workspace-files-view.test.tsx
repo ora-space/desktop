@@ -16,6 +16,7 @@ import { describe, expect, it, vi } from "vitest";
 import { AppI18nProvider } from "../../i18n/i18n";
 import { ContractsClientContext } from "../../contracts-client-context";
 import { PlatformProvider } from "../../platform";
+import * as fileSelections from "../../state/actions/add-composer-file-selection";
 import { workspaceKeys } from "../../state/data/workspace";
 import {
   createTestClient,
@@ -128,7 +129,12 @@ describe("WorkspaceFilesView missing files", () => {
 });
 
 /** Renders Files with a readable chat-driven path and an optional line target. */
-function renderRequestedFile(path: string, line?: number, endLine?: number) {
+function renderRequestedFile(
+  path: string,
+  line?: number,
+  endLine?: number,
+  cachedRoot?: string,
+) {
   const clientHandlers: TestHandlers =
     createFixtureHandlers(createFixtureState());
   const client = createTestClient(clientHandlers);
@@ -140,11 +146,16 @@ function renderRequestedFile(path: string, line?: number, endLine?: number) {
   }));
   clientHandlers.readWorkspaceFile = readWorkspaceFile;
   clientHandlers.getTaskWorkspace = async () => ({
-    workspace: { rootPath: "C:/repo", branchName: "task/task-1" },
+    workspace: { rootPath: cachedRoot ?? "C:/repo", branchName: "task/task-1" },
   });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 0 } },
   });
+  if (cachedRoot)
+    queryClient.setQueryData(workspaceKeys.taskWorkspace("task-1"), {
+      rootPath: cachedRoot,
+      branchName: "task/task-1",
+    });
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(
       QueryClientProvider,
@@ -181,6 +192,19 @@ function renderRequestedFile(path: string, line?: number, endLine?: number) {
 }
 
 describe("WorkspaceFilesView file requests", () => {
+  it.each(["repo/src/main.rs", "/repo/repo/src/main.rs"])(
+    "keeps a checkout-named subdirectory for %s with a cached root",
+    async (path) => {
+      const { readWorkspaceFile } = renderRequestedFile(path, 1, 3, "/repo");
+      await waitFor(() => expect(readWorkspaceFile).toHaveBeenCalled());
+      expect(
+        readWorkspaceFile.mock.calls.map(([request]) => request.path),
+      ).toEqual(["repo/src/main.rs"]);
+      expect(
+        await screen.findByText("repo/src/main.rs:1-3"),
+      ).toBeInTheDocument();
+    },
+  );
   it("reads the requested path and passes the line to the viewer", async () => {
     const { container, readWorkspaceFile } = renderRequestedFile(
       "src/main.rs",
@@ -313,6 +337,51 @@ describe("WorkspaceFilesView file requests", () => {
 });
 
 describe("WorkspaceFilesView directory requests", () => {
+  it.each(["directoryRequest", "artifactRequest"] as const)(
+    "keeps the checkout-named folder in a relative %s",
+    async (request) => {
+      const handlers = createFixtureHandlers(createFixtureState());
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+      });
+      queryClient.setQueryData(workspaceKeys.taskWorkspace("task-1"), {
+        rootPath: "/repo",
+        branchName: "task/task-1",
+      });
+      handlers.listWorkspaceDirectory = async ({ path = "" }) => ({
+        path,
+        entries:
+          path === "repo/docs"
+            ? []
+            : [
+                {
+                  name: path ? "docs" : "repo",
+                  path: path ? "repo/docs" : "repo",
+                  kind: "directory" as const,
+                  isSymbolicLink: false,
+                },
+              ],
+      });
+      const wrapper = withFilesProviders(
+        createTestClient(handlers),
+        queryClient,
+      );
+      render(
+        <WorkspaceFilesView
+          projectId="project-1"
+          taskId="task-1"
+          hideHeader
+          {...{ [request]: { path: "repo/docs", requestId: 1 } }}
+        />,
+        { wrapper },
+      );
+      const directory = await screen.findByRole("button", { name: /docs/ });
+      await waitFor(() =>
+        expect(directory).toHaveAttribute("aria-current", "page"),
+      );
+    },
+  );
+
   it("expands and selects an absolute directory without reading it as a file", async () => {
     const clientHandlers: TestHandlers =
       createFixtureHandlers(createFixtureState());
@@ -935,6 +1004,57 @@ describe("WorkspaceFilesView explorer tree", () => {
 });
 
 describe("WorkspaceFilesView explorer context menu", () => {
+  it.each(["file", "directory"] as const)(
+    "inserts a %s path into chat from the tree without copying it",
+    async (kind) => {
+      const user = userEvent.setup();
+      const handlers: TestHandlers =
+        createFixtureHandlers(createFixtureState());
+      handlers.listWorkspaceDirectory = async () => ({
+        path: "",
+        entries: [
+          { name: "example", path: "example", kind, isSymbolicLink: false },
+        ],
+      });
+      const client = createTestClient(handlers);
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const quote = vi
+        .spyOn(fileSelections, "addComposerFileSelection")
+        .mockReturnValue(true);
+      try {
+        render(
+          <WorkspaceFilesView
+            projectId="project-1"
+            taskId="task-1"
+            hideHeader
+          />,
+          {
+            wrapper: withFilesProviders(
+              client,
+              queryClient,
+              createStubPlatform(),
+            ),
+          },
+        );
+        const row = await screen.findByRole("button", { name: /example/ });
+        await user.pointer({ keys: "[MouseRight>]", target: row });
+        await user.click(
+          await screen.findByRole("menuitem", {
+            name: /引用到对话|Reference in Chat/,
+          }),
+        );
+        expect(quote).toHaveBeenCalledExactlyOnceWith({
+          path: "example",
+          kind,
+        });
+      } finally {
+        quote.mockRestore();
+      }
+    },
+  );
+
   it("copies the absolute path and reveals the file in the host file manager", async () => {
     const user = userEvent.setup();
     const writeText = vi.fn().mockResolvedValue(undefined);

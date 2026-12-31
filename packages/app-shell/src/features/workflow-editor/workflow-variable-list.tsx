@@ -10,12 +10,12 @@ export function WorkflowVariableRowContent({
   variable: WorkflowVariableCatalogEntry;
 }) {
   return (
-    <span className="flex w-full min-w-0 items-center justify-between gap-3">
+    <span className="flex w-full min-w-0 items-center justify-between gap-3 text-[12.5px]">
       <span className="flex min-w-0 items-center gap-1.5">
         <span
           aria-hidden="true"
           data-workflow-variable-part="variable-mark"
-          className="shrink-0 font-medium text-blue-600 dark:text-blue-400"
+          className="shrink-0 font-mono text-[11px] font-medium text-blue-600 dark:text-blue-400"
         >
           {"{x}"}
         </span>
@@ -28,7 +28,7 @@ export function WorkflowVariableRowContent({
       </span>
       <span
         data-workflow-variable-part="variable-type"
-        className="shrink-0 text-[11px] capitalize text-muted-foreground"
+        className="shrink-0 font-mono text-[11px] capitalize text-muted-foreground"
       >
         {variable.valueType}
       </span>
@@ -49,7 +49,7 @@ export function WorkflowVariableSelectGroups({
   // An empty popup collapses to its border, which reads as a stray line under the trigger.
   if (groups.length === 0) {
     return (
-      <p className="px-2 py-2 text-xs text-muted-foreground">
+      <p className="px-2.5 py-2 text-[12px] text-muted-foreground">
         {t("settings.workflow.variableSelect.empty")}
       </p>
     );
@@ -58,7 +58,7 @@ export function WorkflowVariableSelectGroups({
     <>
       {groups.map((group) => (
         <SelectGroup key={group.label}>
-          <SelectLabel className="px-2 pt-1.5 pb-0.5 text-[11px] font-medium text-muted-foreground">
+          <SelectLabel className="px-2.5 pt-1.5 pb-1 text-[11px] font-medium text-muted-foreground">
             {group.label}
           </SelectLabel>
           {group.variables.map((variable) => {

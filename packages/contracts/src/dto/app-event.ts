@@ -15,6 +15,12 @@ export type AppEvent =
   | { "type": "remote_operations_changed"; session_id: string }
   | { "type": "session_turn_started"; session_id: string }
   | { "type": "workflow_run_invalidated"; run_id: string }
+  | {
+    "type": "workflow_model_switched";
+    run_id: string;
+    agent_ref: string;
+    model_id: string;
+  }
   | { "type": "scheduled_task" } & ScheduledTaskEvent
   | { "type": "attention_required" } & AttentionFact;
 

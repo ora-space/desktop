@@ -1,6 +1,10 @@
+import { useStageMap } from "../workflow-stage-context";
+import { collapsedIterationAncestorIds } from "./scroll-geometry";
+import { StageNavigation } from "../workflow-stage-navigation";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -8,6 +12,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { select } from "d3-selection";
 import { useTranslation } from "react-i18next";
 import {
   applyNodeChanges,
@@ -59,6 +64,7 @@ import {
   type AlignmentGuide,
 } from "./alignment";
 import { WorkflowConnectionStateProvider } from "./connection-state";
+import { nearestCandidateOutput } from "./connection-target";
 import { WorkflowConnectionLine } from "./connection-line";
 import {
   WorkflowCanvasControls,
@@ -94,7 +100,9 @@ import {
   WORKFLOW_SELECTED_NODE_Z_INDEX,
 } from "./z-index";
 import {
+  candidateEndpointOf,
   connectionForCandidate,
+  isUnchangedReconnect,
   reconnectDraft,
   type ConnectionDraft,
 } from "./connection-gesture";
@@ -125,15 +133,15 @@ const DEFAULT_EDGE_OPTIONS = {
   ariaRole: "button",
   markerEnd: {
     type: MarkerType.ArrowClosed,
-    width: 28,
-    height: 28,
+    width: 18,
+    height: 18,
     markerUnits: "userSpaceOnUse",
-    color: "color-mix(in oklch, var(--foreground) 64%, transparent)",
+    color: "color-mix(in oklab, var(--foreground) 44%, transparent)",
   },
 } satisfies DefaultEdgeOptions;
 const CONNECTION_LINE_STYLE = {
-  stroke: "var(--ring)",
-  strokeWidth: 2,
+  stroke: "var(--wf-accent)",
+  strokeWidth: 2.25,
   strokeDasharray: "5 4",
 } satisfies CSSProperties;
 const WORKFLOW_ANNOTATION_WIDTH = 240;
@@ -183,13 +191,18 @@ const projectedCanvasNodeCache = new Map<
   }
 >();
 
-/** Finds the workflow card under a pointer so the whole card remains a forgiving drop zone. */
+/** Finds a workflow card body under a pointer so the whole card remains a
+ * forgiving drop zone. Explicit ports belong to React Flow's own hit testing:
+ * falling back to their card would override a rejected same-type connection. */
 function workflowNodeAtClientPoint(
   clientX: number,
   clientY: number,
 ): string | null {
   const element = document.elementFromPoint(clientX, clientY);
-  if (!(element instanceof Element)) {
+  if (
+    !(element instanceof Element) ||
+    element.closest(".react-flow__handle") !== null
+  ) {
     return null;
   }
   return (
@@ -207,6 +220,30 @@ function connectionEndClientPoint(
     return touch === null ? null : { x: touch.clientX, y: touch.clientY };
   }
   return { x: event.clientX, y: event.clientY };
+}
+
+/** The whole-card drop target under a pointer, with the one output port it must
+ * commit as `sourceHandle` when the card provides the source end. A card that
+ * provides the source end but renders no output port is not a candidate: its
+ * edge would have no anchor and no visible branch. */
+interface ConnectionCandidate {
+  nodeId: string;
+  sourceHandleId: string | null;
+}
+
+function connectionCandidateAtPoint(
+  draft: ConnectionDraft,
+  point: XYPosition,
+): ConnectionCandidate | null {
+  const nodeId = workflowNodeAtClientPoint(point.x, point.y);
+  if (nodeId === null) {
+    return null;
+  }
+  if (candidateEndpointOf(draft) === "target") {
+    return { nodeId, sourceHandleId: null };
+  }
+  const output = nearestCandidateOutput(nodeId, point);
+  return output === null ? null : { nodeId, sourceHandleId: output.id };
 }
 
 /** Wraps the flow in a provider so catalog drop can convert screen coordinates. */
@@ -231,7 +268,8 @@ function WorkflowCanvasInner({
   annotations,
   edges,
   initialViewport,
-  temporarilyExpandedIterationIds,
+  temporarilyExpandedIterationIds: externalExpansion,
+  onViewportEdit,
   onNodesChange,
   onEdgesChange,
   onAddNode,
@@ -273,10 +311,12 @@ function WorkflowCanvasInner({
   onActivateVersion,
   onPublishDraft,
   onDeleteVersion,
+  scrollSelectedNode,
   readOnly,
 }: WorkflowCanvasProps) {
   const { t } = useTranslation();
   const canvasRef = useRef<HTMLDivElement>(null);
+  const [flowElement, setFlowElement] = useState<HTMLDivElement | null>(null);
   const inspectorOpen = inspectorAvailable && !inspectorCollapsed;
   const [interactionMode, setInteractionMode] =
     useState<CanvasInteractionMode>("pointer");
@@ -290,12 +330,23 @@ function WorkflowCanvasInner({
   }, []);
   const [connectionDraft, setConnectionDraft] =
     useState<ConnectionDraft | null>(null);
+  const connectionDraftRef = useRef<ConnectionDraft | null>(null);
+  const updateConnectionDraft = useCallback(
+    (draft: ConnectionDraft | null): void => {
+      connectionDraftRef.current = draft;
+      setConnectionDraft(draft);
+    },
+    [],
+  );
   const connectionCandidateFrameRef = useRef<number | null>(null);
   const connectionCandidatePointRef = useRef<XYPosition | null>(null);
   const connectionCandidateNodeIdRef = useRef<string | null>(null);
+  const connectionCandidateHandleIdRef = useRef<string | null>(null);
   const [connectionCandidateNodeId, setConnectionCandidateNodeId] = useState<
     string | null
   >(null);
+  const [connectionCandidateHandleId, setConnectionCandidateHandleId] =
+    useState<string | null>(null);
   const {
     deleteElements,
     fitView,
@@ -305,6 +356,51 @@ function WorkflowCanvasInner({
     getViewport,
   } = useReactFlow<WorkflowCanvasNode, Edge>();
   const store = useStoreApi();
+  const gestureStart = useRef<Viewport | null>(null);
+  useLayoutEffect(() => {
+    const pane = canvasRef.current?.querySelector(".react-flow__renderer");
+    return () => {
+      // React Flow 12.11.2 leaves D3's namespaced DOM listeners attached.
+      if (pane) select(pane).on(".zoom", null);
+    };
+  }, []);
+  const stages = useStageMap();
+  const [manualFolds, setManualFolds] = useState<{
+    stage: string;
+    ids: ReadonlySet<string>;
+  } | null>(null);
+  if (manualFolds && manualFolds.stage !== stages?.active) {
+    setManualFolds(null);
+  }
+  const stageAncestors = useMemo(() => {
+    if (!stages?.active) return new Set<string>();
+    const members = nodes
+      .filter((node) => stages.marks.get(node.id)?.stage.id === stages.active)
+      .map((node) => node.id);
+    return new Set(collapsedIterationAncestorIds(members, nodes));
+  }, [nodes, stages]);
+  const temporarilyExpandedIterationIds = useMemo(() => {
+    if (!stageAncestors.size) return externalExpansion;
+    const expanded = new Set(externalExpansion);
+    for (const id of stageAncestors) {
+      if (!manualFolds?.ids.has(id)) expanded.add(id);
+    }
+    return expanded;
+  }, [stageAncestors, manualFolds, externalExpansion]);
+
+  // Folding a temporary reveal must not flip the authored collapsed flag.
+  function toggleIteration(id: string) {
+    if (!stages?.active || !stageAncestors.has(id)) {
+      onToggleIterationCollapsed(id);
+      return;
+    }
+    // External focus can reveal the same container at the same time.
+    if (externalExpansion?.has(id)) onToggleIterationCollapsed(id);
+    const ids = new Set(manualFolds?.ids);
+    if (temporarilyExpandedIterationIds?.has(id)) ids.add(id);
+    else ids.delete(id);
+    setManualFolds({ stage: stages.active, ids });
+  }
   // Collapsed iteration frames hide their region members: the members stay in the
   // graph (the frozen structure is authoritative); only the canvas presentation folds.
   const collapsedIterations = useMemo(() => {
@@ -481,7 +577,18 @@ function WorkflowCanvasInner({
     WorkflowCanvasNode[] | null
   >(null);
   const [alignmentGuides, setAlignmentGuides] = useState<AlignmentGuide[]>([]);
-  const renderedNodes = liveDragNodes ?? canvasNodes;
+  const renderedNodes = useMemo(() => {
+    const all = liveDragNodes ?? canvasNodes;
+    if (!stages?.active) return all;
+    const visible = new Set(
+      all
+        .filter((n) => stages.marks.get(n.id)?.stage.id === stages.active)
+        .flatMap((n) => [n.id, n.parentId]),
+    );
+    return all.map((n) =>
+      visible.has(n.id) ? n : { ...n, style: { ...n.style, opacity: 0.28 } },
+    );
+  }, [liveDragNodes, canvasNodes, stages]);
   const reconnectingEdgeIdRef = useRef<string | null>(null);
 
   /** Rejects self-loops, duplicate directed edges, and edges that cross an iteration
@@ -499,16 +606,16 @@ function WorkflowCanvasInner({
   );
 
   const connectionState = useMemo(() => {
+    const draft = connectionDraft;
     return {
       connectionCandidateEndpoint:
-        connectionCandidateNodeId === null
-          ? null
-          : connectionDraft?.kind === "new"
-            ? ("target" as const)
-            : (connectionDraft?.endpoint ?? null),
+        connectionCandidateNodeId !== null && draft !== null
+          ? candidateEndpointOf(draft)
+          : null,
       connectionCandidateNodeId,
+      connectionCandidateHandleId,
     };
-  }, [connectionCandidateNodeId, connectionDraft]);
+  }, [connectionCandidateNodeId, connectionCandidateHandleId, connectionDraft]);
 
   useEffect(
     () => () => {
@@ -590,14 +697,21 @@ function WorkflowCanvasInner({
     [onNodeDragStop],
   );
 
-  /** Updates candidate state only when the actual card changes. */
+  /** Updates candidate state only when the card or its chosen port changes. */
   const commitConnectionCandidate = useCallback(
-    (candidateNodeId: string | null): void => {
-      if (connectionCandidateNodeIdRef.current === candidateNodeId) {
+    (candidate: ConnectionCandidate | null): void => {
+      const candidateNodeId = candidate?.nodeId ?? null;
+      const candidateHandleId = candidate?.sourceHandleId ?? null;
+      if (
+        connectionCandidateNodeIdRef.current === candidateNodeId &&
+        connectionCandidateHandleIdRef.current === candidateHandleId
+      ) {
         return;
       }
       connectionCandidateNodeIdRef.current = candidateNodeId;
+      connectionCandidateHandleIdRef.current = candidateHandleId;
       setConnectionCandidateNodeId(candidateNodeId);
+      setConnectionCandidateHandleId(candidateHandleId);
     },
     [],
   );
@@ -609,28 +723,41 @@ function WorkflowCanvasInner({
       connectionCandidateFrameRef.current = null;
     }
     connectionCandidatePointRef.current = null;
-    setConnectionDraft(null);
+    updateConnectionDraft(null);
     reconnectingEdgeIdRef.current = null;
     commitConnectionCandidate(null);
-  }, [commitConnectionCandidate]);
+  }, [commitConnectionCandidate, updateConnectionDraft]);
 
-  /** Records a source drag so nearby cards can provide the original forgiving target. */
-  const startConnection = useCallback((params: OnConnectStartParams): void => {
-    // React Flow also emits the generic connection lifecycle while reconnecting.
-    // The reconnect draft must remain authoritative or a moved endpoint becomes
-    // an accidental new edge.
-    if (
-      reconnectingEdgeIdRef.current === null &&
-      params.nodeId !== null &&
-      params.handleType === "source"
-    ) {
-      setConnectionDraft({
-        kind: "new",
-        source: params.nodeId,
-        sourceHandle: params.handleId,
-      });
-    }
-  }, []);
+  /** Records either drag direction so nearby cards can provide a forgiving endpoint. */
+  const startConnection = useCallback(
+    (params: OnConnectStartParams): void => {
+      // React Flow also emits the generic connection lifecycle while reconnecting.
+      // The reconnect draft must remain authoritative or a moved endpoint becomes
+      // an accidental new edge.
+      if (reconnectingEdgeIdRef.current !== null || params.nodeId === null) {
+        return;
+      }
+      if (params.handleType !== "source" && params.handleType !== "target") {
+        return;
+      }
+      updateConnectionDraft(
+        params.handleType === "source"
+          ? {
+              kind: "new",
+              endpoint: "source",
+              source: params.nodeId,
+              sourceHandle: params.handleId,
+            }
+          : {
+              kind: "new",
+              endpoint: "target",
+              target: params.nodeId,
+              targetHandle: params.handleId,
+            },
+      );
+    },
+    [updateConnectionDraft],
+  );
 
   /** Reopens a collapsed inspector for a workflow card click; drag-collapse keeps
    * the node selected, so a same-node click is a no-op for React Flow selection. */
@@ -772,9 +899,9 @@ function WorkflowCanvasInner({
   const handleReconnectStart = useCallback(
     (_event: unknown, edge: Edge, handleType: HandleType): void => {
       reconnectingEdgeIdRef.current = edge.id;
-      setConnectionDraft(reconnectDraft(edge, handleType));
+      updateConnectionDraft(reconnectDraft(edge, handleType));
     },
-    [],
+    [updateConnectionDraft],
   );
 
   /** Forwards React Flow's generic connect-start lifecycle to the draft tracker. */
@@ -841,13 +968,19 @@ function WorkflowCanvasInner({
       if (draft === null || point === null) {
         return;
       }
-      const candidate = workflowNodeAtClientPoint(point.x, point.y);
-      const validCandidate =
+      const candidate = connectionCandidateAtPoint(draft, point);
+      commitConnectionCandidate(
         candidate !== null &&
-        isValidConnection(connectionForCandidate(draft, candidate))
+          isValidConnection(
+            connectionForCandidate(
+              draft,
+              candidate.nodeId,
+              candidate.sourceHandleId,
+            ),
+          )
           ? candidate
-          : null;
-      commitConnectionCandidate(validCandidate);
+          : null,
+      );
     });
   }
 
@@ -865,9 +998,13 @@ function WorkflowCanvasInner({
       }
       const point = connectionEndClientPoint(event);
       if (connectionState.isValid !== true && point !== null) {
-        const candidate = workflowNodeAtClientPoint(point.x, point.y);
+        const candidate = connectionCandidateAtPoint(draft, point);
         if (candidate !== null) {
-          const connection = connectionForCandidate(draft, candidate);
+          const connection = connectionForCandidate(
+            draft,
+            candidate.nodeId,
+            candidate.sourceHandleId,
+          );
           if (isValidConnection(connection)) {
             onConnect(connection);
           }
@@ -886,24 +1023,31 @@ function WorkflowCanvasInner({
       _handleType: HandleType,
       connectionState: FinalConnectionState,
     ): void => {
-      const draft = connectionDraft;
+      // React Flow captures this callback on mousedown, before the reconnect
+      // draft reaches React state. Read the ref so a whole-card release sees it.
+      const draft = connectionDraftRef.current;
       const point = connectionEndClientPoint(event);
-      if (
-        connectionState.isValid !== true &&
-        draft?.kind === "reconnect" &&
-        point !== null
-      ) {
-        const candidate = workflowNodeAtClientPoint(point.x, point.y);
+      if (connectionState.isValid !== true && draft?.kind === "reconnect") {
+        const candidate =
+          point === null ? null : connectionCandidateAtPoint(draft, point);
         if (candidate !== null) {
-          const connection = connectionForCandidate(draft, candidate);
-          if (isValidConnection(connection)) {
+          const connection = connectionForCandidate(
+            draft,
+            candidate.nodeId,
+            candidate.sourceHandleId,
+          );
+          // Released back on its own card: same edge, nothing to commit.
+          if (
+            !isUnchangedReconnect(edge, connection) &&
+            isValidConnection(connection)
+          ) {
             onReconnect(edge, connection);
           }
         }
       }
       finishConnectionGesture();
     },
-    [connectionDraft, isValidConnection, onReconnect, finishConnectionGesture],
+    [isValidConnection, onReconnect, finishConnectionGesture],
   );
 
   /** Adds a clicked catalog item to the center of the currently visible canvas. */
@@ -1049,17 +1193,19 @@ function WorkflowCanvasInner({
             edges={edges}
             readOnly={readOnly}
             onInsert={onInsertContainerNode}
-            onToggleCollapsed={onToggleIterationCollapsed}
+            onToggleCollapsed={toggleIteration}
           >
             <WorkflowEdgeHoverProvider>
               <WorkflowEdgeHoverBridge>
                 {(edgeHover) => (
                   <ReactFlow
-                    className="workflow-flow bg-muted/25"
+                    ref={setFlowElement}
+                    className="workflow-flow bg-[var(--wf-surface-canvas)]"
                     data-workflow-graph=""
                     tabIndex={-1}
                     data-interaction-mode={interactionMode}
                     nodes={renderedNodes}
+                    onlyRenderVisibleElements={renderedNodes.length >= 80}
                     edges={canvasEdges}
                     nodeTypes={nodeTypes}
                     edgeTypes={edgeTypes}
@@ -1104,6 +1250,22 @@ function WorkflowCanvasInner({
                     selectionOnDrag={!readOnly && interactionMode === "pointer"}
                     selectNodesOnDrag={false}
                     isValidConnection={isValidConnection}
+                    onMoveStart={(_, viewport) => {
+                      gestureStart.current = viewport;
+                    }}
+                    onMoveEnd={(event, viewport) => {
+                      const start = gestureStart.current;
+                      gestureStart.current = null;
+                      if (
+                        event &&
+                        !readOnly &&
+                        (!start ||
+                          start.x !== viewport.x ||
+                          start.y !== viewport.y ||
+                          start.zoom !== viewport.zoom)
+                      )
+                        onViewportEdit?.();
+                    }}
                     onNodesChange={handleNodesChange}
                     onEdgesChange={onEdgesChange}
                     onBeforeDelete={onBeforeDelete}
@@ -1132,11 +1294,14 @@ function WorkflowCanvasInner({
                       id="workflow-dots"
                       variant={BackgroundVariant.Dots}
                       gap={20}
-                      size={1}
-                      color="color-mix(in oklch, var(--foreground) 18%, transparent)"
+                      size={1.25}
+                      color="color-mix(in oklab, var(--foreground) 14%, transparent)"
                     />
                     <WorkflowAlignmentGuides guides={alignmentGuides} />
-                    <WorkflowFlowOverview nodeCount={nodes.length} />
+                    <WorkflowFlowOverview
+                      flowElement={flowElement}
+                      nodeCount={nodes.length}
+                    />
                   </ReactFlow>
                 )}
               </WorkflowEdgeHoverBridge>
@@ -1144,15 +1309,18 @@ function WorkflowCanvasInner({
           </WorkflowIterationActionsProvider>
         </WorkflowConnectionStateProvider>
 
-        {/* Version state remains top-right while viewport controls stay independently bottom-right. */}
-        <div className="pointer-events-none absolute inset-x-2 top-2 z-40 flex items-center gap-2">
+        {/* Keep inspector restore, stage nav, and version history on one top strip clear of the minimap below. */}
+        <div className="pointer-events-none absolute inset-x-3 top-3 z-40 flex items-center gap-2">
           {inspectorCollapsed && inspectorAvailable && (
-            <div className="pointer-events-auto">
+            <div className="pointer-events-auto shrink-0">
               <WorkflowCanvasInspectorRestore
                 onExpandInspector={onExpandInspector}
               />
             </div>
           )}
+          <div className="min-w-0 flex-1">
+            <StageNavigation />
+          </div>
           <div className="pointer-events-auto ml-auto flex min-w-0 shrink-0 items-center gap-2">
             <WorkflowVersionHistory
               versions={versionHistory}
@@ -1176,44 +1344,53 @@ function WorkflowCanvasInner({
         />
       </div>
 
-      {/* Keep history, add-node catalog, and viewport controls in one bottom container outside the canvas capture root; narrow bars wrap the catalog onto its own row via container query so buttons stay reachable without overlap. */}
-      <div
-        data-workflow-bottom-bar=""
-        className="pointer-events-none absolute inset-x-3 bottom-3 z-40 flex flex-wrap items-end justify-between gap-2"
-      >
-        <div className="pointer-events-auto shrink-0">
-          <WorkflowHistoryControls
-            canUndo={canUndo}
-            canRedo={canRedo}
-            past={historyPast}
-            future={historyFuture}
-            currentEvent={historyCurrentEvent}
-            currentMeta={historyCurrentMeta}
-            readOnly={readOnly}
-            onUndo={onUndo}
-            onRedo={onRedo}
-            onJump={onHistoryJump}
-            onClear={onClearHistory}
-          />
-        </div>
-        {!readOnly && (
-          <div
-            data-workflow-controls
-            data-workflow-bottom-bar-catalog=""
-            className="flex min-w-0 flex-1 justify-center"
-          >
-            <div className="pointer-events-auto min-w-0 max-w-full">
-              <WorkflowNodeCatalog
-                capabilities={capabilities}
-                hasStartNode={nodes.some((node) => node.data.kind === "start")}
-                onAdd={addNodeAtViewportCenter}
-                onDrop={dropNodeAtClientPosition}
-              />
-            </div>
+      {/* Keep history, add-node catalog, viewport controls, and the floating scroll pill in one bottom overlay stack outside the canvas capture root; narrow bars wrap the catalog onto its own row via container query without colliding with the floating pill above it. */}
+      <div className="pointer-events-none absolute inset-x-3 bottom-3 z-40 flex flex-col gap-2">
+        {scrollSelectedNode !== undefined && scrollSelectedNode !== null && (
+          <div className="flex justify-center">
+            <div className="pointer-events-auto">{scrollSelectedNode}</div>
           </div>
         )}
-        <div className="pointer-events-auto shrink-0">
-          <WorkflowCanvasControls defaultViewport={DEFAULT_VIEWPORT} inline />
+        <div
+          data-workflow-bottom-bar=""
+          className="flex w-full flex-wrap items-end justify-between gap-2"
+        >
+          <div className="pointer-events-auto shrink-0">
+            <WorkflowHistoryControls
+              canUndo={canUndo}
+              canRedo={canRedo}
+              past={historyPast}
+              future={historyFuture}
+              currentEvent={historyCurrentEvent}
+              currentMeta={historyCurrentMeta}
+              readOnly={readOnly}
+              onUndo={onUndo}
+              onRedo={onRedo}
+              onJump={onHistoryJump}
+              onClear={onClearHistory}
+            />
+          </div>
+          {!readOnly && (
+            <div
+              data-workflow-controls
+              data-workflow-bottom-bar-catalog=""
+              className="flex min-w-0 flex-1 justify-center"
+            >
+              <div className="pointer-events-auto min-w-0 max-w-full">
+                <WorkflowNodeCatalog
+                  capabilities={capabilities}
+                  hasStartNode={nodes.some(
+                    (node) => node.data.kind === "start",
+                  )}
+                  onAdd={addNodeAtViewportCenter}
+                  onDrop={dropNodeAtClientPosition}
+                />
+              </div>
+            </div>
+          )}
+          <div className="pointer-events-auto shrink-0">
+            <WorkflowCanvasControls defaultViewport={DEFAULT_VIEWPORT} inline />
+          </div>
         </div>
       </div>
       {selectionMenu !== null && !readOnly && (
@@ -1270,8 +1447,9 @@ function WorkflowAlignmentGuides({ guides }: { guides: AlignmentGuide[] }) {
             y1={guide.orientation === "vertical" ? guide.start : guide.position}
             x2={guide.orientation === "vertical" ? guide.position : guide.end}
             y2={guide.orientation === "vertical" ? guide.end : guide.position}
-            stroke="var(--ring)"
+            stroke="var(--wf-accent)"
             strokeWidth={1}
+            strokeDasharray="3 3"
             vectorEffect="non-scaling-stroke"
           />
         ))}

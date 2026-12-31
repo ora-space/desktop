@@ -156,6 +156,10 @@ the handshake and confirmed cleanup. Old generation results cannot update curren
 cleanup keeps its permit, lease and durable stop responsibility. No automatic failure retry or TTL
 turns an observation into readiness.
 
+On handshake failure, the Node logs a stable probe error. For stdio it also reports a
+diagnostic category inferred from the last 8 KiB of stderr and whether the tail was truncated.
+The category is a hint. Raw output never enters the log or the session result.
+
 Probe cleanup exceeding ten seconds reports `mcp_probe_timeout` once. Its separate, original
 stop-confirmation bound still applies; only at that bound does responsibility become
 `stop_unconfirmed`. Automatic waiting then stops, retaining the slot and leases. Live completion,

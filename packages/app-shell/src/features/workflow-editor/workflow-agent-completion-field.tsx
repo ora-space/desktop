@@ -11,7 +11,11 @@ import {
   workflowAgentConfigVersion,
   type WorkflowAgentConfig,
 } from "@ora/workflow-mock";
-import { InspectorField } from "./workflow-node-details";
+import {
+  InspectorField,
+  WORKFLOW_FIELD_HELPER_CLASS,
+  WORKFLOW_SWITCH_CLASS,
+} from "./workflow-form-fields";
 
 /** Chooses how an interactive node decides its settled turn is complete. */
 export function WorkflowAgentCompletionField({
@@ -27,6 +31,13 @@ export function WorkflowAgentCompletionField({
   // An interactive node without an explicit policy reads as the new default, matching what the
   // save normalizer writes; legacy frozen graphs are untouched until the editor saves them.
   const value = config.completionSignal === "end_turn" ? "end_turn" : "agent";
+  // The runtime checklist requires the agent completion signal, so the legacy end_turn option is
+  // disabled exactly like it is when a task verdict is enabled.
+  const checklistEnabled =
+    typeof config.completion === "object" &&
+    config.completion !== null &&
+    config.completion.checklist === true;
+  const endTurnDisabled = config.failureBlock != null || checklistEnabled;
 
   return (
     <>
@@ -45,7 +56,8 @@ export function WorkflowAgentCompletionField({
               });
             } else if (
               completionSignal === "end_turn" &&
-              config.failureBlock == null
+              config.failureBlock == null &&
+              !checklistEnabled
             ) {
               const next: WorkflowAgentConfig = {
                 ...config,
@@ -61,15 +73,19 @@ export function WorkflowAgentCompletionField({
         >
           <SelectTrigger
             id="workflow-agent-completion-signal"
-            className="w-full"
-            aria-describedby="workflow-agent-completion-signal-hint"
+            className="h-8 w-full"
+            aria-describedby={
+              checklistEnabled
+                ? "workflow-agent-completion-signal-hint workflow-agent-completion-signal-checklist-hint"
+                : "workflow-agent-completion-signal-hint"
+            }
           >
             <SelectValue>
               {t(`settings.workflow.completionSignal.${value}`)}
             </SelectValue>
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="end_turn" disabled={config.failureBlock != null}>
+            <SelectItem value="end_turn" disabled={endTurnDisabled}>
               {t("settings.workflow.completionSignal.end_turn")}
             </SelectItem>
             <SelectItem value="agent">
@@ -79,24 +95,33 @@ export function WorkflowAgentCompletionField({
         </Select>
         <p
           id="workflow-agent-completion-signal-hint"
-          className="text-[10px] leading-relaxed text-muted-foreground"
+          className={WORKFLOW_FIELD_HELPER_CLASS}
         >
           {t("settings.workflow.completionSignal.hint")}
         </p>
+        {checklistEnabled && (
+          <p
+            id="workflow-agent-completion-signal-checklist-hint"
+            role="status"
+            className="text-[10px] leading-relaxed text-muted-foreground"
+          >
+            {t("settings.workflow.completionSignal.checklistRequiresAgent")}
+          </p>
+        )}
       </InspectorField>
       {value === "agent" && (
         <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0 space-y-0.5">
-            <p className="text-[11px] font-medium">
+          <div className="min-w-0 space-y-1">
+            <p className="text-[12.5px] font-medium text-foreground/90">
               {t("settings.workflow.field.autoAcceptAgentCompletion")}
             </p>
-            <p className="text-[10px] leading-relaxed text-muted-foreground">
+            <p className={WORKFLOW_FIELD_HELPER_CLASS}>
               {t("settings.workflow.autoAcceptAgentCompletion.hint")}
             </p>
           </div>
           <Switch
             id="workflow-agent-auto-accept-completion"
-            className="shrink-0"
+            className={WORKFLOW_SWITCH_CLASS}
             checked={config.autoAcceptAgentCompletion ?? false}
             onCheckedChange={(autoAcceptAgentCompletion) => {
               // The switch is only rendered for the agent policy; make that policy explicit when

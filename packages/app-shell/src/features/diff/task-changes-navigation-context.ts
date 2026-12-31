@@ -29,6 +29,13 @@ export function fileNavigationLocation(
 }
 
 export interface TaskChangesNavigation {
+  workspaceCwd?: string;
+  /** The project is on a server, so a path outside it names nothing on this computer. */
+  onServer?: boolean;
+  workspaceId?: string;
+  workspaceCwdPending?: boolean;
+  /** A workflow can have a checkout that project-scoped Files cannot read. */
+  filesScope?: "pending" | "ready" | "unavailable";
   openDiff: (path: string, location?: FileNavigationLocation) => void;
   openWorkspaceFile: (path: string, location?: FileNavigationLocation) => void;
   openWorkspaceDirectory?: (path: string) => void;

@@ -29,7 +29,13 @@ export type DeleteTarget =
       name: string;
       sessionIds: string[];
     }
-  | { kind: "session"; id: string; name: string }
+  | {
+      kind: "session";
+      id: string;
+      name: string;
+      versions?: [string, boolean][];
+      pending?: number;
+    }
   | { kind: "workflowRun"; id: string; name: string; projectId: string };
 
 export const UI_STORAGE_KEY = "ora.ui.v1";
@@ -127,6 +133,8 @@ interface UiState {
   nativeSessionsOpen: boolean;
   expandedProjects: Set<string>;
   expandedTasks: Set<string>;
+  expandedBranches: Set<string>;
+  toggleBranch: (key: string) => void;
   /**
    * True after the first-run expand-all seed, or after the user toggles a row.
    * Returning sessions must trust the persisted expand sets verbatim.
@@ -316,6 +324,13 @@ export const useUiStore = create<UiState>()(
       nativeSessionsOpen: false,
       expandedProjects: initialPersist.expandedProjects,
       expandedTasks: initialPersist.expandedTasks,
+      expandedBranches: new Set(),
+      toggleBranch: (key) =>
+        set((state) => {
+          const expandedBranches = new Set(state.expandedBranches);
+          if (!expandedBranches.delete(key)) expandedBranches.add(key);
+          return { expandedBranches };
+        }),
       treeExpansionBootstrapped: initialPersist.treeExpansionBootstrapped,
       workflowRunStatusFilterByProjectId:
         initialPersist.workflowRunStatusFilterByProjectId,

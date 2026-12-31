@@ -1,6 +1,14 @@
 // Pure translation data: safe to compose without importing feature implementation.
 export const workflowRunTranslations = {
   "zh-CN": {
+    "workflowRun.stage.empty": "无节点",
+    "workflowRun.stage.skipped": "已跳过",
+    "workflowRun.stage.unknown": "尚未确定",
+    "workflowRun.stage.settled": "已结算",
+    "workflowRun.stage.item": "项",
+    "workflowRun.stage.round": "轮",
+    "workflowRun.stage.root": "主图",
+    "workflowRun.stage.unstarted": "未开始",
     "workflowRun.loopExit.completed": "通过退出节点结束循环",
     "workflowRun.loopView.result": "循环结果",
     "workflowRun.loopView.overview": "本轮概览",
@@ -42,9 +50,13 @@ export const workflowRunTranslations = {
     "workflowRun.archiveCheckpoint": "回滚前检查点：{{checkpoint}}",
     "errors.workflow_run_graph_parse": "工作流图解析失败。",
     "errors.workflow_run_validation": "工作流运行校验失败。",
+    "errors.workflow_executor_required":
+      "请在草稿中为以下节点重新选择 Agent 和模型，然后重新发布并运行：{{nodes}}",
     "errors.workflow_run_input_invalid":
       "启动变量 {{variable}} 的输入无效：{{reason}}",
     "workflowRun.localSkillName": "{{name}}（本地）",
+    "errors.workflow_local_skill_read_failed":
+      "节点「{{nodeTitle}}」需要的本地 Skill「{{localSkillName}}」读取失败。请检查磁盘或权限，恢复读取后再重试。",
     "errors.workflow_skill_not_found":
       "节点「{{nodeTitle}}」需要的技能 {{skillId}} 不可用，请安装或恢复该技能后重试。",
     "errors.workflow_skill_ambiguous":
@@ -120,6 +132,8 @@ export const workflowRunTranslations = {
       "本轮产出已变化，请刷新运行后重新确认。",
     "errors.workflow_node_signal_changed":
       "本轮完成信号已变化，请刷新运行后重新确认。",
+    "errors.workflow_node_checklist_changed":
+      "交付物清单已变化，请刷新运行后重新确认。",
     "errors.workflow_node_not_diagnosable":
       "只有失败的智能体节点才能做 AI 分析。",
     "errors.workflow_debug_stale_preview":
@@ -341,6 +355,13 @@ export const workflowRunTranslations = {
     "workflowRun.theater.contextConditional": "条件分支 {{index}}/{{count}}",
     "workflowRun.theater.contextSequential": "串行阶段",
     "workflowRun.theater.instruction": "指令",
+    "workflowRun.theater.expandInstruction": "展开指令",
+    "workflowRun.theater.collapseInstruction": "收起指令",
+    "workflowRun.theater.executor": "执行器",
+    "workflowRun.theater.tool": "工具",
+    "workflowRun.theater.condition": "条件",
+    "workflowRun.theater.timing": "时间",
+    "workflowRun.theater.duration": "用时",
     "workflowRun.theater.empty": "此运行没有可展示的节点。",
     "workflowRun.theater.parallelHint":
       "{{count}} 个节点并行 · 当前 {{index}}/{{count}}，可拖拽或点选切换",
@@ -352,6 +373,8 @@ export const workflowRunTranslations = {
     "workflowRun.theater.parallelDragHint": "左右拖拽切换",
     "workflowRun.theater.returnOverviewHint": "按 Esc 返回全图",
     "workflowRun.theater.inspectorHint": "点击卡片右上角按钮查看阶段详情",
+    "workflowRun.theater.inspectorNarrowHint":
+      "窗口较窄，节点详情让位以保留舞台；请加宽窗口或收起文件/变更面板",
     "workflowRun.theater.hitlHint": "点击卡片右上角按钮查看阶段详情",
     "workflowRun.theater.openInspector": "打开节点详情",
     "workflowRun.conversation.label": "节点会话",
@@ -481,42 +504,35 @@ export const workflowRunTranslations = {
     "workflowRun.status.awaiting_input": "等待参与",
     "workflowRun.status.retry_waiting": "等待重试",
     "workflowRun.status.failed_handled": "失败已处理",
-    "workflowRun.completeNode.action": "完成当前节点",
-    "workflowRun.completeNode.disabledHint":
-      "请等待节点回复完成后再完成当前节点。",
-    "workflowRun.completeNode.blockedHint":
-      "本轮没有正常结束，请在步骤卡片里继续当前步骤或仍然完成。",
-    "workflowRun.completeNode.unconfirmedHint":
-      "首轮结果尚未确认，请在步骤卡片里继续当前步骤或确认完成。",
-    "workflowRun.completeNode.userStoppedHint":
-      "你已停止本轮，请在步骤卡片里继续当前步骤或仍然完成。",
-    "workflowRun.completeNode.abnormalHint":
-      "上一轮异常结束，请在步骤卡片里继续当前步骤或仍然完成。",
-    "workflowRun.stepCard.title": "当前步骤",
-    "workflowRun.stepCard.readyHint": "本轮已正常结束，可以完成当前步骤。",
+    "workflowRun.stepBar.ready": "本轮已完成，可以完成本步骤",
+    "workflowRun.stepBar.unconfirmed":
+      "首轮已结束，确认后进入下一步；也可直接在下方回复",
+    "workflowRun.stepBar.agentConfirmation": "智能体已标记完成，等待你的确认",
+    "workflowRun.stepBar.awaitingAgentSignal": "智能体还没标记完成",
+    "workflowRun.stepBar.provisional": "本轮仍在收尾，完成时会重新校验",
+    "workflowRun.stepBar.userStopped": "你已停止本轮",
+    "workflowRun.stepBar.abnormal": "上一轮异常结束",
+    "workflowRun.stepBar.blocked": "本轮未完成",
+    "workflowRun.stepBar.legacy": "本步骤还没有完成快照",
+    "workflowRun.stepBar.checklistMissing": "尚未声明交付物清单",
+    "workflowRun.stepBar.checklistInvalid": "交付物清单无法解析",
+    "workflowRun.stepBar.checklistUnconfirmed": "交付物清单等待你的确认",
+    "workflowRun.stepBar.checklistRejected": "清单项未通过完成检查",
     "workflowRun.stepCard.readyAction": "完成并进入下一步：{{next}}",
     "workflowRun.stepCard.readyLastAction": "完成当前步骤",
     "workflowRun.stepCard.continueChat": "继续对话",
-    "workflowRun.stepCard.blockedTitle": "本轮未完成",
-    "workflowRun.stepCard.blockedHint":
-      "需要继续当前步骤，或显式采用当前产出。",
     "workflowRun.stepCard.unconfirmedTitle": "等待你的确认",
     "workflowRun.stepCard.unconfirmedReason": "首轮结果尚未确认",
     "workflowRun.stepCard.unconfirmedHint":
       "本次停靠来自 workflow 的首轮自动回合，不代表本步骤已完成。如果智能体在等你回答，请直接在下方回复；也可以继续当前步骤，或确认完成。",
-    "workflowRun.stepCard.agentConfirmationTitle": "等待你确认完成",
-    "workflowRun.stepCard.agentConfirmationReason": "智能体已上报本步骤完成",
-    "workflowRun.stepCard.agentConfirmationHint":
-      "确认后会采用当前产出并进入下一步。如果智能体还在等你回答，请直接在下方回复或继续当前步骤。",
-    "workflowRun.stepCard.agentSignalTitle": "等待智能体上报完成",
-    "workflowRun.stepCard.agentSignalReason":
-      "本步骤需要智能体的显式完成信号，当前回合还没有收到",
-    "workflowRun.stepCard.agentSignalHint":
-      "可以继续当前步骤；如果确认产出已经完整，也可以强制完成。",
     "workflowRun.stepCard.confirmAgentAction": "确认并完成",
     "workflowRun.stepCard.confirmInitialAction": "确认并完成：{{next}}",
     "workflowRun.stepCard.confirmInitialLastAction": "确认并完成",
     "workflowRun.stepCard.continueStep": "继续当前步骤",
+    "workflowRun.stepCard.confirmChecklistAction": "确认清单",
+    "workflowRun.stepCard.retryCompleteAction": "重新完成",
+    "workflowRun.nodeSession.loadErrorHint":
+      "对话记录加载失败不影响节点当前状态。",
     "workflowRun.stepCard.forceAction": "仍然完成（采用当前产出）",
     "workflowRun.stepCard.forceTitle": "仍然完成当前步骤？",
     "workflowRun.stepCard.forceDescription":
@@ -533,6 +549,12 @@ export const workflowRunTranslations = {
       "本轮已正常结束，但还没有你的确认。完成后会采用当前产出并进入下一步，并记录这次确认。",
     "workflowRun.stepCard.forceDescriptionUserStopped":
       "本轮由你主动停止，当前产出可能不完整。完成后工作流会进入下一步，并记录这次强制完成。",
+    "workflowRun.stepCard.forceDescriptionChecklist":
+      "仍然完成将覆盖清单检查（{{reasons}}），并在运行记录中留下强制完成审计；这不会把清单标记为已确认。",
+    "workflowRun.stepCard.forceDescriptionAgentReported":
+      "本轮已正常结束，智能体也已上报完成；当前只有清单检查阻止完成。",
+    "workflowRun.stepCard.forceDescriptionChecklistConfirmed":
+      "仍然完成时仍会现场检查当前已确认的清单；若强制完成覆盖了阻断项，运行记录会记下实际覆盖的原因。清单的确认状态保持不变。",
     "workflowRun.stepCard.forceConfirm": "仍然完成",
     "workflowRun.stepCard.pausedBadge": "已暂停",
     "workflowRun.stepCard.waitingBadge": "等待参与",
@@ -569,6 +591,14 @@ export const workflowRunTranslations = {
       "完成检查：声明的文件缺失",
     "workflowRun.stepCard.abnormalReason.file_unchanged":
       "完成检查：声明的文件未变更",
+    "workflowRun.stepCard.abnormalReason.checklist_missing":
+      "运行时交付物清单尚未声明",
+    "workflowRun.stepCard.abnormalReason.checklist_confirmation_pending":
+      "运行时交付物清单等待你的确认",
+    "workflowRun.stepCard.abnormalReason.checklist_item_missing":
+      "运行时交付物缺失",
+    "workflowRun.stepCard.abnormalReason.checklist_item_unchanged":
+      "运行时交付物未变更",
     "workflowRun.stepCard.provisional":
       "本轮仍在收尾；点完成时会按本轮重新校验，未结束会给出原因。",
     "workflowRun.stepCard.warning.empty_output":
@@ -590,13 +620,18 @@ export const workflowRunTranslations = {
       "请继续当前步骤。{{reason}}\n只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
     "workflowRun.stepCard.continueUserStoppedPrompt":
       "请继续当前步骤。上一轮是我主动停止的，不是系统故障——你已停止本轮。\n只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
+    "workflowRun.stepCard.continueChecklistMissingPrompt":
+      "请继续当前步骤。本步骤启用了运行时交付物清单，但你还没有通过宿主工具声明清单，或已保存的清单无法解析。请先用宿主的清单声明工具声明本步骤的交付物清单，再继续完成本步骤。\n只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
+    "workflowRun.stepCard.continueChecklistRejectedPrompt":
+      "请继续当前步骤。上一次完成被拒绝：{{reason}}\n请按上述原因补齐或修改交付物后继续；只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
+    "workflowRun.stepCard.continueAgentReportedPrompt":
+      "请继续当前步骤。你已上报完成，但我还没有确认，需要你继续处理本步骤。\n只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
+    "workflowRun.stepCard.continueAwaitingSignalPrompt":
+      "请继续当前步骤。上一轮已经结束，但还没有收到你对本步骤的完成上报。\n只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
     "workflowRun.stepCard.continueReadyPrompt":
       "请继续对话，暂时不要结束当前步骤。我需要补充信息后，再在工作流界面完成这一步。",
     "workflowRun.stepCard.continueUnconfirmedPrompt":
       "请继续当前步骤。首轮结果尚未确认：本轮自动回合已经结束，但还没有我的确认；如果还需要我提供信息，请直接问我。只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
-    "workflowRun.stepCard.legacyTitle": "本步骤还没有完成快照",
-    "workflowRun.stepCard.legacyHint":
-      "升级前停靠的节点没有记录本轮状态。完成后端会先读取会话历史再判定：本轮未正常结束时返回原因，需要继续或显式强制完成。",
     "workflowRun.stepCard.legacyAction": "完成当前步骤",
     "workflowRun.stepCard.blocker.turn_stopped": "已停止：本轮生成被中断。",
     "workflowRun.stepCard.blocker.turn_truncated": "被截断：本轮达到输出上限。",
@@ -613,7 +648,48 @@ export const workflowRunTranslations = {
     "workflowRun.stepCard.blocker.file_missing": "缺少文件：{{path}} 不存在。",
     "workflowRun.stepCard.blocker.file_unchanged":
       "文件未变更：{{path}} 与节点开始时的基线相同。",
+    "workflowRun.stepCard.blocker.checklist_missing":
+      "运行时交付物清单：尚未声明有效清单。",
+    "workflowRun.stepCard.blocker.checklist_confirmation_pending":
+      "运行时交付物清单：当前修订尚未确认。",
+    "workflowRun.stepCard.blocker.checklist_item_missing":
+      "运行时交付物清单：缺少 {{path}}。",
+    "workflowRun.stepCard.blocker.checklist_item_unchanged":
+      "运行时交付物清单：{{path}} 与节点开始时的基线相同。",
     "workflowRun.stepCard.completionRejectedTitle": "上次完成被拒绝",
+    "workflowRun.checklist.title": "交付物清单",
+    "workflowRun.checklist.status.missing": "未声明",
+    "workflowRun.checklist.status.invalid": "数据损坏",
+    "workflowRun.checklist.status.unconfirmed": "待确认",
+    "workflowRun.checklist.status.confirmed": "已确认",
+    "workflowRun.checklist.revision": "第 {{revision}} 次声明",
+    "workflowRun.checklist.confirmedAt": "确认时间：{{time}}",
+    "workflowRun.checklist.missingHint":
+      "等待 Agent 在当前或后续回合声明交付物清单；也可以继续当前步骤或强制完成。",
+    "workflowRun.checklist.invalidHint":
+      "已保存的清单数据无法解析，按未声明处理；Agent 需重新声明。",
+    "workflowRun.checklist.unconfirmedHint":
+      "确认后才会按清单验收本步骤；Agent 修订清单后需要重新确认。",
+    "workflowRun.checklist.staleConfirmation":
+      "当前清单已修订，之前的确认已失效，请重新确认。",
+    "workflowRun.checklist.corruptConfirmation":
+      "已保存的确认记录无效，请重新确认当前清单。",
+    "workflowRun.checklist.mustChange": "必须变更",
+    "workflowRun.checklist.undecidable": "无法验证是否变更（基线不可判定）",
+    "workflowRun.checklist.source": "声明来源",
+    "workflowRun.checklist.sourceDeclarationId": "声明标识",
+    "workflowRun.checklist.sourceAttempt": "尝试",
+    "workflowRun.checklist.sourceTurn": "回合",
+    "workflowRun.checklist.sourceTurnValue": "{{userSeq}} → {{endedSeq}}",
+    "workflowRun.checklist.sourceDeclaredAt": "声明时间",
+    "workflowRun.checklist.sourceDigest": "摘要",
+    "workflowRun.checklist.diffTitle": "相对已确认的修订",
+    "workflowRun.checklist.diff.added": "新增：{{path}}",
+    "workflowRun.checklist.diff.removed": "移除：{{path}}",
+    "workflowRun.checklist.diff.changed": "变更：{{path}}（{{fields}}）",
+    "workflowRun.checklist.field.mustChange": "必须变更",
+    "workflowRun.checklist.field.description": "说明",
+    "workflowRun.checklist.fieldSeparator": "、",
     "workflowRun.hitl.panelLabel": "需要你的参与",
     "workflowRun.hitl.title": "确认本步理解",
     "workflowRun.hitl.hint": "填写后提交，工作流才会继续。",
@@ -695,7 +771,38 @@ export const workflowRunTranslations = {
       "新版本已发布，但创建运行失败：{{detail}}。可点击下方按钮直接用新版本重试，不会重复发版。",
     "workflowRun.disambiguation.noMatches":
       "未找到可改写的歧义引用，请重新检查。",
+    "workflowRun.staleLocalSkill.repaired":
+      "本地 Skill「{{names}}」的旧引用已自动更新，并发布新版本。",
+    "workflowRun.staleLocalSkill.autoRepairFailed":
+      "自动更新本地 Skill 引用失败：{{detail}}。请在编辑器中更新后再运行。",
+    "workflowRun.staleLocalSkill.coexistingAmbiguity":
+      "工作流同时存在同名 Skill 歧义与旧版本地 Skill 绑定，不会自动修复或弹出消歧弹窗，请在编辑器中统一更新受影响节点后再运行。",
+    "workflowRun.staleLocalSkill.missingCandidate":
+      "工作流仍绑定旧版本地 Skill「{{names}}」，当前没有可用的同名本地 Skill。请在编辑器中更新，或到 Skills 页导入同名本地 Skill 后再运行。",
+    "workflowRun.staleLocalSkill.unavailableCandidate":
+      "工作流仍绑定旧版本地 Skill「{{names}}」，当前同名本地 Skill 不可用。请到 Skills 页修复或重新导入，或在编辑器中替换后再运行。",
+    "workflowRun.staleLocalSkill.editorRequired":
+      "请在编辑器中更新受影响节点后再运行。",
+    "workflowRun.resume.localSkillGuidance":
+      "当前运行冻结了旧的本地 Skill 绑定；即使已重新导入同名本地 Skill 也不会自动切换。请在编辑器中更新该节点后启动新运行。",
+    "workflowRun.resume.localSkillReimportGuidance":
+      "重新导入同名本地 Skill「{{name}}」后即可继续本次运行。",
     "workflowRun.runRequiredName": "请填写运行名称。",
+    "workflowRun.modelRoute": "模型选择记录",
+    "workflowRun.modelRequested": "节点偏好",
+    "workflowRun.route.explicit": "沿用指定模型",
+    "workflowRun.route.retry": "沿用上次尝试的模型",
+    "workflowRun.route.code": "使用 CodeAgent 默认模型",
+    "workflowRun.route.personal": "使用个人默认 Agent",
+    "workflowRun.route.available": "使用其他可用 Agent",
+    "workflowRun.route.notReady": "未安装或不可用",
+    "workflowRun.route.startup": "会话启动失败",
+    "workflowRun.route.model": "原模型不可用",
+    "workflowRun.route.recover":
+      "请先安装或启用允许使用的 Agent，确认已登录且有可用模型，再从失败处继续。",
+    "workflowRun.route.unavailable": "没有可用组合",
+    "workflowRun.allowAgentSwitch": "本次运行允许切换到其他已启用的 Agent",
+    "workflowRun.modelSwitched": "原模型不可用，已切换到 {{agent}} · {{model}}",
     "workflowRun.injectLastFailure": "节点重跑时把上次失败原因告诉智能体",
     "workflowRun.kickoffInput": "启动输入（可选）",
     "workflowRun.kickoffPlaceholder": "例如：审查当前分支的未提交改动",
@@ -717,7 +824,7 @@ export const workflowRunTranslations = {
       "在工作流里给该节点选择一个智能体后发布新版本",
     "workflowRun.errorKind.workflow_model_not_found": "模型不可用",
     "workflowRun.errorHint.workflow_model_not_found":
-      "智能体当前不提供该模型，检查智能体配置或稍后重试",
+      "暂无可用模型。请检查 Agent 登录状态和可用额度，然后续跑。",
     "workflowRun.errorKind.missing_agent_config": "智能体配置缺失",
     "workflowRun.errorHint.missing_agent_config":
       "检查该智能体是否仍然存在并已配置",
@@ -847,9 +954,19 @@ export const workflowRunTranslations = {
     "workflowRun.retry.exhausted_other": "已自动重试 {{count}} 次，仍然失败",
     "workflowRun.retry.abandoned": "运行在等待自动重试时结束，这次重试没有开始",
     "workflowRun.retry.notStarted": "这次自动重试已安排，但没有开始",
+    "workflowRun.retry.bound":
+      "指令可能已发送，不再自动重试。续跑前请核对执行结果。",
     "workflowRun.retry.kindNotRetried": "这类失败不会自动重试",
   },
   "en-US": {
+    "workflowRun.stage.empty": "No nodes",
+    "workflowRun.stage.skipped": "Skipped",
+    "workflowRun.stage.unknown": "Undetermined",
+    "workflowRun.stage.settled": "Settled",
+    "workflowRun.stage.item": "Item",
+    "workflowRun.stage.round": "Round",
+    "workflowRun.stage.root": "Root",
+    "workflowRun.stage.unstarted": "Not started",
     "workflowRun.loopExit.completed": "Loop ended through an exit node",
     "workflowRun.loopView.result": "Loop results",
     "workflowRun.loopView.overview": "Round overview",
@@ -896,9 +1013,13 @@ export const workflowRunTranslations = {
     "workflowRun.archiveCheckpoint": "Pre-rollback checkpoint: {{checkpoint}}",
     "errors.workflow_run_graph_parse": "Failed to parse the workflow graph.",
     "errors.workflow_run_validation": "Workflow run validation failed.",
+    "errors.workflow_executor_required":
+      "Choose an Agent and model for these nodes in the draft, then republish and run: {{nodes}}",
     "errors.workflow_run_input_invalid":
       "Invalid input for start variable '{{variable}}': {{reason}}",
     "workflowRun.localSkillName": "{{name}} (local)",
+    "errors.workflow_local_skill_read_failed":
+      'Could not read the local Skill "{{localSkillName}}" required by node "{{nodeTitle}}". Check the disk or permissions, then retry once the Skill is readable.',
     "errors.workflow_skill_not_found":
       "The skill {{skillId}} required by node '{{nodeTitle}}' is unavailable. Install or restore the skill, then retry.",
     "errors.workflow_skill_ambiguous":
@@ -978,6 +1099,8 @@ export const workflowRunTranslations = {
       "This turn's output changed. Refresh the run and try again.",
     "errors.workflow_node_signal_changed":
       "This turn's completion signal changed. Refresh the run and try again.",
+    "errors.workflow_node_checklist_changed":
+      "The deliverable checklist changed. Refresh the run and try again.",
     "errors.workflow_node_not_diagnosable":
       "AI analysis is only available for a failed agent node.",
     "errors.workflow_debug_stale_preview":
@@ -1218,6 +1341,13 @@ export const workflowRunTranslations = {
       "Conditional branch {{index}}/{{count}}",
     "workflowRun.theater.contextSequential": "Sequential stage",
     "workflowRun.theater.instruction": "Instruction",
+    "workflowRun.theater.expandInstruction": "Expand instruction",
+    "workflowRun.theater.collapseInstruction": "Collapse instruction",
+    "workflowRun.theater.executor": "Executor",
+    "workflowRun.theater.tool": "Tool",
+    "workflowRun.theater.condition": "Condition",
+    "workflowRun.theater.timing": "Time",
+    "workflowRun.theater.duration": "Duration",
     "workflowRun.theater.empty": "This run has no nodes to show.",
     "workflowRun.theater.parallelHint":
       "{{count}} in parallel · {{index}}/{{count}} — drag or pick to switch",
@@ -1230,6 +1360,8 @@ export const workflowRunTranslations = {
     "workflowRun.theater.returnOverviewHint": "Press Esc for Overview",
     "workflowRun.theater.inspectorHint":
       "Use the button in the card's top-right corner to open act details",
+    "workflowRun.theater.inspectorNarrowHint":
+      "Window too narrow for node details; widen the window or close Files/Changes to keep the stage readable",
     "workflowRun.theater.hitlHint":
       "Use the button in the card's top-right corner to open act details",
     "workflowRun.theater.openInspector": "Open node details",
@@ -1369,48 +1501,45 @@ export const workflowRunTranslations = {
     "workflowRun.status.awaiting_input": "Awaiting input",
     "workflowRun.status.retry_waiting": "Waiting to retry",
     "workflowRun.status.failed_handled": "Failure handled",
-    "workflowRun.completeNode.action": "Complete current node",
-    "workflowRun.completeNode.disabledHint":
-      "Wait for the node to finish replying before completing it.",
-    "workflowRun.completeNode.blockedHint":
-      "This turn did not end normally. Continue it or complete it anyway from the step card.",
-    "workflowRun.completeNode.unconfirmedHint":
-      "The opening turn is not confirmed yet; continue the current step or confirm completion from the step card.",
-    "workflowRun.completeNode.userStoppedHint":
-      "You stopped this turn; continue the current step or complete it anyway from the step card.",
-    "workflowRun.completeNode.abnormalHint":
-      "The previous turn ended abnormally; continue the current step or complete it anyway from the step card.",
-    "workflowRun.stepCard.title": "Current step",
-    "workflowRun.stepCard.readyHint":
-      "This turn ended normally. You can complete it.",
+    "workflowRun.stepBar.ready":
+      "This turn is complete and this step can be finished",
+    "workflowRun.stepBar.unconfirmed":
+      "The opening turn ended; confirm to move on, or reply below",
+    "workflowRun.stepBar.agentConfirmation":
+      "The agent marked completion, waiting for you",
+    "workflowRun.stepBar.awaitingAgentSignal":
+      "The agent has not marked this step complete yet",
+    "workflowRun.stepBar.provisional":
+      "This turn is still settling; completing re-checks it",
+    "workflowRun.stepBar.userStopped": "You stopped this turn",
+    "workflowRun.stepBar.abnormal": "The previous turn ended abnormally",
+    "workflowRun.stepBar.blocked": "This turn is not complete",
+    "workflowRun.stepBar.legacy": "This step has no completion snapshot",
+    "workflowRun.stepBar.checklistMissing":
+      "No deliverable checklist has been declared yet",
+    "workflowRun.stepBar.checklistInvalid":
+      "The deliverable checklist cannot be read",
+    "workflowRun.stepBar.checklistUnconfirmed":
+      "The deliverable checklist awaits your confirmation",
+    "workflowRun.stepBar.checklistRejected":
+      "Checklist items did not pass the completion check",
     "workflowRun.stepCard.readyAction": "Complete and continue to: {{next}}",
     "workflowRun.stepCard.readyLastAction": "Complete current step",
     "workflowRun.stepCard.continueChat": "Continue chatting",
-    "workflowRun.stepCard.blockedTitle": "This turn is not complete",
-    "workflowRun.stepCard.blockedHint":
-      "Continue this step, or explicitly accept the current output.",
     "workflowRun.stepCard.unconfirmedTitle": "Waiting for your confirmation",
     "workflowRun.stepCard.unconfirmedReason":
       "The opening turn is not confirmed yet",
     "workflowRun.stepCard.unconfirmedHint":
       "This park came from the workflow's opening turn, so the step is not complete yet. If the agent is waiting for your answer, reply below; you can also continue the current step or confirm completion.",
-    "workflowRun.stepCard.agentConfirmationTitle":
-      "Waiting for your confirmation",
-    "workflowRun.stepCard.agentConfirmationReason":
-      "The agent reported this step as complete",
-    "workflowRun.stepCard.agentConfirmationHint":
-      "Confirming adopts the current output and advances the workflow. If the agent is still waiting for your answer, reply below or continue the current step.",
-    "workflowRun.stepCard.agentSignalTitle":
-      "Waiting for the agent to report completion",
-    "workflowRun.stepCard.agentSignalReason":
-      "This step needs the agent's explicit completion signal, which this turn has not received",
-    "workflowRun.stepCard.agentSignalHint":
-      "Continue the current step, or complete anyway if the output is already complete.",
     "workflowRun.stepCard.confirmAgentAction": "Confirm and complete",
     "workflowRun.stepCard.confirmInitialAction":
       "Confirm and complete: {{next}}",
     "workflowRun.stepCard.confirmInitialLastAction": "Confirm and complete",
     "workflowRun.stepCard.continueStep": "Continue this step",
+    "workflowRun.stepCard.confirmChecklistAction": "Confirm checklist",
+    "workflowRun.stepCard.retryCompleteAction": "Complete again",
+    "workflowRun.nodeSession.loadErrorHint":
+      "The node keeps its current state when the transcript fails to load.",
     "workflowRun.stepCard.forceAction": "Complete anyway (use current output)",
     "workflowRun.stepCard.forceTitle": "Complete this step anyway?",
     "workflowRun.stepCard.forceDescription":
@@ -1427,6 +1556,12 @@ export const workflowRunTranslations = {
       "The turn ended normally, but you have not confirmed this step. Completing it adopts the current output, advances the workflow, and records this confirmation.",
     "workflowRun.stepCard.forceDescriptionUserStopped":
       "You stopped this turn, so its output may be incomplete. Completing it advances the workflow and records the forced completion.",
+    "workflowRun.stepCard.forceDescriptionChecklist":
+      "Completing anyway overrides the checklist checks ({{reasons}}) and records a forced audit in the run history; it does not mark the checklist as confirmed.",
+    "workflowRun.stepCard.forceDescriptionAgentReported":
+      "The turn ended normally and the agent reported completion; only the checklist check currently blocks completion.",
+    "workflowRun.stepCard.forceDescriptionChecklistConfirmed":
+      "Completing anyway still runs the live check of the currently confirmed checklist; if the forced completion overrides a blocker, the run history records the reasons actually overridden. The checklist's confirmation status stays unchanged.",
     "workflowRun.stepCard.forceConfirm": "Complete anyway",
     "workflowRun.stepCard.pausedBadge": "Paused",
     "workflowRun.stepCard.waitingBadge": "Awaiting input",
@@ -1470,6 +1605,14 @@ export const workflowRunTranslations = {
       "Completion check: a declared file is missing",
     "workflowRun.stepCard.abnormalReason.file_unchanged":
       "Completion check: a declared file is unchanged",
+    "workflowRun.stepCard.abnormalReason.checklist_missing":
+      "Runtime checklist: not declared yet",
+    "workflowRun.stepCard.abnormalReason.checklist_confirmation_pending":
+      "Runtime checklist: waiting for your confirmation",
+    "workflowRun.stepCard.abnormalReason.checklist_item_missing":
+      "Runtime checklist: a deliverable is missing",
+    "workflowRun.stepCard.abnormalReason.checklist_item_unchanged":
+      "Runtime checklist: a deliverable is unchanged",
     "workflowRun.stepCard.provisional":
       "This turn is still settling; completing re-checks it and reports a reason if it has not finished.",
     "workflowRun.stepCard.warning.empty_output":
@@ -1492,13 +1635,18 @@ export const workflowRunTranslations = {
       "Please continue the current step. {{reason}}\nOnly complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
     "workflowRun.stepCard.continueUserStoppedPrompt":
       "Please continue the current step. I stopped the previous turn myself; this was not a system failure — you stopped this turn.\nOnly complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
+    "workflowRun.stepCard.continueChecklistMissingPrompt":
+      "Please continue the current step. This step requires a runtime deliverable checklist, but you have not declared one through the host tool yet, or the saved checklist cannot be read. Declare this step's deliverables with the host's checklist tool first, then continue.\nOnly complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
+    "workflowRun.stepCard.continueChecklistRejectedPrompt":
+      "Please continue the current step. The last completion was rejected: {{reason}}\nFix the deliverables as described above and continue; only complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
+    "workflowRun.stepCard.continueAgentReportedPrompt":
+      "Please continue the current step. You reported completion, but I have not confirmed it and need you to keep working on this step.\nOnly complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
+    "workflowRun.stepCard.continueAwaitingSignalPrompt":
+      "Please continue the current step. The previous turn has ended, but you have not reported this step as complete.\nOnly complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
     "workflowRun.stepCard.continueReadyPrompt":
       "Please continue the conversation for now and do not finish this step. I will confirm completion in the workflow view after adding what is needed.",
     "workflowRun.stepCard.continueUnconfirmedPrompt":
       "Please continue the current step. The opening turn is not confirmed yet: it has ended, but I have not confirmed this step; if you still need information from me, ask for it directly. Only finish this step and do not run later nodes; tell me the result and I will confirm completion in the workflow view.",
-    "workflowRun.stepCard.legacyTitle": "This step has no completion snapshot",
-    "workflowRun.stepCard.legacyHint":
-      "A node parked before snapshots existed recorded nothing about its turn. Completing reads the session history and applies the same gate: an unfinished turn comes back with its reason unless you force the completion.",
     "workflowRun.stepCard.legacyAction": "Complete current step",
     "workflowRun.stepCard.blocker.turn_stopped":
       "Stopped: generation was interrupted.",
@@ -1518,8 +1666,50 @@ export const workflowRunTranslations = {
       "Missing file: {{path}} does not exist.",
     "workflowRun.stepCard.blocker.file_unchanged":
       "File unchanged: {{path}} is identical to the baseline from when the node started.",
+    "workflowRun.stepCard.blocker.checklist_missing":
+      "Runtime checklist: no valid checklist is declared yet.",
+    "workflowRun.stepCard.blocker.checklist_confirmation_pending":
+      "Runtime checklist: the current revision is not confirmed yet.",
+    "workflowRun.stepCard.blocker.checklist_item_missing":
+      "Runtime checklist: {{path}} is missing.",
+    "workflowRun.stepCard.blocker.checklist_item_unchanged":
+      "Runtime checklist: {{path}} is identical to the baseline from when the node started.",
     "workflowRun.stepCard.completionRejectedTitle":
       "The last completion was rejected",
+    "workflowRun.checklist.title": "Deliverable checklist",
+    "workflowRun.checklist.status.missing": "Not declared",
+    "workflowRun.checklist.status.invalid": "Corrupt",
+    "workflowRun.checklist.status.unconfirmed": "Unconfirmed",
+    "workflowRun.checklist.status.confirmed": "Confirmed",
+    "workflowRun.checklist.revision": "Revision {{revision}}",
+    "workflowRun.checklist.confirmedAt": "Confirmed at {{time}}",
+    "workflowRun.checklist.missingHint":
+      "Waiting for the agent to declare a deliverable checklist in this or a later turn; you can also continue this step or force completion.",
+    "workflowRun.checklist.invalidHint":
+      "The stored checklist cannot be parsed and is treated as undeclared; the agent must declare it again.",
+    "workflowRun.checklist.unconfirmedHint":
+      "Confirm the checklist before this step is accepted against it; a later agent revision needs a new confirmation.",
+    "workflowRun.checklist.staleConfirmation":
+      "The checklist was revised after it was confirmed; confirm the current revision again.",
+    "workflowRun.checklist.corruptConfirmation":
+      "The stored confirmation is not valid; confirm the current checklist again.",
+    "workflowRun.checklist.mustChange": "Must change",
+    "workflowRun.checklist.undecidable":
+      "Cannot verify change (undecidable baseline)",
+    "workflowRun.checklist.source": "Declaration source",
+    "workflowRun.checklist.sourceDeclarationId": "Declaration ID",
+    "workflowRun.checklist.sourceAttempt": "Attempt",
+    "workflowRun.checklist.sourceTurn": "Turn",
+    "workflowRun.checklist.sourceTurnValue": "{{userSeq}} → {{endedSeq}}",
+    "workflowRun.checklist.sourceDeclaredAt": "Declared at",
+    "workflowRun.checklist.sourceDigest": "Digest",
+    "workflowRun.checklist.diffTitle": "Changes since the confirmed revision",
+    "workflowRun.checklist.diff.added": "Added: {{path}}",
+    "workflowRun.checklist.diff.removed": "Removed: {{path}}",
+    "workflowRun.checklist.diff.changed": "Changed: {{path}} ({{fields}})",
+    "workflowRun.checklist.field.mustChange": "Must change",
+    "workflowRun.checklist.field.description": "Description",
+    "workflowRun.checklist.fieldSeparator": ", ",
     "workflowRun.hitl.panelLabel": "Your input is required",
     "workflowRun.hitl.title": "Confirm this step",
     "workflowRun.hitl.hint": "Submit to continue the workflow.",
@@ -1605,7 +1795,40 @@ export const workflowRunTranslations = {
       "The new version was published, but creating the run failed: {{detail}}. Retry below with the new version without publishing again.",
     "workflowRun.disambiguation.noMatches":
       "No matching ambiguous references were found. Re-check to refresh.",
+    "workflowRun.staleLocalSkill.repaired":
+      "Updated stale local Skill references ({{names}}) and published a new version.",
+    "workflowRun.staleLocalSkill.autoRepairFailed":
+      "Failed to update stale local Skill references automatically: {{detail}}. Open the editor to update them, then run again.",
+    "workflowRun.staleLocalSkill.coexistingAmbiguity":
+      "The workflow contains both same-named Skill ambiguity and stale local Skill bindings. It will not auto-repair or open the disambiguation dialog; update the affected nodes in the editor, then run again.",
+    "workflowRun.staleLocalSkill.missingCandidate":
+      "The workflow still binds an old version of the local Skill ({{names}}), and no usable same-named local Skill exists. Update it in the editor, or import a same-named local Skill on the Skills page, then run again.",
+    "workflowRun.staleLocalSkill.unavailableCandidate":
+      "The workflow still binds an old version of the local Skill ({{names}}), and the same-named local Skill is unavailable. Repair or re-import it on the Skills page, or replace it in the editor, then run again.",
+    "workflowRun.staleLocalSkill.editorRequired":
+      "Open the editor to update the affected nodes, then run again.",
+    "workflowRun.resume.localSkillGuidance":
+      "This run is frozen on the old local Skill binding, so re-importing a same-named local Skill does not switch it automatically. Update the node in the editor, then start a new run.",
+    "workflowRun.resume.localSkillReimportGuidance":
+      'Re-import the same-named local Skill "{{name}}" to continue this run.',
     "workflowRun.runRequiredName": "Enter a run name.",
+    "workflowRun.modelRoute": "Model selection",
+    "workflowRun.modelRequested": "Requested",
+    "workflowRun.route.explicit": "Used requested model",
+    "workflowRun.route.retry": "Kept the previous binding",
+    "workflowRun.route.code": "Used CodeAgent default",
+    "workflowRun.route.personal": "Used personal default agent",
+    "workflowRun.route.available": "Used another available agent",
+    "workflowRun.route.notReady": "Not installed or unavailable",
+    "workflowRun.route.startup": "Session startup failed",
+    "workflowRun.route.model": "Requested model unavailable",
+    "workflowRun.route.recover":
+      "Install or enable an allowed agent, check sign-in and model availability, then resume from the failed step.",
+    "workflowRun.route.unavailable": "No available combination",
+    "workflowRun.allowAgentSwitch":
+      "Allow switching to other enabled agents for this run",
+    "workflowRun.modelSwitched":
+      "Model unavailable. Switched to {{agent}} · {{model}}",
     "workflowRun.injectLastFailure":
       "Tell the agent why the previous attempt failed when a step runs again",
     "workflowRun.kickoffInput": "Kickoff input (optional)",
@@ -1630,7 +1853,7 @@ export const workflowRunTranslations = {
       "Pick an agent for this node and publish a new version",
     "workflowRun.errorKind.workflow_model_not_found": "Model not available",
     "workflowRun.errorHint.workflow_model_not_found":
-      "The agent does not advertise this model; check the agent config or retry later",
+      "No model available. Check agent sign-in and quota, then resume.",
     "workflowRun.errorKind.missing_agent_config": "Agent configuration missing",
     "workflowRun.errorHint.missing_agent_config":
       "Check that the agent still exists and is configured",
@@ -1780,6 +2003,8 @@ export const workflowRunTranslations = {
       "The run ended while this node was waiting to retry, so the retry never started",
     "workflowRun.retry.notStarted":
       "This automatic retry was scheduled but never started",
+    "workflowRun.retry.bound":
+      "The prompt may have been sent. Automatic retries stopped. Check the result before resuming.",
     "workflowRun.retry.kindNotRetried":
       "This kind of failure is not retried automatically",
   },

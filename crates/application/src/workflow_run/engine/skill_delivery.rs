@@ -81,6 +81,11 @@ pub struct WorkflowRunPayload {
     /// agent-behaviour failure. Older payloads without this key deserialize as on.
     #[serde(default = "default_inject_last_failure")]
     pub inject_last_failure: bool,
+    /// Preferred local Agent at run creation, absent on older runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_agent_switch: Option<bool>,
     /// Writers whose committed projections a run-local debug edit retired while the run was
     /// already terminal. The terminal projection stays as the run ended; the entry point that
     /// next makes the run schedulable withdraws them before dispatching (see
@@ -181,6 +186,8 @@ impl WorkflowRunPayload {
             iteration_ledger: BTreeMap::new(),
             iteration_condition_decisions: BTreeMap::new(),
             inject_last_failure: true,
+            allow_agent_switch: None,
+            preferred_agent: None,
             debug_parked_withdrawals: Default::default(),
         }
     }
@@ -201,8 +208,17 @@ impl WorkflowRunPayload {
             iteration_ledger: BTreeMap::new(),
             iteration_condition_decisions: BTreeMap::new(),
             inject_last_failure: true,
+            allow_agent_switch: None,
+            preferred_agent: None,
             debug_parked_withdrawals: Default::default(),
         }
+    }
+
+    /// Keeps personal routing preferences out of the published graph.
+    pub fn with_preferred_agent(mut self, agent: Option<String>, allow: Option<bool>) -> Self {
+        self.allow_agent_switch = allow;
+        self.preferred_agent = agent;
+        self
     }
 
     /// Sets whether a later attempt of a failed node should see the previous failure in its prompt.

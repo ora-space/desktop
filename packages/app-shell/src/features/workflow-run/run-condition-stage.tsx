@@ -1,4 +1,6 @@
 import { useTranslation } from "react-i18next";
+import { IconCheck } from "@tabler/icons-react";
+import { cn } from "@ora/ui";
 import { resolveConditionCases } from "@ora/workflow-mock";
 import type {
   GraphWorkflowNodeState,
@@ -9,6 +11,10 @@ import {
   createWorkflowSummaryLabels,
 } from "../workflow-node-chrome";
 import { RunSelectableText } from "./run-text";
+
+const CONDITION_SECTION_CLASS =
+  "rounded-[var(--wf-radius-card)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-inset)]/70 px-4 py-3";
+const CONDITION_LABEL_CLASS = "text-[11.5px] font-medium text-muted-foreground";
 
 /** Conditions route execution; their scheduler decisions are not Agent output or instructions. */
 export function RunConditionStage({
@@ -25,67 +31,82 @@ export function RunConditionStage({
   const selected =
     state.status === "succeeded" ? state.selectedBranchId : undefined;
   return (
-    <div className="mt-5 space-y-3">
-      <section className="rounded-xl border border-border/80 bg-muted/30 px-4 py-3">
-        <h3 className="text-xs text-muted-foreground">
+    <div className="space-y-3">
+      <section className={CONDITION_SECTION_CLASS}>
+        <h3 className={CONDITION_LABEL_CLASS}>
           {t("workflowRun.conditionView.conditions")}
         </h3>
-        <ol className="mt-2 space-y-3 text-sm">
-          {cases.map((branch, index) => (
-            <li
-              key={branch.id}
-              className={
-                selected === branch.id
-                  ? "rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-2"
-                  : undefined
-              }
-            >
-              <span className="text-xs font-semibold">
-                {index === 0 ? "IF" : "ELSE IF"} · {branch.id}
-                {selected === branch.id && (
-                  <span className="ml-2 text-emerald-700">
-                    {t("workflowRun.conditionView.matched")}
+        <ol className="mt-2.5 space-y-2 text-[13px]">
+          {cases.map((branch, index) => {
+            const matched = selected === branch.id;
+            return (
+              <li
+                key={branch.id}
+                className={cn(
+                  "rounded-[var(--wf-radius-control)] border px-3 py-2.5 transition-colors",
+                  matched
+                    ? "border-emerald-500/40 bg-emerald-500/10"
+                    : "border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-card)]/75",
+                )}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-foreground">
+                    {index === 0 ? "IF" : "ELSE IF"} · {branch.id}
                   </span>
-                )}
-              </span>
-              <RunSelectableText className="mt-1 whitespace-pre-wrap break-words text-foreground/90">
-                {conditionBranchesSummary(
-                  { ...data, cases: [branch], conditionCases: [branch] },
-                  labels,
-                  locale,
-                )}
-              </RunSelectableText>
-            </li>
-          ))}
+                  {matched && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                      <IconCheck className="size-3" aria-hidden="true" />
+                      {t("workflowRun.conditionView.matched")}
+                    </span>
+                  )}
+                </div>
+                <RunSelectableText className="mt-1 whitespace-pre-wrap break-words font-mono text-xs leading-5 text-foreground/90">
+                  {conditionBranchesSummary(
+                    { ...data, cases: [branch], conditionCases: [branch] },
+                    labels,
+                    locale,
+                  )}
+                </RunSelectableText>
+              </li>
+            );
+          })}
           {cases.length === 0 && (
-            <li>
-              <RunSelectableText>{data.condition ?? "—"}</RunSelectableText>
+            <li className="rounded-[var(--wf-radius-control)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-card)]/75 px-3 py-2.5">
+              <RunSelectableText className="font-mono text-xs">
+                {data.condition ?? "—"}
+              </RunSelectableText>
             </li>
           )}
           <li
-            className={
+            className={cn(
+              "rounded-[var(--wf-radius-control)] border px-3 py-2.5 transition-colors",
               selected === "else"
-                ? "rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-2"
-                : undefined
-            }
-          >
-            <span className="text-xs font-semibold">ELSE</span>
-            {selected === "else" && (
-              <span className="ml-2 text-xs text-emerald-700">
-                {t("workflowRun.conditionView.matched")}
-              </span>
+                ? "border-emerald-500/40 bg-emerald-500/10"
+                : "border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-card)]/75",
             )}
-            <p className="mt-1 text-muted-foreground">
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-foreground">
+                ELSE
+              </span>
+              {selected === "else" && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                  <IconCheck className="size-3" aria-hidden="true" />
+                  {t("workflowRun.conditionView.matched")}
+                </span>
+              )}
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">
               {t("workflowRun.conditionView.else")}
             </p>
           </li>
         </ol>
       </section>
-      <section className="rounded-xl border border-border/80 bg-muted/30 px-4 py-3">
-        <h3 className="text-xs text-muted-foreground">
+      <section className={CONDITION_SECTION_CLASS}>
+        <h3 className={CONDITION_LABEL_CLASS}>
           {t("workflowRun.conditionView.result")}
         </h3>
-        <p className="mt-2 text-sm text-muted-foreground">
+        <p className="mt-1.5 text-[13px] font-medium text-foreground/90">
           {selected !== undefined
             ? t("workflowRun.conditionView.selected", {
                 branch: selected === "else" ? "ELSE" : selected,
@@ -103,7 +124,7 @@ export function RunConditionStage({
               )}
         </p>
         {state.errorMessage && (
-          <RunSelectableText className="mt-2 text-sm text-destructive">
+          <RunSelectableText className="mt-2 rounded-[var(--wf-radius-control)] border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
             {state.errorMessage}
           </RunSelectableText>
         )}

@@ -51,10 +51,21 @@ export const workflowRunInputInvalidParamsSchema = z.object({
     reason: z.string()
 });
 
+export const workflowExecutorRequiredParamsSchema = z.object({
+    nodes: z.array(z.string())
+});
+
 export const workflowSkillNotFoundParamsSchema = z.object({
     nodeId: z.string(),
     nodeTitle: z.string(),
-    skillId: z.string()
+    skillId: z.string(),
+    localSkillName: z.string().optional()
+});
+
+export const workflowLocalSkillReadFailedParamsSchema = z.object({
+    nodeId: z.string(),
+    nodeTitle: z.string(),
+    localSkillName: z.string()
 });
 
 export const workflowSkillAmbiguousParamsSchema = z.object({
@@ -103,6 +114,14 @@ export const workflowNodeSignalChangedParamsSchema = z.object({
     nodeId: z.string(),
     expected: z.string().nullable(),
     actual: z.string().nullable()
+});
+
+export const workflowNodeChecklistChangedParamsSchema = z.object({
+    nodeId: z.string(),
+    expectedRevision: z.number(),
+    expectedDigest: z.string(),
+    actualRevision: z.number().nullable(),
+    actualDigest: z.string().nullable()
 });
 
 export const openLocationTargetSchema = z.union([z.literal("explorer"), z.literal("terminal"), z.literal("vscode")]);
@@ -198,7 +217,7 @@ export const workflowDebugTargetRejectedParamsSchema = z.object({
     reason: z.string()
 });
 
-export const workflowNodeCompletionBlockerKindSchema = z.union([z.literal("turn_stopped"), z.literal("turn_truncated"), z.literal("turn_refused"), z.literal("turn_unknown"), z.literal("turn_unconfirmed"), z.literal("agent_signal_pending"), z.literal("agent_confirmation_pending"), z.literal("task_verdict_failed"), z.literal("task_verdict_missing"), z.literal("task_verdict_expired"), z.literal("structured_invalid"), z.literal("output_missing"), z.literal("file_missing"), z.literal("file_unchanged")]);
+export const workflowNodeCompletionBlockerKindSchema = z.union([z.literal("turn_stopped"), z.literal("turn_truncated"), z.literal("turn_refused"), z.literal("turn_unknown"), z.literal("turn_unconfirmed"), z.literal("agent_signal_pending"), z.literal("agent_confirmation_pending"), z.literal("task_verdict_failed"), z.literal("task_verdict_missing"), z.literal("task_verdict_expired"), z.literal("structured_invalid"), z.literal("output_missing"), z.literal("file_missing"), z.literal("file_unchanged"), z.literal("checklist_missing"), z.literal("checklist_confirmation_pending"), z.literal("checklist_item_missing"), z.literal("checklist_item_unchanged")]);
 
 export const workflowNodeCompletionBlockerParamsSchema = z.object({
     path: z.string().optional()
@@ -458,6 +477,9 @@ export const publicErrorSchema = z.union([z.object({
         "code": z.literal("session_stopped"),
         "params": emptyErrorParamsSchema
     }), z.object({
+        "code": z.literal("prompt_cancelled"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
         "code": z.literal("session_load_unsupported"),
         "params": emptyErrorParamsSchema
     }), z.object({
@@ -468,6 +490,15 @@ export const publicErrorSchema = z.union([z.object({
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("session_agent_unchanged"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("session_branch_not_allowed"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("session_branch_message_unchanged"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("session_branch_transcript_too_large"),
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("permission_request_not_pending"),
@@ -695,8 +726,14 @@ export const publicErrorSchema = z.union([z.object({
         "code": z.literal("workflow_run_input_invalid"),
         "params": workflowRunInputInvalidParamsSchema
     }), z.object({
+        "code": z.literal("workflow_executor_required"),
+        "params": workflowExecutorRequiredParamsSchema
+    }), z.object({
         "code": z.literal("workflow_skill_not_found"),
         "params": workflowSkillNotFoundParamsSchema
+    }), z.object({
+        "code": z.literal("workflow_local_skill_read_failed"),
+        "params": workflowLocalSkillReadFailedParamsSchema
     }), z.object({
         "code": z.literal("workflow_skill_ambiguous"),
         "params": workflowSkillAmbiguousParamsSchema
@@ -760,6 +797,9 @@ export const publicErrorSchema = z.union([z.object({
     }), z.object({
         "code": z.literal("workflow_node_signal_changed"),
         "params": workflowNodeSignalChangedParamsSchema
+    }), z.object({
+        "code": z.literal("workflow_node_checklist_changed"),
+        "params": workflowNodeChecklistChangedParamsSchema
     }), z.object({
         "code": z.literal("workflow_debug_stale_preview"),
         "params": emptyErrorParamsSchema
@@ -999,6 +1039,9 @@ export const contractErrorSchema = z.object({
         "code": z.literal("session_stopped"),
         "params": emptyErrorParamsSchema
     }), z.object({
+        "code": z.literal("prompt_cancelled"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
         "code": z.literal("session_load_unsupported"),
         "params": emptyErrorParamsSchema
     }), z.object({
@@ -1009,6 +1052,15 @@ export const contractErrorSchema = z.object({
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("session_agent_unchanged"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("session_branch_not_allowed"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("session_branch_message_unchanged"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("session_branch_transcript_too_large"),
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("permission_request_not_pending"),
@@ -1236,8 +1288,14 @@ export const contractErrorSchema = z.object({
         "code": z.literal("workflow_run_input_invalid"),
         "params": workflowRunInputInvalidParamsSchema
     }), z.object({
+        "code": z.literal("workflow_executor_required"),
+        "params": workflowExecutorRequiredParamsSchema
+    }), z.object({
         "code": z.literal("workflow_skill_not_found"),
         "params": workflowSkillNotFoundParamsSchema
+    }), z.object({
+        "code": z.literal("workflow_local_skill_read_failed"),
+        "params": workflowLocalSkillReadFailedParamsSchema
     }), z.object({
         "code": z.literal("workflow_skill_ambiguous"),
         "params": workflowSkillAmbiguousParamsSchema
@@ -1301,6 +1359,9 @@ export const contractErrorSchema = z.object({
     }), z.object({
         "code": z.literal("workflow_node_signal_changed"),
         "params": workflowNodeSignalChangedParamsSchema
+    }), z.object({
+        "code": z.literal("workflow_node_checklist_changed"),
+        "params": workflowNodeChecklistChangedParamsSchema
     }), z.object({
         "code": z.literal("workflow_debug_stale_preview"),
         "params": emptyErrorParamsSchema

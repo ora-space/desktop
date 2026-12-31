@@ -2,10 +2,14 @@
 
 #[path = "discovery_tests.rs"]
 mod discovery_tests;
+#[path = "prompt_policy_tests/load_follower_pause.rs"]
+mod load_follower_pause;
 #[path = "prompt_policy_tests/pending_tool_liveness.rs"]
 mod pending_tool_liveness;
 #[path = "plugin_replacement_tests.rs"]
 mod plugin_replacement_tests;
+#[path = "prompt_policy_tests/prompt_output_overflow.rs"]
+mod prompt_output_overflow;
 #[path = "prompt_policy_tests/restore_replay.rs"]
 mod restore_replay;
 #[path = "skill_catalog_runtime_tests.rs"]
@@ -176,6 +180,14 @@ impl Fixture {
 
     /// Composes the production peer, generation router, and actors over controlled pipes.
     async fn with_load_support(load_session_supported: bool) -> Self {
+        Self::with_router_gate(load_session_supported, None).await
+    }
+
+    /// Hold demultiplexing until the reader has published the accepted prefix.
+    async fn with_router_gate(
+        load_session_supported: bool,
+        gate: Option<oneshot::Receiver<usize>>,
+    ) -> Self {
         let directory = TempDir::new().unwrap();
         let entrypoint = directory.path().join("agent.ts");
         std::fs::write(&entrypoint, "").unwrap();
@@ -192,7 +204,7 @@ impl Fixture {
         tokio::spawn(fake_agent(agent_reader, agent_writer, input, sent, exited));
         let (_level, level) = watch::channel(ora_logging::LogLevel::Info);
         let (_redactions, redactions) = watch::channel(Redactions::default());
-        let (plugin, mut notifications) = PluginRuntime::launch(
+        let (plugin, notifications) = PluginRuntime::launch(
             &spawner,
             PluginRuntimeConfig {
                 plugin_id: "official/test.agent".to_string(),
@@ -217,17 +229,15 @@ impl Fixture {
         )
         .await
         .unwrap();
-        let (messages, inbound) = mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            while let Some(notification) = notifications.recv().await {
-                if messages.send(Ok(notification.params)).is_err() {
-                    break;
-                }
-            }
-        });
-        let (client, inbound) =
-            AcpPeer::spawn(inbound, PluginAcpTransport::new(plugin.clone())).into_parts();
+        drop(notifications);
+        let (messages, budget) = crate::plugin_agent::claim_acp(&plugin).await.unwrap();
+        let (client, inbound) = AcpPeer::spawn(
+            messages,
+            PluginAcpTransport::new(plugin.clone(), budget.clone()),
+        )
+        .into_parts();
         let connection = RuntimeConnection {
+            budget: Some(budget.clone()),
             client: client.clone(),
             runtime: plugin.clone(),
             generation: 1,
@@ -271,6 +281,7 @@ impl Fixture {
         let process_plugin = plugin.clone();
         let routed = tokio::spawn(async move {
             let mut process = startup::SharedProcess {
+                budget: Some(budget),
                 process: AgentProcess {
                     plugin_id,
                     runtime: process_plugin,
@@ -286,6 +297,19 @@ impl Fixture {
                 delete_session_supported: false,
                 additional_directories_supported: false,
             };
+            if let Some(gate) = gate {
+                let prefix = gate.await.unwrap();
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    while process.inbound.len() < prefix {
+                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                    }
+                })
+                .await
+                .expect("reader did not publish the expected prefix");
+                if !shutdown_receiver.is_empty() {
+                    process.process.runtime.stop_admission();
+                }
+            }
             run_process_generation(&mut process, &routes, &mut shutdown_receiver).await;
             active_generation.store(0, Ordering::Release);
             routes.fail_generation(1, runtime_unavailable_because("fake provider disconnected"));
@@ -333,19 +357,41 @@ impl Fixture {
         id: &str,
         title_acquisition: crate::TitleAcquisition,
     ) {
+        let channel = self.supervisor.open_session_channel(id, id).unwrap();
+        self.add_session_with_channel(id, title_acquisition, channel);
+    }
+
+    /// Starts a fixture actor with the provider state left by setup.
+    fn add_session_with_channel(
+        &self,
+        id: &str,
+        title_acquisition: crate::TitleAcquisition,
+        channel: crate::routing::SessionChannel,
+    ) {
+        self.add_session_with_setup(id, title_acquisition, channel, NoSessionMcp::default());
+    }
+
+    /// Allow one parked actor to observe a changing Desired MCP revision.
+    fn add_session_with_setup(
+        &self,
+        id: &str,
+        title_acquisition: crate::TitleAcquisition,
+        channel: crate::routing::SessionChannel,
+        session_mcp: NoSessionMcp,
+    ) {
         let session = self.seed_session(id);
         let recorder = self.manager.open_recorder(&session).unwrap().recorder;
-        let channel = self.supervisor.open_session_channel(id, id).unwrap();
         self.manager
             .insert_actor(
                 session,
                 ActorSetup {
-                    session_mcp: NoSessionMcp::default(),
+                    session_mcp,
                     cwd: self._directory.path().to_path_buf(),
                     connection: self.supervisor.clone(),
                     channel: Some(channel),
                     recorder,
                     handoff: crate::HandoffDebt::Settled,
+                    prompt_accepted: false,
                     title_acquisition,
                     live_mcp: LiveMcpState::Active(crate::SessionMcpRevision::default()),
                     config_options: Vec::new(),
@@ -460,6 +506,7 @@ fn check_replaced_supervisor_channel(load_session_supported: bool) {
                     channel: Some(channel),
                     recorder,
                     handoff: crate::HandoffDebt::Settled,
+                    prompt_accepted: false,
                     title_acquisition: crate::TitleAcquisition::disabled(),
                     live_mcp: LiveMcpState::Active(crate::SessionMcpRevision::for_generation(
                         /*generation*/ 1,
@@ -625,9 +672,14 @@ pub(super) async fn opened_with_turn_id(
         other => panic!("expected the session's options first, got {other:?}"),
     }
     match stream.recv().await {
-        Some(Ok(PromptSessionEvent::TurnStarted { turn_id })) => (stream, turn_id),
+        Some(Ok(PromptSessionEvent::TurnStarted { .. })) => {}
         other => panic!("expected TurnStarted after options, got {other:?}"),
     }
+    let (stream, turn_id) = match stream.recv().await {
+        Some(Ok(PromptSessionEvent::PromptAccepted { turn_id, .. })) => (stream, turn_id),
+        other => panic!("expected PromptAccepted after TurnStarted, got {other:?}"),
+    };
+    (stream, turn_id)
 }
 
 /// Takes the options and turn identity every prompt stream of a session with a provider starts with.
@@ -1281,7 +1333,7 @@ fn wait_uses_the_routed_arrival_time_even_when_processed_after_the_deadline() {
             .routes
             .route_event(crate::routing::SessionEvent::Update(
                 SessionNotification::new("waiting", update),
-                arrived,
+                arrived.into(),
             ))
             .unwrap();
         tokio::time::advance(Duration::from_secs(10)).await;
@@ -1309,6 +1361,7 @@ fn wait_uses_the_routed_arrival_time_even_when_processed_after_the_deadline() {
 /// Queue an inert permission in the fixture's in-memory route without yielding to its actor.
 fn queue_fixture_permission(fixture: &Fixture) {
     let request = ora_acp::PermissionRequest {
+        credit: None,
         request_id: serde_json::from_value(json!("pending")).unwrap(),
         request: serde_json::from_value(json!({
             "sessionId":"waiting","toolCall":{"toolCallId":"fixture"},
@@ -1422,6 +1475,7 @@ fn renewed_wait_settles_a_ready_terminal_before_deferred_work() {
         tokio::time::advance(Duration::from_secs(1799)).await;
         let terminal = crate::routing::tests::session_response("waiting").await;
         let request = ora_acp::PermissionRequest {
+            credit: None,
             request_id: serde_json::from_value(json!("inert")).unwrap(),
             request: serde_json::from_value(
                 json!({"sessionId":"waiting","toolCall":{"toolCallId":"fixture"},"options":[]}),
@@ -2780,6 +2834,7 @@ fn subagent_frames_stop_renewing_once_the_parent_delegation_completed() {
 }
 
 mod restored_sessions {
+    mod branch_tests;
     mod command_catalog_tests;
     mod command_limit_tests;
     mod follower_retry_tests;
@@ -2787,6 +2842,7 @@ mod restored_sessions {
     mod rebuilt_binding_tests;
     mod send_failure_tests;
     mod set_config_tests;
+    mod settlement_queue_tests;
     mod setup_options_tests;
     use super::*;
     use pretty_assertions::assert_eq;
@@ -2870,9 +2926,13 @@ mod restored_sessions {
                     }
                 }
             });
-            let (client, inbound) =
-                AcpPeer::spawn(inbound, PluginAcpTransport::new(plugin.clone())).into_parts();
+            let (client, inbound) = AcpPeer::spawn(
+                inbound,
+                PluginAcpTransport::new(plugin.clone(), Default::default()),
+            )
+            .into_parts();
             let connection = RuntimeConnection {
+                budget: None,
                 client: client.clone(),
                 runtime: plugin.clone(),
                 generation: 1,
@@ -2916,6 +2976,7 @@ mod restored_sessions {
             let process_plugin = plugin.clone();
             let routed = tokio::spawn(async move {
                 let mut process = startup::SharedProcess {
+                    budget: None,
                     process: AgentProcess {
                         plugin_id,
                         runtime: process_plugin,
@@ -3041,6 +3102,7 @@ mod restored_sessions {
                         channel,
                         recorder,
                         handoff: crate::HandoffDebt::Settled,
+                        prompt_accepted: false,
                         title_acquisition,
                         live_mcp,
                         config_options: Vec::new(),

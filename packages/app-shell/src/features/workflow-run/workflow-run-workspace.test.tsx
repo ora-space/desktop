@@ -1,4 +1,5 @@
 import { RemoteContractError } from "@ora/contracts";
+import { toast } from "@ora/ui";
 import {
   PREVIEW_WITH_SCRIPTS,
   scriptConfirmationRequired,
@@ -9,6 +10,8 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatStore } from "@ora/chat";
 import { diffKeys } from "../../state/data/diff";
+import { useComposerInputStore } from "../../state/stores/composer-input-store";
+import { useReviewStore } from "../../state/stores/review-store";
 import { workspaceStatusKeys } from "../../state/data/workspace-status";
 import { workflowRunKeys } from "../../state/data/workflow-runs";
 import { PlatformProvider } from "../../platform";
@@ -86,16 +89,20 @@ vi.mock("../diff/task-diff-view", () => ({
 
 vi.mock("../files/workspace-review-files-panel", () => ({
   WorkspaceReviewFilesPanel: ({
+    fileRequest,
     projectId,
     taskId,
     toolbar,
   }: {
     projectId: string;
     taskId?: string;
+    fileRequest?: { path: string; line?: number; endLine?: number };
     toolbar?: ReactNode;
   }) => (
     <section
       aria-label="Files panel"
+      data-requested-path={fileRequest?.path}
+      data-range={fileRequest && `${fileRequest.line}-${fileRequest.endLine}`}
       data-project-id={projectId}
       data-task-id={taskId ?? ""}
     >
@@ -197,6 +204,8 @@ function seedRun(graph = GRAPH) {
 
 describe("WorkflowRunWorkspace", () => {
   beforeEach(() => {
+    useComposerInputStore.getState().reset();
+    useReviewStore.setState({ byContext: {} });
     useRollbackRecoveryStore.setState({ recoveries: {} });
     useWorkspaceSelectionStore.setState({
       selection: {
@@ -1052,7 +1061,13 @@ describe("WorkflowRunWorkspace", () => {
     runtime.dispose();
   });
 
-  it("opens TaskDiffView with the edited path when clicking a file in node conversation TurnDiffSummary", async () => {
+  async function openNodeConversation(
+    interactive: boolean,
+    options: {
+      checkout?: "isolated" | "task" | "failed";
+      cwd?: Promise<string>;
+    } = {},
+  ) {
     const graphWithAgent = JSON.stringify({
       nodes: [
         {
@@ -1071,6 +1086,7 @@ describe("WorkflowRunWorkspace", () => {
             description: "",
             agentId: "claude-code",
             prompt: "edit file",
+            agentConfig: { interactive },
           },
         },
       ],
@@ -1080,9 +1096,30 @@ describe("WorkflowRunWorkspace", () => {
     });
     const state = seedRun(graphWithAgent);
     state.workflowRuns[0].status = "running";
+    state.workspaces.push({
+      id: "workspace-run-1",
+      projectId: "p1",
+      kind: options.checkout ? "isolated" : "main",
+      lifecycle: "active",
+      directory: { kind: "present", git: "repository" },
+    });
+    if (options.checkout === "task")
+      state.tasks.push({
+        id: "task-1",
+        projectId: "p1",
+        workspaceId: "workspace-run-1",
+        title: "Task",
+      });
     const baseHandlers = createFixtureHandlers(state);
     const clientHandlers: TestHandlers = {
       ...baseHandlers,
+      ...(options.checkout === "failed"
+        ? {
+            listTasks: async () => {
+              throw new Error("tasks unavailable");
+            },
+          }
+        : {}),
       listAgents: async () => ({ agents: [] }),
       getWorkflowRun: async (req) => {
         const base = await baseHandlers.getWorkflowRun!(req);
@@ -1095,7 +1132,7 @@ describe("WorkflowRunWorkspace", () => {
               scopeId: "root",
               nodeId: "agent-1",
               nodeType: "agent",
-              status: "running",
+              status: interactive ? "pending" : "running",
               iteration: null,
               sessionId: "node-session-diff",
               input: null,
@@ -1181,6 +1218,10 @@ describe("WorkflowRunWorkspace", () => {
     const user = userEvent.setup();
 
     const platform = createStubPlatform();
+    const reveal = vi.fn(async () => undefined);
+    platform.locationActions.openDocument = reveal;
+    platform.locationActions.resolveWorkspaceCwd = async (id) =>
+      id === "workspace-run-1" ? (options.cwd ?? "/repo") : "/other";
     const view = render(
       <PlatformProvider adapter={platform}>
         <Wrapper>
@@ -1196,6 +1237,123 @@ describe("WorkflowRunWorkspace", () => {
       name: /查看节点会话|View node conversation/,
     });
     await user.click(openConversationButton);
+    return { user, view, runtime, reveal };
+  }
+
+  async function clickNodeReference(user: ReturnType<typeof userEvent.setup>) {
+    const editor = await screen.findByRole("textbox");
+    act(() => editor.focus());
+    await user.paste("```4:7:/repo/repo/src/main.rs\ntext\n```");
+    await user.click(await screen.findByText("main.rs"));
+  }
+
+  it.each(["isolated", "failed"] as const)(
+    "never opens a project copy when the run checkout is %s",
+    async (checkout) => {
+      const { user, view, runtime, reveal } = await openNodeConversation(true, {
+        checkout,
+      });
+      await clickNodeReference(user);
+      expect(reveal).toHaveBeenCalledWith("/repo/repo/src/main.rs", "explorer");
+      expect(screen.queryByRole("region", { name: "Files panel" })).toBeNull();
+      view.unmount();
+      runtime.dispose();
+    },
+  );
+
+  it("waits for the task checkout before routing the first click with its line range", async () => {
+    let resolve!: (path: string) => void;
+    const cwd = new Promise<string>((done) => {
+      resolve = done;
+    });
+    const { user, view, runtime, reveal } = await openNodeConversation(true, {
+      checkout: "task",
+      cwd,
+    });
+    await clickNodeReference(user);
+    expect(reveal).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "Files panel" })).toBeNull();
+    await act(async () => resolve("/repo"));
+    const panel = await screen.findByRole("region", { name: "Files panel" });
+    expect(panel).toHaveAttribute("data-task-id", "task-1");
+    expect(panel).toHaveAttribute("data-requested-path", "repo/src/main.rs");
+    expect(panel).toHaveAttribute("data-range", "4-7");
+    expect(reveal).not.toHaveBeenCalled();
+    view.unmount();
+    runtime.dispose();
+  });
+
+  it("discards a pending click when the conversation changes", async () => {
+    let resolve!: (path: string) => void;
+    const cwd = new Promise<string>((done) => {
+      resolve = done;
+    });
+    const { user, view, runtime, reveal } = await openNodeConversation(true, {
+      cwd,
+    });
+    await clickNodeReference(user);
+    const chip = screen.getByText("main.rs").closest("[data-composer-file]");
+    expect(chip).toHaveAttribute("aria-busy", "true");
+    expect(reveal).not.toHaveBeenCalled();
+    act(() =>
+      useWorkspaceSelectionStore
+        .getState()
+        .selectSession("other", "task-2", "p1"),
+    );
+    await waitFor(() => expect(chip).not.toBeInTheDocument());
+    await act(async () => resolve("/other"));
+    expect(screen.queryByRole("region", { name: "Files panel" })).toBeNull();
+    expect(reveal).not.toHaveBeenCalled();
+    view.unmount();
+    runtime.dispose();
+  });
+
+  it("uses guarded reveal once if the checkout query fails after repeated clicks", async () => {
+    let reject!: (error: Error) => void;
+    const cwd = new Promise<string>((_, fail) => {
+      reject = fail;
+    });
+    const { user, view, runtime, reveal } = await openNodeConversation(true, {
+      cwd,
+    });
+    await clickNodeReference(user);
+    await user.click(screen.getByText("main.rs"));
+    expect(reveal).not.toHaveBeenCalled();
+    await act(async () => reject(new Error("checkout unavailable")));
+    await waitFor(() =>
+      expect(reveal).toHaveBeenCalledWith("/repo/repo/src/main.rs", "explorer"),
+    );
+    expect(reveal).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("region", { name: "Files panel" })).toBeNull();
+    view.unmount();
+    runtime.dispose();
+  });
+
+  it("opens an absolute node composer reference in the run checkout at its cited lines", async () => {
+    const { user, view, runtime, reveal } = await openNodeConversation(true);
+    await clickNodeReference(user);
+    expect(reveal).not.toHaveBeenCalled();
+    const files = await screen.findByRole("region", { name: "Files panel" });
+    expect(files).toHaveAttribute("data-requested-path", "repo/src/main.rs");
+    expect(files).toHaveAttribute("data-range", "4-7");
+    view.unmount();
+    runtime.dispose();
+  });
+
+  it("keeps a sibling checkout outside the workflow Files panel", async () => {
+    const { user, view, runtime, reveal } = await openNodeConversation(true);
+    const editor = await screen.findByRole("textbox");
+    act(() => editor.focus());
+    await user.paste("```4:7:/repo-other/src/main.rs\ntext\n```");
+    await user.click(await screen.findByText("main.rs"));
+    expect(reveal).toHaveBeenCalledWith("/repo-other/src/main.rs", "explorer");
+    expect(screen.queryByRole("region", { name: "Files panel" })).toBeNull();
+    view.unmount();
+    runtime.dispose();
+  });
+
+  it("opens TaskDiffView with the edited path when clicking a file in node conversation TurnDiffSummary", async () => {
+    const { user, view, runtime } = await openNodeConversation(false);
     const editedFileButton = await screen.findByRole("button", {
       name: /src\/edited\.ts/,
     });
@@ -2284,6 +2442,185 @@ describe("WorkflowRunWorkspace", () => {
 
     runtime.dispose();
   });
+
+  it.each([
+    {
+      scenario: "backend-read-failed",
+      skills: [],
+    },
+    {
+      scenario: "catalog-unknown",
+      skills: [
+        {
+          id: "old-local-uuid",
+          namespace: "local",
+          name: "review",
+          description: "",
+          source: { kind: "local" as const },
+          availability: "unknown" as const,
+        },
+      ],
+    },
+    {
+      scenario: "missing",
+      skills: [],
+    },
+    {
+      scenario: "different-local-id",
+      skills: [
+        {
+          id: "new-local-uuid",
+          namespace: "local",
+          name: "review",
+          description: "",
+          source: { kind: "local" as const },
+          availability: "available" as const,
+        },
+      ],
+    },
+    ...(["unavailable", "unknown"] as const).map((availability) => ({
+      scenario: `portable-${availability}`,
+      skills: [
+        {
+          id: "current-local-uuid",
+          namespace: "local",
+          name: "review",
+          description: "",
+          source: { kind: "local" as const },
+          availability,
+        },
+      ],
+    })),
+    {
+      scenario: "same-id-unavailable",
+      skills: [
+        {
+          id: "old-local-uuid",
+          namespace: "local",
+          name: "review",
+          description: "",
+          source: { kind: "local" as const },
+          availability: "unavailable" as const,
+        },
+      ],
+    },
+  ])(
+    "explains a stale local Skill binding on restart when recovery is $scenario",
+    async ({ scenario, skills }) => {
+      const state = seedRun();
+      state.workflowRuns[0].status = "cancelled";
+      const handlers = createFixtureHandlers(state);
+      const errorToast = vi.spyOn(toast, "error");
+      let runtime: ReturnType<typeof createMemoryWorkflowRuntime> | undefined;
+      try {
+        const restart = vi.fn(async () => {
+          throw new RemoteContractError(
+            {
+              requestId: "req-restart-skill",
+              ...(scenario === "backend-read-failed"
+                ? {
+                    code: "workflow_local_skill_read_failed" as const,
+                    params: {
+                      nodeId: "agent-1",
+                      nodeTitle: "评审节点",
+                      localSkillName: "review",
+                    },
+                  }
+                : {
+                    code: "workflow_skill_not_found" as const,
+                    params: {
+                      nodeId: "agent-1",
+                      nodeTitle: "评审节点",
+                      skillId: scenario.startsWith("portable-")
+                        ? "local:review"
+                        : "old-local-uuid",
+                      localSkillName: "review",
+                    },
+                  }),
+            },
+            "restartWorkflowRun",
+          );
+        });
+        const client = createTestClient({
+          ...handlers,
+          restartWorkflowRun: restart,
+          listSkills: async () => ({ skills, storageRootReachable: true }),
+        });
+        runtime = createMemoryWorkflowRuntime();
+        const Wrapper = createHookWrapper(
+          client,
+          createTestQueryClient(),
+          createChatStore(client.session),
+          runtime,
+        );
+        const user = userEvent.setup();
+
+        render(
+          <PlatformProvider adapter={createStubPlatform()}>
+            <Wrapper>
+              <WorkflowRunWorkspace runId="run-1" />
+            </Wrapper>
+          </PlatformProvider>,
+        );
+
+        await waitFor(() => {
+          expect(screen.getByText("审查流程 1")).toBeInTheDocument();
+        });
+
+        await user.click(
+          screen.getByRole("button", {
+            name: /从头重新运行|Run again from start/,
+          }),
+        );
+        await screen.findByRole("heading", { name: "审查流程 1" });
+        await user.click(screen.getByRole("button", { name: /启动|Start/ }));
+        await waitFor(() =>
+          expect(
+            errorToast.mock.calls.some(([title]) => title === "重新运行失败。"),
+          ).toBe(true),
+        );
+
+        const call = errorToast.mock.calls.find(
+          ([title]) => title === "重新运行失败。",
+        )!;
+        const options = call[1] as
+          { description?: string; action?: unknown } | undefined;
+        const description = options?.description ?? "";
+        expect(description).not.toMatch(/(?:old|current|new)-local-uuid/);
+        if (
+          scenario === "backend-read-failed" ||
+          scenario === "catalog-unknown" ||
+          scenario === "portable-unknown"
+        ) {
+          expect(description).toBe(
+            "节点「评审节点」需要的本地 Skill「review」读取失败。请检查磁盘或权限，恢复读取后再重试。",
+          );
+          expect(description).not.toMatch(/重新导入|不可用|安装/);
+        } else if (scenario === "different-local-id") {
+          expect(description).toContain("review（本地）");
+          expect(description).toContain(
+            "当前运行冻结了旧的本地 Skill 绑定；即使已重新导入同名本地 Skill 也不会自动切换。请在编辑器中更新该节点后启动新运行。",
+          );
+        } else {
+          expect(description).toContain("review（本地）");
+          expect(description).toContain(
+            "重新导入同名本地 Skill「review」后即可继续本次运行。",
+          );
+        }
+        if (scenario === "different-local-id") {
+          expect(options?.action).toEqual({
+            label: "前往编辑器",
+            onClick: expect.any(Function),
+          });
+        } else {
+          expect(options?.action).toBeUndefined();
+        }
+      } finally {
+        errorToast.mockRestore();
+        runtime?.dispose();
+      }
+    },
+  );
 
   it.each([
     { status: "failed" as const, offered: true },

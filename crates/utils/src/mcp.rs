@@ -27,7 +27,8 @@ use std::time::Duration;
 
 /// Runs one bounded MCP handshake for the given transport.
 ///
-/// Success means `initialize` and `tools/list` both completed within `timeout`, and a stdio probe
+/// Success means `initialize` and `tools/list` both completed within `timeout`. Cleanup can
+/// finish later, including best-effort HTTP session deletion. A successful stdio probe
 /// has confirmed its child process was reaped before returning. Failure kinds are stable
 /// classifications suitable for mapping into product error codes.
 pub async fn probe(transport: ProbeTransport, timeout: Duration) -> Result<(), ProbeError> {

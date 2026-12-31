@@ -1,9 +1,11 @@
+import { VersionContext } from "../chat/version-context";
 import type * as acp from "@agentclientprotocol/sdk";
 import type { ChatTurn } from "@ora/chat";
 import type {
   Agent,
   RemoteInstructionsProblem,
   RemoteOperation,
+  BranchSessionWarning,
   Session,
   SessionHistoryNotice,
   Skill,
@@ -21,6 +23,9 @@ import {
 } from "../../state/hooks/use-remote-operations";
 import { useServerSkillExclusions } from "../../state/hooks/use-skills";
 import { ChatView } from "../chat/chat-view";
+import { BranchBar } from "../chat/branch-bar";
+import { inheritedTurnCount } from "../chat/branch-helpers";
+import { SessionBranchNotice } from "../chat/session-branch-notice";
 import { ComposerContextBar } from "../chat/composer-context-bar";
 import { SessionHistoryBanner } from "../chat/session-history-banner";
 import type { SessionSetupPresentation } from "../chat/session-setup";
@@ -108,6 +113,22 @@ interface WorkspaceChatPaneProps {
     permissionRequestId: string,
     optionId: string,
   ) => void;
+  /** All visible sessions, used for parent/sibling branch navigation. */
+  sessions?: readonly Session[];
+  onSelectSession?: (sessionId: string) => void;
+  pendingEdits?: number;
+  onCheckEdits?: () => void;
+  branchWarnings?: readonly BranchSessionWarning[];
+  onDismissBranchWarnings?: () => void;
+  editingTurnId?: string | null;
+  editingInitialText?: string;
+  editingInitialImages?: acp.ImageContent[];
+  editingError?: string | null;
+  editingDisabled?: boolean;
+  onStartEdit?: (turn: ChatTurn) => void;
+  onCancelEdit?: () => void;
+  onSubmitEdit?: (text: string, images: acp.ImageContent[]) => void;
+  onBranchAfterTurn?: (turn: ChatTurn) => void;
 }
 
 /**
@@ -138,6 +159,21 @@ export function WorkspaceChatPane({
   onSend,
   onStop,
   onRespondToPermission,
+  sessions,
+  onSelectSession,
+  pendingEdits,
+  onCheckEdits,
+  branchWarnings,
+  onDismissBranchWarnings,
+  editingTurnId,
+  editingInitialText,
+  editingInitialImages,
+  editingError,
+  editingDisabled,
+  onStartEdit,
+  onCancelEdit,
+  onSubmitEdit,
+  onBranchAfterTurn,
 }: WorkspaceChatPaneProps) {
   const { t } = useTranslation();
   const chatStore = useChatStore();
@@ -251,83 +287,185 @@ export function WorkspaceChatPane({
     workspaceId,
     directoryMissing: missingDirectory !== null,
   });
+  const inheritedTurns = inheritedTurnCount(session, turns);
+  const branchOriginId = session?.parentSessionId;
+  const branchOrigin = branchOriginId
+    ? sessions?.find((candidate) => candidate.id === branchOriginId)
+    : undefined;
+  const branchDivider =
+    session &&
+    session.forkKind === "after_turn" &&
+    session.parentSessionId !== undefined
+      ? {
+          afterInheritedCount: inheritedTurns,
+          inheritedLabel: t("chat.branch.inheritedDivider"),
+          startLabel: t("chat.branch.newBranchStart"),
+          ...(inheritedTurns > 0
+            ? {
+                detail: t("chat.branch.inheritedOrigin", {
+                  title: branchOrigin?.title ?? t("chat.branch.sourceDeleted"),
+                }),
+              }
+            : {}),
+        }
+      : undefined;
+  const actionsDisabled =
+    editingDisabled === true ||
+    isResponding ||
+    isLoadingHistory ||
+    (conversation?.pendingPermissions.length ?? 0) > 0;
+  const messageActions =
+    onStartEdit || onBranchAfterTurn
+      ? {
+          editingTurnId,
+          editingInitialText,
+          editingInitialImages,
+          editingError,
+          editingDisabled,
+          actionsDisabled,
+          onStartEdit: onStartEdit && session ? onStartEdit : undefined,
+          onCancelEdit,
+          onSubmitEdit,
+          onBranchAfterTurn:
+            onBranchAfterTurn && session ? onBranchAfterTurn : undefined,
+        }
+      : undefined;
 
   const chat = (
-    <ChatView
-      allowDocuments
-      sessionId={sessionId ?? undefined}
-      taskId={taskId}
-      projectId={projectId}
-      workspaceId={workspaceId}
-      turns={currentTurns}
-      modelChanges={conversation?.modelChanges}
-      userName={userName}
-      isResponding={isResponding}
-      sessionSetups={visibleSessionSetups}
-      isStreaming={isStreaming}
-      isLoading={isLoadingHistory}
-      error={chatError}
-      pendingPermissions={conversation?.pendingPermissions ?? []}
-      skills={skills}
-      skillExclusions={remote === null ? undefined : skillExclusions}
-      roles={roles}
-      availableCommands={availableCommands}
-      discoveredCommands={discoveredCommands}
-      disabled={!canChat}
-      // An untouched chat cannot send yet, but disabling this picker as
-      // part of the composer would make choosing its first agent impossible.
-      modelSelectorDisabled={targetAgentCli !== null && !canChat}
-      disabledHint={
-        canChat
-          ? undefined
-          : projectSelected
-            ? t("chat.pickAgent")
-            : t("chat.pickProject")
+    <VersionContext.Provider
+      value={
+        session && onSelectSession
+          ? {
+              session,
+              sessions: sessions ?? [session],
+              select: onSelectSession,
+            }
+          : null
       }
-      sendDisabledHint={sendDisabledHint}
-      trailing={
-        sessionId !== null && (problems.length > 0 || waitsForUser) ? (
-          <div className="flex flex-col gap-1">
-            {problems.map((text) => (
-              <RemoteProblemNotice key={text} text={text} />
-            ))}
-            {waitsForUser && <RemoteResultsNotice sessionId={sessionId} />}
-          </div>
-        ) : undefined
-      }
-      composerStatus={
-        sessionId !== null && remote !== null ? (
-          <BackgroundTasksButton work={remoteWork} />
-        ) : undefined
-      }
-      locatedOperation={tasksPanel?.located}
-      transcriptFooter={
-        unknownOutcomes.length > 0 ? (
-          <UnknownOutcomes server={serverName} operations={unknownOutcomes} />
-        ) : undefined
-      }
-      // A persisted or optimistic session already fixes its project and
-      // execution context, so the pickers only belong to a blank composer.
-      contextBar={showContextBar ? <ComposerContextBar /> : undefined}
-      landingHint={
-        remote === null
-          ? undefined
-          : remote.isConnectionDeleted
-            ? t("remoteProject.deleted.hint")
-            : t("remoteProject.mode.landing", {
-                name:
-                  remote.connection?.name ?? t("remoteProject.machine.server"),
-                path: remote.path,
-              })
-      }
-      // Failures land in chatError; the rejection also lets the composer
-      // restore unsent text when the surface never left the draft.
-      onSend={onSend}
-      // A pending send has no session to stop — abandoning it before its
-      // handshake resolves is what stops it. The parent owns that token.
-      onStop={onStop}
-      onRespondToPermission={onRespondToPermission}
-    />
+    >
+      <ChatView
+        branchBar={
+          <>
+            {pendingEdits ? (
+              <div className="flex items-center gap-2 px-3 py-1 text-xs text-muted-foreground">
+                {t("chat.branch.unfinished", { total: pendingEdits })}
+                <button
+                  type="button"
+                  className="underline"
+                  onClick={onCheckEdits}
+                >
+                  {t("chat.branch.recheck")}
+                </button>
+              </div>
+            ) : null}
+            {session && onSelectSession ? (
+              <BranchBar
+                session={session}
+                sessions={sessions ?? [session]}
+                onSelectSession={onSelectSession}
+              />
+            ) : undefined}
+          </>
+        }
+        branchNotice={
+          branchWarnings && branchWarnings.length > 0 ? (
+            <SessionBranchNotice
+              warnings={branchWarnings}
+              onDismiss={() => onDismissBranchWarnings?.()}
+            />
+          ) : undefined
+        }
+        branchDivider={branchDivider}
+        messageActions={messageActions}
+        allowDocuments
+        sessionId={sessionId ?? undefined}
+        taskId={taskId}
+        projectId={projectId}
+        workspaceId={workspaceId}
+        turns={currentTurns}
+        modelChanges={conversation?.modelChanges}
+        userName={userName}
+        isResponding={isResponding}
+        sessionSetups={visibleSessionSetups}
+        isStreaming={isStreaming}
+        isLoading={isLoadingHistory}
+        error={chatError}
+        onRetry={
+          session !== undefined &&
+          sessionId !== null &&
+          conversation?.errorSource === "load" &&
+          conversation?.error != null
+            ? () => {
+                void chatStore
+                  .getState()
+                  .loadSession(sessionId)
+                  .catch(() => {});
+              }
+            : undefined
+        }
+        pendingPermissions={conversation?.pendingPermissions ?? []}
+        skills={skills}
+        skillExclusions={remote === null ? undefined : skillExclusions}
+        roles={roles}
+        availableCommands={availableCommands}
+        discoveredCommands={discoveredCommands}
+        disabled={!canChat}
+        // An untouched chat cannot send yet, but disabling this picker as
+        // part of the composer would make choosing its first agent impossible.
+        modelSelectorDisabled={targetAgentCli !== null && !canChat}
+        disabledHint={
+          canChat
+            ? undefined
+            : projectSelected
+              ? t("chat.pickAgent")
+              : t("chat.pickProject")
+        }
+        sendDisabledHint={sendDisabledHint}
+        trailing={
+          sessionId !== null && (problems.length > 0 || waitsForUser) ? (
+            <div className="flex flex-col gap-1">
+              {problems.map((text) => (
+                <RemoteProblemNotice key={text} text={text} />
+              ))}
+              {waitsForUser && <RemoteResultsNotice sessionId={sessionId} />}
+            </div>
+          ) : undefined
+        }
+        composerStatus={
+          sessionId !== null && remote !== null ? (
+            <BackgroundTasksButton work={remoteWork} />
+          ) : undefined
+        }
+        locatedOperation={tasksPanel?.located}
+        transcriptFooter={
+          unknownOutcomes.length > 0 ? (
+            <UnknownOutcomes server={serverName} operations={unknownOutcomes} />
+          ) : undefined
+        }
+        // A persisted or optimistic session already fixes its project and
+        // execution context, so the pickers only belong to a blank composer.
+        contextBar={showContextBar ? <ComposerContextBar /> : undefined}
+        landingHint={
+          remote === null
+            ? undefined
+            : remote.isConnectionDeleted
+              ? t("remoteProject.deleted.hint")
+              : t("remoteProject.mode.landing", {
+                  name:
+                    remote.connection?.name ??
+                    t("remoteProject.machine.server"),
+                  path: remote.path,
+                })
+        }
+        // Failures land in chatError; the rejection also lets the composer
+        // restore unsent text when the surface never left the draft.
+        onSend={onSend}
+        // A pending send has no session to stop — abandoning it before its
+        // handshake resolves is what stops it. The parent owns that token.
+        onStop={onStop}
+        onRespondToPermission={onRespondToPermission}
+      />
+    </VersionContext.Provider>
   );
   return (
     <OperationsUnconfirmed.Provider

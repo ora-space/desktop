@@ -22,6 +22,47 @@ import { workflowRunKeys } from "../data/workflow-runs";
 import { useAppEvents } from "./use-app-events";
 
 describe("useAppEvents", () => {
+  it("quietly announces a model fallback once per run and destination", async () => {
+    const message = vi.spyOn(toast, "message").mockReturnValue("notice");
+    const client = createTestClient({
+      watchAppEvents: async function* (): AsyncGenerator<AppEvent> {
+        for (const [run_id, model_id] of [
+          ["first", "available"],
+          ["first", "available"],
+          ["first", "other"],
+          ["first", "available"],
+          ["second", "available"],
+        ] as const)
+          yield {
+            type: "workflow_model_switched",
+            run_id,
+            agent_ref: "official/example",
+            model_id,
+          };
+      },
+    });
+    const { unmount } = renderHookWithClient(
+      () => useAppEvents(client),
+      client,
+      createTestQueryClient(),
+    );
+    try {
+      await waitFor(() => expect(message).toHaveBeenCalledTimes(3));
+      expect(message.mock.calls.map(([, options]) => options?.id)).toEqual([
+        "workflow-model-first",
+        "workflow-model-first",
+        "workflow-model-second",
+      ]);
+      expect(message).toHaveBeenCalledWith(
+        expect.stringContaining("available"),
+        expect.objectContaining({ position: "bottom-right", duration: 3500 }),
+      );
+    } finally {
+      unmount();
+      message.mockRestore();
+    }
+  });
+
   it("refetches after Ready and invalidates sessions for title events", async () => {
     const clientHandlers: TestHandlers = {};
     const client = createTestClient(clientHandlers);

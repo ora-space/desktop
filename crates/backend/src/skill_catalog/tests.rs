@@ -492,7 +492,7 @@ fn follows_an_exact_id_to_a_usable_unusable_or_unreadable_package() {
         }
         for resolved in resolve() {
             assert!(
-                matches!(resolved, ResolvedSkill::Unreadable(_)),
+                matches!(resolved, ResolvedSkill::Unreadable { .. }),
                 "{resolved:?}"
             );
         }

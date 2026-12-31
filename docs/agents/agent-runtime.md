@@ -245,14 +245,21 @@ already; this applies to every agent. After a title-only write the actor publish
 
 ## Flow control
 
-ACP stdout is newline-delimited JSON-RPC. The connection reader hands frames, unbounded and in
-order, to a central router; each registered Session owns a bounded 256-item FIFO for updates,
-permission requests and terminating responses. Connection loss and queue overflow travel on a
-separate control channel, so a terminal failure cannot hide behind a full FIFO. One Session's
-overflow stops only that Session.
+The plugin reader checks each ACP frame before shared queueing. Update reservations follow the
+frame through the session FIFO until the actor takes it. Each generation supports 128 concurrent
+registrations. At capacity, the least recently idle route with no pending work detaches. Its
+conversation stays in history and the next prompt attaches again. When all routes are busy, a
+new registration fails explicitly. Exceeding an update allowance seals only the borrowing route.
+The accepted prefix drains before the terminal control.
 
-- While `session/new` has not revealed its provider id, notifications are held in a shared buffer
-  of at most 256 entries; registration drains the matching ones and the rest are dropped when the
+Responses and permissions use separate reservations and preserve wire order. A full generation
+permission budget cancels the incoming request. Exceeding the session's own permission allowance
+also seals that route. A required reply that cannot enter the settlement queue ends the generation.
+Wire-byte budgets exclude decoded objects, allocator overhead and history.
+
+- While `session/new` has not revealed its provider ID, notifications are held for up to 128
+  unknown IDs, 1,024 items or 16 MiB per ID and 2,048 items or 24 MiB in total. Once confirmed,
+  registration drains the matching ones and the rest are dropped when the
   last concurrent setup ends. The `session/new` answer skips that buffer, so every frame carries
   the order it was read in: when the answer carries options, an options update read before it,
   whether still buffered or routed after registration, is dropped, because the answer already
@@ -271,20 +278,25 @@ cancelled turn and keeps the actor reusable.
 
 ## Limits
 
-| Bound                                     | Value                                                                                                                                                                            |
-| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`                              | 15 s                                                                                                                                                                             |
-| Plugin discovery                          | 60 s                                                                                                                                                                             |
-| `session/new` / `session/load` inactivity | 30 s, or 120 s when MCP servers are delivered; rearmed by setup notifications                                                                                                    |
-| Prompt inactivity windows                 | 45 s, then 60 s, 90 s and 120 s for up to three retries; paused by running tools, pending `execute` tools and permission waits; subagent frames renew open CodeAgent delegations |
-| Pending-tool inactivity window            | 10 min while a parent tool of another kind than `execute` or `think` is pending; the same on every retry                                                                         |
-| Cancellation settlement grace             | 5 s                                                                                                                                                                              |
-| Wait before a re-send                     | 2 s after the Agent answers the watchdog's cancel                                                                                                                                |
-| Connection retry backoff                  | 250 ms doubling to 30 s                                                                                                                                                          |
-| Restart circuit                           | Opens after more than 3 failures in 1 minute                                                                                                                                     |
-| Session queue depth                       | 256 items                                                                                                                                                                        |
-| Structured prompt size                    | 16 MiB of serialized JSON                                                                                                                                                        |
-| Handoff transcript size                   | Unbounded                                                                                                                                                                        |
+| Bound | Value |
+|---|---|
+| `initialize` | 15 s |
+| Plugin discovery | 60 s |
+| `session/new` / `session/load` inactivity | 30 s, or 120 s when MCP servers are delivered; rearmed by setup notifications |
+| Prompt inactivity windows | Workflow: 315 s once. Chat: 45 s, then 60 s, 90 s and 120 s for up to three retries; paused by running tools, pending `execute` tools and permission waits; subagent frames renew open CodeAgent delegations |
+| Pending-tool inactivity window | 10 min while a parent tool of another kind than `execute` or `think` is pending; the same on every retry |
+| Cancellation settlement grace | 5 s |
+| Wait before a re-send | 2 s after the Agent answers the watchdog's cancel |
+| Connection retry backoff | 250 ms doubling to 30 s |
+| Restart circuit | Opens after more than 3 failures in 1 minute |
+| Reserved updates per registration | 128 items and 256 KiB |
+| Shared update pool per generation | 49,152 items and 56 MiB |
+| Updates per session, including its reservation | 16,384 items and 32 MiB |
+| Responses per generation | 384 slots and 48 MiB |
+| Pending permissions | 256 items and 16 MiB per session, 2,048 items and 64 MiB per generation |
+| Required settlements, including the active write | 256 items and 32 MiB |
+| Structured prompt size | 16 MiB of serialized JSON |
+| Handoff transcript size | Unbounded |
 
 ### Setup inactivity
 
@@ -297,7 +309,10 @@ rearm the deadline, so an agent that reports progress is never cut off and a sil
 ### Prompt inactivity and retries
 
 Each prompt has a `PromptInactivityPolicy`. `Timeout` (ordinary chat and the default) applies the
-inactivity windows. `Wait` sends once and ends a turn after its workflow silence limit (fixed at 30 minutes).
+inactivity windows. Workflow prompts never resend on inactivity. After a successful load, a
+workflow follow-up may rebuild once only on an explicit missing or closed session response with
+no output, tool or permission activity and a positive enabled retry budget. Ordinary chat keeps
+its own recovery policy. `Wait` sends once and ends a turn after its workflow silence limit (fixed at 30 minutes).
 For finite waits, tools and pending permissions keep counting toward the deadline. Only attributable changes renew it. Select `Unbounded` for long silent work. See [Workflow runs](../workflows/workflow-runs.md#prompt-inactivity).
 
 Under `Timeout`, agent messages, thoughts, plans and tool lifecycle updates rearm the window; session chrome

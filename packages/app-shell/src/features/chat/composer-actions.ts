@@ -352,6 +352,36 @@ export function ancestorDirectories(path: string): string[] {
   return directories;
 }
 
+/** Rank plus-menu hits before collapsing groups. Preserve catalog order within each tier. */
+export function searchQuickActions(
+  actions: ComposerAction[],
+  query: string,
+): ComposerAction[] {
+  const term = query.trim().toLocaleLowerCase();
+  if (!term) return actions;
+  const exact: ComposerAction[] = [];
+  const prefix: ComposerAction[] = [];
+  const partial: ComposerAction[] = [];
+  const descriptions: ComposerAction[] = [];
+  for (const action of actions) {
+    const label = action.label.toLocaleLowerCase();
+    // Accept the token a user would type into the editor as well as its display name.
+    const token =
+      action.group === "commands"
+        ? "/" + label
+        : action.group === "skills"
+          ? "$" + label
+          : label;
+    if (label === term || token === term) exact.push(action);
+    else if (label.startsWith(term) || token.startsWith(term))
+      prefix.push(action);
+    else if (label.includes(term)) partial.push(action);
+    else if (action.description.toLocaleLowerCase().includes(term))
+      descriptions.push(action);
+  }
+  return [...exact, ...prefix, ...partial, ...descriptions];
+}
+
 /** Filters actions with one predictable name-and-description search rule. */
 export function filterComposerActions(
   actions: ComposerAction[],

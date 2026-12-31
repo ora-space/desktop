@@ -23,7 +23,7 @@ export function WorkflowHeaderDescription({ text }: { text: string }) {
         <TooltipTrigger
           render={
             <p
-              className="truncate px-1 text-[11px] leading-4 text-muted-foreground"
+              className="truncate px-2 text-[12px] leading-4 text-muted-foreground"
               aria-label={t("settings.workflow.headerDescription")}
             >
               {text}

@@ -29,6 +29,7 @@ use std::sync::Arc;
 /// cannot tell an engine-committed transition from an interactive one — both re-query the same
 /// persisted state.
 pub(crate) struct WorkflowRunTransitions {
+    pub(super) auto_accepts: Arc<super::auto_accept::AutoAccepts>,
     pool: RepositoryPool,
     events: Arc<dyn WorkflowRunInvalidationPublisher>,
     /// The same per-run gate the engine and the completion path take (ADR root D2).
@@ -46,28 +47,47 @@ pub(crate) struct Parked {
 }
 
 impl WorkflowRunTransitions {
+    /// Notify only for a session that actually won admission.
+    pub(crate) fn model_switched(&self, run: &WorkflowRunId, agent: &str, model: &str) {
+        self.events.publish_model_switch(run, agent, model);
+    }
+
     /// Orders admission with the cancellation and debug transactions that pin bound sessions.
     pub(crate) fn bind_agent_session(
         &self,
         run_id: &WorkflowRunId,
         node_run_id: &WorkflowNodeRunId,
         session_id: &ora_domain::SessionId,
+        executor: &ora_application::AgentExecutor,
         now: i64,
     ) -> Result<ora_application::BindWorkflowNodeSessionResult, RepositoryError> {
         let _gate = self.run_locks.acquire_exclusive(run_id.as_ref());
-        SqliteWorkflowRunEngineRepository::new(self.pool.clone()).bind_node_run_session(
+        SqliteWorkflowRunEngineRepository::new(self.pool.clone()).bind_routed_session(
             node_run_id,
             session_id,
+            executor,
             now,
         )
     }
-    /// Creates the sink over the run persistence and the shared invalidation mechanism.
+    /// Test sinks record both kinds of refresh without accessing the database.
+    #[cfg(test)]
     pub(crate) fn new(
         pool: RepositoryPool,
         events: Arc<dyn WorkflowRunInvalidationPublisher>,
         run_locks: Arc<KeyedResourceLocks>,
     ) -> Self {
+        Self::with_view_events(pool, events.clone(), run_locks, events)
+    }
+
+    /// View-only refreshes may run on a Tokio worker and must not acquire a database connection.
+    pub(crate) fn with_view_events(
+        pool: RepositoryPool,
+        events: Arc<dyn WorkflowRunInvalidationPublisher>,
+        run_locks: Arc<KeyedResourceLocks>,
+        view_events: Arc<dyn WorkflowRunInvalidationPublisher>,
+    ) -> Self {
         Self {
+            auto_accepts: Arc::new(super::auto_accept::AutoAccepts::new(view_events)),
             pool,
             events,
             run_locks,

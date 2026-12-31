@@ -14,10 +14,10 @@ use crate::events::{
     AcpInboundEvent, ExtensionNotification, PermissionRequest, ReadEvent, ReadOrder,
     SessionResponse,
 };
-use crate::frame::send_traced;
+use crate::frame::send_settlement_traced;
 use crate::pending::{PendingRequest, PendingRequests, ResponseRequest, lock_pending};
 use crate::trace::SessionTraceRegistry;
-use crate::transport::{AcpMessages, AcpTransport};
+use crate::transport::{AcpMessageSource, AcpTransport};
 
 #[cfg(debug_assertions)]
 use crate::frame::trace_frame_summary;
@@ -33,12 +33,13 @@ where
     Transport: AcpTransport,
 {
     /// Starts the routing task and delegates session-event flow control to the connection owner.
-    pub fn spawn(messages: AcpMessages, transport: Transport) -> Self {
+    pub fn spawn(messages: impl AcpMessageSource, transport: Transport) -> Self {
         let pending = Arc::new(Mutex::new(PendingRequests::default()));
+        transport.track_abandoned(crate::AbandonedResponses(Arc::downgrade(&pending)));
         let transport = Arc::new(transport);
         let trace_sessions = SessionTraceRegistry::default();
-        // The application router applies bounded queues per provider session. Bounding this
-        // connection-wide handoff would let one noisy session terminate every other session.
+        // This handoff preserves wire order. The plugin source has already reserved
+        // capacity and the credit moves with the event through the session FIFO.
         let (inbound_sender, inbound) = mpsc::unbounded_channel();
         tokio::spawn(route_messages(
             messages,
@@ -71,7 +72,7 @@ where
 
 /// Routes decoded messages into responses, updates, and requests without blocking on consumers.
 async fn route_messages<Transport>(
-    mut messages: AcpMessages,
+    mut messages: impl AcpMessageSource,
     transport: Arc<Transport>,
     pending: Arc<Mutex<PendingRequests>>,
     trace_sessions: SessionTraceRegistry,
@@ -80,11 +81,24 @@ async fn route_messages<Transport>(
     Transport: AcpTransport,
 {
     let mut order = ReadOrder::default();
-    let inbound = Inbound(inbound);
+    let mut inbound = Inbound(inbound, None);
     while let Some(message) = messages.recv().await {
         order = order.next();
         let value = match message {
-            Ok(value) => value,
+            Ok(crate::Incoming::Frame(value, credit)) => {
+                inbound.1 = credit;
+                value
+            }
+            Ok(crate::Incoming::Seal { session, route }) => {
+                if inbound
+                    .send(order, AcpInboundEvent::Sealed { session, route })
+                    .is_err()
+                {
+                    lock_pending(&pending).clear();
+                    return;
+                }
+                continue;
+            }
             Err(error) => {
                 let _ = inbound.send(order, AcpInboundEvent::Fatal(error));
                 lock_pending(&pending).clear();
@@ -109,7 +123,7 @@ async fn route_messages<Transport>(
             &transport,
             &pending,
             &trace_sessions,
-            &inbound,
+            &mut inbound,
         )
         .await
         {
@@ -117,6 +131,7 @@ async fn route_messages<Transport>(
             lock_pending(&pending).clear();
             return;
         }
+        inbound.1.take();
     }
     let _ = inbound.send(order.next(), AcpInboundEvent::Fatal(AcpError::StreamClosed));
     // Retaining these senders would turn a known EOF into unrelated outer timeouts.
@@ -124,53 +139,57 @@ async fn route_messages<Transport>(
 }
 
 /// Stamps every inbound event with the order of the frame it came from.
-struct Inbound(mpsc::UnboundedSender<ReadEvent>);
+struct Inbound(mpsc::UnboundedSender<ReadEvent>, Option<crate::FrameCredit>);
 
 impl Inbound {
     /// Hands one event to the connection owner; fails once nobody receives them any more.
-    fn send(&self, order: ReadOrder, event: AcpInboundEvent) -> Result<(), AcpError> {
+    fn send(&mut self, order: ReadOrder, event: AcpInboundEvent) -> Result<(), AcpError> {
         self.0
-            .send(ReadEvent { order, event })
+            .send(ReadEvent {
+                order,
+                event,
+                credit: self.1.take(),
+            })
             .map_err(|_| AcpError::StreamClosed)
     }
 }
 
 /// Routes one validated JSON-RPC object and makes ambiguous shapes fatal.
 async fn route_frame<Transport>(
-    value: Value,
+    mut value: Value,
     order: ReadOrder,
     transport: &Arc<Transport>,
     pending: &Mutex<PendingRequests>,
     trace_sessions: &SessionTraceRegistry,
-    inbound: &Inbound,
+    inbound: &mut Inbound,
 ) -> Result<(), AcpError>
 where
     Transport: AcpTransport,
 {
-    let object = value.as_object().ok_or_else(|| {
+    let object = value.as_object_mut().ok_or_else(|| {
         AcpError::InvalidFrame("batch and non-object frames are unsupported".to_string())
     })?;
-    if object.get("jsonrpc") != Some(&Value::String("2.0".to_string())) {
+    if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
         return Err(AcpError::InvalidFrame("jsonrpc must equal 2.0".to_string()));
     }
-    let method = object.get("method").and_then(Value::as_str);
+    let method = object.remove("method");
     let id = object
-        .get("id")
-        .cloned()
+        .remove("id")
         .map(serde_json::from_value::<RequestId>)
         .transpose()
         .map_err(|error| AcpError::InvalidFrame(error.to_string()))?;
 
-    match (method, id) {
+    match (method.as_ref().and_then(Value::as_str), id) {
         (Some(method), Some(request_id))
             if method == CLIENT_METHOD_NAMES.session_request_permission =>
         {
-            let request =
-                serde_json::from_value(object.get("params").cloned().unwrap_or(Value::Null))
-                    .map_err(|error| AcpError::InvalidFrame(error.to_string()))?;
+            let request = serde_json::from_value(object.remove("params").unwrap_or(Value::Null))
+                .map_err(|error| AcpError::InvalidFrame(error.to_string()))?;
+            let credit = inbound.1.take();
             inbound.send(
                 order,
                 AcpInboundEvent::PermissionRequest(PermissionRequest {
+                    credit,
                     request_id,
                     request,
                 }),
@@ -187,11 +206,11 @@ where
                     "message": format!("method not found: {method}"),
                 },
             });
-            send_traced(transport, trace_sessions, response).await
+            send_settlement_traced(transport, trace_sessions, response).await
         }
         (Some(method), None) if method == CLIENT_METHOD_NAMES.session_update => {
             let notification =
-                serde_json::from_value(object.get("params").cloned().unwrap_or(Value::Null))
+                serde_json::from_value(object.remove("params").unwrap_or(Value::Null))
                     .map_err(|error| AcpError::InvalidFrame(error.to_string()))?;
             inbound.send(order, AcpInboundEvent::SessionUpdate(notification))
         }
@@ -199,15 +218,15 @@ where
             order,
             AcpInboundEvent::ExtensionNotification(ExtensionNotification {
                 method: method.to_string(),
-                params: object.get("params").cloned().unwrap_or(Value::Null),
+                params: object.remove("params").unwrap_or(Value::Null),
             }),
         ),
         (Some(_), None) => Ok(()),
         (None, Some(request_id)) => {
-            let response = if let Some(result) = object.get("result") {
-                Ok(result.clone())
-            } else if let Some(error) = object.get("error") {
-                Err(serde_json::from_value(error.clone())
+            let response = if let Some(result) = object.remove("result") {
+                Ok(result)
+            } else if let Some(error) = object.remove("error") {
+                Err(serde_json::from_value(error)
                     .map_err(|parse_error| AcpError::InvalidFrame(parse_error.to_string()))?)
             } else {
                 return Err(AcpError::InvalidFrame(
@@ -228,14 +247,20 @@ where
                     let _ = sender.send((order, response));
                     Ok(())
                 }
-                PendingRequest::Session { session_id } => inbound.send(
-                    order,
-                    AcpInboundEvent::SessionResponse(SessionResponse {
-                        request_id,
-                        session_id,
-                        response,
-                    }),
-                ),
+                PendingRequest::Session { session_id } => {
+                    // A caller may retire after correlation but before its actor
+                    // dequeues the body. The body must keep its own reservation.
+                    let credit = inbound.1.take();
+                    inbound.send(
+                        order,
+                        AcpInboundEvent::SessionResponse(SessionResponse {
+                            request_id,
+                            session_id,
+                            response,
+                            credit,
+                        }),
+                    )
+                }
             }
         }
         (None, None) => Err(AcpError::InvalidFrame(

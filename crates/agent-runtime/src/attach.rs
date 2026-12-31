@@ -33,11 +33,15 @@ use tokio::time::{Instant, sleep};
 ///
 /// `Restored` means it came from `session/load` and has not served a successful prompt yet;
 /// a successful prompt clears it back to `NotRestored`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum LoadRestoration {
     #[default]
     NotRestored,
     Restored,
+    /// The provider explicitly rejected this session. Do not trust a second load.
+    RebuildRequired {
+        model: Option<String>,
+    },
 }
 
 /// Outcome of attempting to persist a pending rebuilt provider binding after prompt acceptance.
@@ -170,6 +174,14 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             let error = RuntimeError::mcp_retry_required();
             self.session_mcp.mcp_failed(&error);
             return Err(error);
+        }
+        if let LoadRestoration::RebuildRequired { model: saved } = &self.load_restoration
+            && !self.session_mcp.preserve_provider_identity()
+        {
+            // Isolation clears the old options. A new explicit pick still takes precedence.
+            let model = model.or(saved.as_deref()).map(str::to_owned);
+            self.reported_config_options.clear();
+            return self.rebuild_provider_session(model.as_deref()).await;
         }
         let channel = self
             .connection
@@ -348,7 +360,11 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         }
                         return Ok(());
                     }
-                    None => return Err(super::support::runtime_unavailable()),
+                    None => return Err(match channel.controls.try_recv(){
+                        Ok(SessionControl::QueueOverflow)=>session_event_overflow("session event queue overflowed"),
+                        Ok(SessionControl::ConnectionLost(error))=>error,
+                        Err(_)=>super::support::runtime_unavailable(),
+                    }),
                 },
                 control = channel.controls.recv() => match control {
                     Some(SessionControl::ConnectionLost(error)) => return Err(error),
@@ -380,6 +396,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             channel,
             available_commands,
             config_options,
+            model_unconfirmed,
             mcp_revision,
             ..
         } = create_provider_session(
@@ -394,6 +411,21 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             model,
         )
         .await?;
+        // A workflow already has a bound executor. Do not publish the replacement
+        // or send the pending input if selection silently fell back to a different model.
+        if matches!(
+            self.load_restoration,
+            LoadRestoration::RebuildRequired { .. }
+        ) && let Some(requested) = model
+            && (model_unconfirmed
+                || !crate::model_config::confirms_model(&config_options, requested))
+        {
+            return Err(super::support::agent_model_discovery_failed(
+                std::io::Error::other(
+                    "rebuilt workflow session did not confirm the requested model",
+                ),
+            ));
+        }
         ora_debug!(
             session_id = %self.session.id,
             agent_session_id,

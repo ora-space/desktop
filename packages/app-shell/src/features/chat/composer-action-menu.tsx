@@ -4,7 +4,7 @@ import type {
   PointerEvent,
   ReactNode,
 } from "react";
-import { useMemo, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
 import {
   IconDeviceLaptop,
   IconInfoCircle,
@@ -15,6 +15,7 @@ import {
   IconRobot,
   IconServer,
   IconSparkles,
+  IconSearch,
 } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@ora/ui";
@@ -34,6 +35,15 @@ import { AgentCommandIcon } from "./agent-command-icons.tsx";
 
 interface ComposerActionMenuProps {
   id: string;
+  search?: {
+    value: string;
+    onDismiss: () => void;
+    onPasteFiles: (files: File[]) => void;
+    onChange: (value: string) => void;
+    onKeyDown: (event: KeyboardEvent) => void;
+  };
+  /** The picker remains available even when it is not a search hit. */
+  attachment?: Extract<ComposerAction, { group: "actions" }>;
   actions: ComposerAction[];
   activeIndex: number;
   expandedGroups: ReadonlySet<ComposerActionGroup>;
@@ -58,6 +68,8 @@ interface ComposerActionMenuProps {
 /** Renders the compact Cursor-style capability palette shared by slash, at, and plus. */
 export function ComposerActionMenu({
   id,
+  search,
+  attachment,
   actions,
   activeIndex,
   expandedGroups,
@@ -66,7 +78,7 @@ export function ComposerActionMenu({
   onToggleGroup,
   onSelect,
   status = "ready",
-  statusMessage,
+  statusMessage: message,
   notices = [],
   truncated = false,
   tellsMachines = false,
@@ -75,6 +87,28 @@ export function ComposerActionMenu({
 }: ComposerActionMenuProps) {
   const { t } = useTranslation();
   const pluginSourceName = usePluginSourceName();
+  const menuRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    const composer = menu?.parentElement;
+    if (!menu || !composer || filesPalette) return;
+    // Expanded attachments move the anchor upwards even when the viewport stays fixed.
+    const fit = () => {
+      const bottom = menu.getBoundingClientRect().bottom;
+      if (bottom > 0)
+        menu.style.maxHeight = `clamp(8rem, calc(${bottom}px - 4rem), 420px)`;
+    };
+    fit();
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(fit);
+    observer?.observe(composer);
+    window.addEventListener("resize", fit);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", fit);
+      menu.style.removeProperty("max-height");
+    };
+  }, [filesPalette]);
   const allVisibleActions = useMemo(
     () => visibleComposerActions(actions, expandedGroups),
     [actions, expandedGroups],
@@ -86,6 +120,8 @@ export function ComposerActionMenu({
     });
     return map;
   }, [allVisibleActions]);
+  const statusMessage =
+    search && actions.length === 0 ? t("chat.actionMenu.noMatches") : message;
   const showStatus = status !== "ready" || statusMessage !== undefined;
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -107,26 +143,65 @@ export function ComposerActionMenu({
     onActiveIndexChange(index);
   };
 
-  return (
+  const renderOption = (action: ComposerAction) => {
+    const index = indexById.get(action.id) ?? -1;
+    if (index < 0) return null;
+    const rowLocked =
+      (selectionLocked && action.group === "files") || isExcludedAction(action);
+    return (
+      <ActionOption
+        key={action.id}
+        id={`${id}-option-${index}`}
+        action={action}
+        active={index === activeIndex}
+        compactFile={filesPalette && action.group === "files"}
+        pluginSourceName={pluginSourceName}
+        selectionLocked={rowLocked}
+        buttonRef={(node) => {
+          optionRefs.current[index] = node;
+        }}
+        onPointerMove={(event) => {
+          // Wheel scroll synthesizes pointermove with an unchanged
+          // cursor, which would otherwise retarget the highlight
+          // and feel like the list is fighting the user.
+          const last = lastPointerRef.current;
+          if (
+            last !== null &&
+            last.x === event.clientX &&
+            last.y === event.clientY
+          ) {
+            return;
+          }
+          lastPointerRef.current = {
+            x: event.clientX,
+            y: event.clientY,
+          };
+          onActiveIndexChange(index);
+        }}
+        onSelect={() => {
+          if (rowLocked) return;
+          onSelect(action);
+        }}
+      />
+    );
+  };
+  const picker =
+    attachment ?? actions.find((action) => action.group === "actions");
+  const pickerMatched = picker && indexById.has(picker.id);
+  const listbox = (
     <div
       id={id}
       role="listbox"
       aria-label={t("chat.actionMenu.label")}
       aria-busy={status === "loading"}
-      className={
-        filesPalette
-          ? "absolute bottom-[calc(100%+6px)] left-2 z-40 w-[min(280px,calc(100vw-32px))] overflow-hidden rounded-lg border border-border/80 bg-popover p-1 text-popover-foreground shadow-[0_8px_24px_rgba(0,0,0,0.12),0_1px_4px_rgba(0,0,0,0.06)] ring-1 ring-foreground/5 dark:shadow-[0_12px_32px_rgba(0,0,0,0.4)]"
-          : "absolute bottom-[calc(100%+8px)] left-2 z-40 w-[min(324px,calc(100vw-32px))] overflow-hidden rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-[0_12px_32px_rgba(0,0,0,0.16),0_2px_8px_rgba(0,0,0,0.08)] ring-1 ring-foreground/5 dark:shadow-[0_16px_40px_rgba(0,0,0,0.45)]"
-      }
+      className={filesPalette ? undefined : "flex min-h-0 flex-col"}
     >
       {notices.map((notice, index) => (
         <p
           key={notice}
           role="status"
           className={`flex items-start gap-1.5 px-2 py-1.5 text-[12px] text-muted-foreground ${
-            actions.length > 0 && index === notices.length - 1
-              ? "mb-1 border-b border-border/60"
-              : ""
+            actions.length > 0 && index === notices.length - 1 ? "mb-1" : ""
           }`}
         >
           <IconInfoCircle
@@ -142,7 +217,7 @@ export function ComposerActionMenu({
         className={
           filesPalette
             ? "max-h-[min(220px,36vh)] overflow-y-auto overscroll-contain scroll-py-1"
-            : "max-h-[min(320px,48vh)] overflow-y-auto overscroll-contain scroll-py-6"
+            : "min-h-0 max-h-[min(320px,48vh)] overflow-y-auto overscroll-contain scroll-py-6 [scrollbar-width:thin]"
         }
       >
         {showStatus && statusMessage !== undefined && (
@@ -164,6 +239,7 @@ export function ComposerActionMenu({
           </p>
         )}
         {COMPOSER_ACTION_GROUPS.map((group) => {
+          if (group === "actions") return null;
           const groupActions = actions.filter(
             (action) => action.group === group,
           );
@@ -192,49 +268,7 @@ export function ComposerActionMenu({
                   {tellsMachines && <GroupMachine group={group} />}
                 </p>
               )}
-              {visibleGroupActions.map((action) => {
-                const index = indexById.get(action.id) ?? -1;
-                if (index < 0) return null;
-                const rowLocked =
-                  (selectionLocked && action.group === "files") ||
-                  isExcludedAction(action);
-                return (
-                  <ActionOption
-                    key={action.id}
-                    id={`${id}-option-${index}`}
-                    action={action}
-                    active={index === activeIndex}
-                    compactFile={filesPalette && action.group === "files"}
-                    pluginSourceName={pluginSourceName}
-                    selectionLocked={rowLocked}
-                    buttonRef={(node) => {
-                      optionRefs.current[index] = node;
-                    }}
-                    onPointerMove={(event) => {
-                      // Wheel scroll synthesizes pointermove with an unchanged
-                      // cursor, which would otherwise retarget the highlight
-                      // and feel like the list is fighting the user.
-                      const last = lastPointerRef.current;
-                      if (
-                        last !== null &&
-                        last.x === event.clientX &&
-                        last.y === event.clientY
-                      ) {
-                        return;
-                      }
-                      lastPointerRef.current = {
-                        x: event.clientX,
-                        y: event.clientY,
-                      };
-                      onActiveIndexChange(index);
-                    }}
-                    onSelect={() => {
-                      if (rowLocked) return;
-                      onSelect(action);
-                    }}
-                  />
-                );
-              })}
+              {visibleGroupActions.map(renderOption)}
               {group !== "files" &&
                 groupActions.length > COLLAPSED_ACTION_GROUP_SIZE && (
                   <button
@@ -263,6 +297,95 @@ export function ComposerActionMenu({
           </p>
         )}
       </div>
+      {picker && pickerMatched && (
+        <div className={actions.length > 1 ? "mt-1 shrink-0" : "shrink-0"}>
+          {renderOption(picker)}
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div
+      ref={menuRef}
+      onMouseDown={(event) => {
+        if (search && !(event.target instanceof HTMLInputElement))
+          event.preventDefault();
+      }}
+      onBlur={(event) => {
+        if (
+          event.relatedTarget &&
+          !event.currentTarget.contains(event.relatedTarget)
+        )
+          search?.onDismiss();
+      }}
+      onKeyDown={(event) => {
+        if (
+          event.key === "Escape" &&
+          !(event.target instanceof HTMLInputElement)
+        )
+          search?.onKeyDown(event.nativeEvent);
+      }}
+      className={
+        filesPalette
+          ? "absolute bottom-[calc(100%+6px)] left-2 z-40 w-[min(280px,calc(100vw-32px))] overflow-hidden rounded-lg border border-border/80 bg-popover p-1 text-popover-foreground shadow-[0_8px_24px_rgba(0,0,0,0.12),0_1px_4px_rgba(0,0,0,0.06)] ring-1 ring-foreground/5 dark:shadow-[0_12px_32px_rgba(0,0,0,0.4)]"
+          : "absolute bottom-[calc(100%+8px)] left-2 z-40 flex max-h-[min(420px,44vh)] w-[min(324px,calc(100vw-32px))] flex-col overflow-hidden rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-[0_8px_24px_rgba(0,0,0,0.12),0_1px_4px_rgba(0,0,0,0.06)] dark:shadow-[0_16px_40px_rgba(0,0,0,0.45)]"
+      }
+    >
+      {listbox}
+      {picker && !pickerMatched && (
+        <div className="mt-1 shrink-0">
+          <button
+            type="button"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => onSelect(picker)}
+            title={picker.description}
+            className={actionRowClass}
+          >
+            {actionIcon(picker)}
+            <span className="min-w-0 flex-1 truncate">{picker.label}</span>
+          </button>
+        </div>
+      )}
+      {search && (
+        <label className="mt-1 flex shrink-0 items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground focus-within:bg-muted/50 focus-within:text-foreground">
+          <IconSearch aria-hidden="true" className="size-4 shrink-0" />
+          <input
+            type="search"
+            autoFocus
+            role="combobox"
+            aria-label={t("chat.actionMenu.search")}
+            aria-controls={id}
+            aria-expanded="true"
+            aria-autocomplete="list"
+            aria-activedescendant={
+              allVisibleActions.length
+                ? `${id}-option-${activeIndex}`
+                : undefined
+            }
+            placeholder={t("chat.actionMenu.search")}
+            className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none placeholder:text-muted-foreground"
+            value={search.value}
+            onPaste={(event) => {
+              // Only intercept real files. Text pasted here must remain a search query.
+              if (!event.clipboardData.files.length) return;
+              event.preventDefault();
+              event.stopPropagation();
+              search.onPasteFiles([...event.clipboardData.files]);
+            }}
+            onChange={(event) => search.onChange(event.currentTarget.value)}
+            onKeyDown={(event) => search.onKeyDown(event.nativeEvent)}
+          />
+          {search.value.trim() && actions.length > 0 && (
+            <span
+              role="status"
+              className="shrink-0 text-xs tabular-nums text-muted-foreground"
+            >
+              {t("chat.actionMenu.matchCount", { count: actions.length })}
+            </span>
+          )}
+        </label>
+      )}
     </div>
   );
 }
@@ -438,7 +561,7 @@ function ActionOption({
     <button
       {...sharedProps}
       title={action.description || undefined}
-      className="group flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[13px] outline-none transition-colors duration-150 hover:bg-accent aria-selected:bg-accent aria-selected:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      className={actionRowClass}
     >
       {actionIcon(action)}
       <span className="min-w-0 flex-1 truncate">{action.label}</span>
@@ -450,6 +573,9 @@ function ActionOption({
     </button>
   );
 }
+
+const actionRowClass =
+  "group flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[13px] outline-none transition-colors duration-150 hover:bg-accent aria-selected:bg-accent aria-selected:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring";
 
 /** Chooses a consistent line icon for each capability group. Plugins show their own brand mark. */
 function actionIcon(

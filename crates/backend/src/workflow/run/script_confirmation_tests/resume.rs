@@ -55,6 +55,8 @@ fn rollback_preview_reads_planned_target_of_dangling_script_alias() {
                     snapshot_id: None,
                     kickoff_input: None,
                     name: None,
+                    allow_agent_switch: None,
+                    preferred_agent: None,
                     inject_last_failure: None,
                 })
                 .unwrap()
@@ -222,6 +224,8 @@ fn rollback_resume_previews_restored_entry_and_rejects_stale_plan_before_writing
                     snapshot_id: None,
                     kickoff_input: None,
                     name: None,
+                    allow_agent_switch: None,
+                    preferred_agent: None,
                     inject_last_failure: None,
                 })
                 .unwrap()
@@ -434,6 +438,8 @@ fn rollback_confirmation_rejects_invalid_restored_encoding_and_oversized_entries
                     snapshot_id: None,
                     kickoff_input: None,
                     name: None,
+                    allow_agent_switch: None,
+                    preferred_agent: None,
                     inject_last_failure: None,
                 })
                 .unwrap()
@@ -582,6 +588,8 @@ fn keep_resume_ignores_missing_retained_upstream_entry() {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap()

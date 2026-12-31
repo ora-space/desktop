@@ -23,7 +23,7 @@ use ora_utils::http::{
     DownloadError, HostProxy, HttpDownload, ProgressCallback, ReqwestDownloader, S3AwareDownloader,
     S3Config, redacted_for_log,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use ora_utils::http::{DownloadSource, LocalFileDownloader};
 
 /// Names the operation a marketplace download belongs to, so the shared log line says which one.
@@ -108,7 +108,7 @@ impl PluginApi {
                 .await;
         }
         let release_source = self.select_marketplace_release(&manifest)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(artifact) =
             self.local_marketplace_release_for_manifest(&manifest, &namespace)?
         {
@@ -232,6 +232,9 @@ impl PluginApi {
                 "a pack cannot be updated; install the pack again to refresh its members",
             ));
         }
+        // Reject stale actions before either path retires agents or stops the plugin.
+        ora_plugin_manager::check_update_version(&manifest, &namespace, &self.home_directory)
+            .map_err(|error| self.map_update_error("failed to update plugin", error))?;
         let release_source = self.select_marketplace_release(&manifest)?;
         #[cfg(test)]
         if let Some(artifact) =
@@ -369,7 +372,7 @@ impl PluginApi {
     ///
     /// Universal releases ignore the host. Targeted Hook releases require a supported triple and
     /// an exact artifact match so a wrong-architecture package is refused before download.
-    fn select_marketplace_release(
+    pub(super) fn select_marketplace_release(
         &self,
         manifest: &PluginManifest,
     ) -> Result<ora_plugin_manager::ResolvedReleaseSource, BackendError> {
@@ -399,8 +402,8 @@ impl PluginApi {
     }
 
     /// Resolves the test-local transfer override for an ordinary marketplace manifest.
-    #[cfg(test)]
-    fn local_marketplace_release_for_manifest(
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn local_marketplace_release_for_manifest(
         &self,
         manifest: &PluginManifest,
         namespace: &PluginNamespace,
@@ -530,8 +533,8 @@ fn package_invalid(field: String, message: String) -> PublicError {
 }
 
 /// Replaces only the selected transfer locator while preserving digest and target verification.
-#[cfg(test)]
-fn local_release_source(
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn local_release_source(
     source: ora_plugin_manager::ResolvedReleaseSource,
     artifact: std::path::PathBuf,
 ) -> ora_plugin_manager::ResolvedReleaseSource {

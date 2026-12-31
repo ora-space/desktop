@@ -17,6 +17,7 @@ import {
   fileParentPath,
   filterComposerActions,
   isExcludedAction,
+  searchQuickActions,
   MAX_COMPOSER_FILE_ACTIONS,
   mentionEntriesFromDirectoryListing,
   mentionEntriesFromFileSearch,
@@ -227,6 +228,41 @@ describe("filterComposerActions", () => {
         action.group === "files" ? [action.path] : [],
       ),
     ).toEqual(["packages/app-shell/composer.tsx"]);
+  });
+});
+
+describe("searchQuickActions", () => {
+  const commands = [
+    ...Array.from({ length: 1000 }, (_, index) => ({
+      name: "check-" + index,
+      description: "review a change",
+    })),
+    { name: "code-review", description: "" },
+    { name: "review-branch", description: "" },
+    { name: "review", description: "" },
+  ].map((command) => ({
+    id: "command:" + command.name,
+    group: "commands" as const,
+    label: command.name,
+    description: command.description,
+    command,
+  }));
+
+  it("keeps the exact hit visible ahead of prefix, substring and description matches in a large catalog", () => {
+    const results = searchQuickActions(commands, "  ReViEw  ");
+    expect(results).toHaveLength(1003);
+    expect(
+      visibleComposerActions(results, new Set()).map((action) => action.label),
+    ).toEqual(["review", "review-branch", "code-review", "check-0", "check-1"]);
+    expect(searchQuickActions(commands, "  ")).toBe(commands);
+    expect(commands[0].label).toBe("check-0");
+  });
+
+  it("accepts pasted command tokens without changing slash palette matching", () => {
+    expect(
+      searchQuickActions(commands, "/review").map((action) => action.label),
+    ).toEqual(["review", "review-branch"]);
+    expect(filterComposerActions(commands, "/review")).toEqual([]);
   });
 });
 

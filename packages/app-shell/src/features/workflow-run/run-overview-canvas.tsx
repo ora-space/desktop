@@ -1,3 +1,5 @@
+import { StageProvider } from "../workflow-editor/workflow-stage-navigation";
+import { RunStageNavigation } from "./run-stage-navigation";
 import {
   type MutableRefObject,
   type RefObject,
@@ -23,7 +25,7 @@ import {
   WORKFLOW_ITERATION_NODE_HEIGHT,
   WORKFLOW_ITERATION_NODE_WIDTH,
 } from "@ora/workflow-mock";
-import { Button } from "@ora/ui";
+import { Button, cn } from "@ora/ui";
 import {
   MAX_WORKFLOW_ZOOM,
   MIN_WORKFLOW_ZOOM,
@@ -37,12 +39,16 @@ import {
   RunOverviewStatusProvider,
 } from "./run-overview-node";
 import { RunOverviewEdge } from "./run-overview-edge";
-import type { GraphWorkflowRun, WorkflowArtifact } from "@ora/workflow-runtime";
+import type {
+  GraphWorkflowRun,
+  WorkflowArtifact,
+  NodeRunRound,
+} from "@ora/workflow-runtime";
 import "@xyflow/react/dist/style.css";
 
 const NODE_TYPE = "workflow" as const;
 const EDGE_TYPE = "workflow" as const;
-const FIT_PADDING = 0.18;
+const FIT_PADDING = 0.12;
 const RESIZE_FIT_DEBOUNCE_MS = 160;
 
 const nodeTypes = { [NODE_TYPE]: RunOverviewNode };
@@ -57,14 +63,16 @@ const DEFAULT_EDGE_OPTIONS = {
     width: 22,
     height: 22,
     markerUnits: "userSpaceOnUse",
-    color: "color-mix(in oklch, var(--foreground) 40%, transparent)",
+    color: "color-mix(in oklab, var(--foreground) 42%, transparent)",
   },
 } satisfies DefaultEdgeOptions;
 
 interface RunOverviewCanvasProps {
+  /** Progress excludes disconnected nodes that remain visible on the canvas. */
+  progressRun?: GraphWorkflowRun;
   run: GraphWorkflowRun;
   focusedNodeId: string | null;
-  onFocusNode: (nodeId: string) => void;
+  onFocusNode: (nodeId: string, round?: NodeRunRound) => void;
   /** Used for a soft per-node artifact affordance (count only). */
   artifacts?: WorkflowArtifact[];
   /**
@@ -72,6 +80,8 @@ interface RunOverviewCanvasProps {
    * Overview again after a manual pan/zoom).
    */
   fitRequestKey?: number;
+  /** Reserves right clearance when WorkspaceReviewLayout floats Changes/Files over top-right. */
+  reserveReviewControls?: boolean;
 }
 
 /**
@@ -149,14 +159,14 @@ function RunOverviewViewportControls({ onFit }: { onFit: () => void }) {
 
   return (
     <div
-      className="absolute left-3 top-2 z-10 flex h-8 items-center rounded-lg border border-border/80 bg-background/95 p-px shadow-sm backdrop-blur"
+      className="pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-[var(--wf-radius-card)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-floating)]/95 p-1 shadow-[var(--wf-shadow-floating)] backdrop-blur-md"
       role="toolbar"
       aria-label={t("workflowRun.overview.zoomControls")}
     >
       <Button
         variant="ghost"
         size="icon-sm"
-        className="size-7 rounded-md"
+        className="size-7 rounded-[var(--wf-radius-control)]"
         aria-label={t("workflowRun.overview.zoomOut")}
         disabled={zoom <= MIN_WORKFLOW_ZOOM}
         onClick={() => {
@@ -165,13 +175,13 @@ function RunOverviewViewportControls({ onFit }: { onFit: () => void }) {
       >
         <IconMinus />
       </Button>
-      <span className="flex h-7 w-9 items-center justify-center text-[9px] font-medium tabular-nums text-muted-foreground">
+      <span className="flex h-7 w-10 items-center justify-center text-[11px] font-medium tabular-nums text-muted-foreground">
         {Math.round(zoom * 100)}%
       </span>
       <Button
         variant="ghost"
         size="icon-sm"
-        className="size-7 rounded-md"
+        className="size-7 rounded-[var(--wf-radius-control)]"
         aria-label={t("workflowRun.overview.zoomIn")}
         disabled={zoom >= MAX_WORKFLOW_ZOOM}
         onClick={() => {
@@ -183,7 +193,7 @@ function RunOverviewViewportControls({ onFit }: { onFit: () => void }) {
       <Button
         variant="ghost"
         size="icon-sm"
-        className="size-7 rounded-md"
+        className="size-7 rounded-[var(--wf-radius-control)]"
         aria-label={t("workflowRun.overview.fitView")}
         onClick={() => {
           onFit();
@@ -201,11 +211,13 @@ function RunOverviewViewportControls({ onFit }: { onFit: () => void }) {
  * Clicking a node focuses it for Theater (caller switches mode).
  */
 export function RunOverviewCanvas({
+  progressRun,
   run,
   focusedNodeId,
   onFocusNode,
   artifacts = [],
   fitRequestKey = 0,
+  reserveReviewControls = false,
 }: RunOverviewCanvasProps) {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -297,66 +309,83 @@ export function RunOverviewCanvas({
   return (
     <div
       ref={containerRef}
-      className="relative min-h-0 flex-1 bg-muted/15"
+      className="relative min-h-0 flex-1 bg-[var(--wf-surface-canvas)]"
       aria-label={t("workflowRun.overview.label")}
     >
       <ReactFlowProvider>
-        <RunOverviewStatusProvider
-          states={nodeStates}
-          focusedNodeId={overviewFocusedId}
-          activeNodeIds={focus.activeIds}
-          artifactCountByNode={artifactCountByNode}
+        <StageProvider
+          key={run.snapshotId ?? run.id}
+          raw={snapshot.stageLayout}
+          nodes={snapshot.nodes}
         >
-          <ReactFlow
-            nodes={nodes}
-            edges={edges}
-            nodeTypes={nodeTypes}
-            edgeTypes={edgeTypes}
-            defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
-            nodesDraggable={false}
-            nodesConnectable={false}
-            elementsSelectable
-            edgesReconnectable={false}
-            panOnScroll={false}
-            zoomOnScroll
-            zoomOnPinch
-            panOnDrag
-            minZoom={MIN_WORKFLOW_ZOOM}
-            maxZoom={MAX_WORKFLOW_ZOOM}
-            proOptions={{ hideAttribution: true }}
-            onMoveEnd={(event) => {
-              // Programmatic fitView reports a null event; user gestures do not.
-              if (event !== null) {
-                userAdjustedRef.current = true;
-              }
-            }}
-            onNodeClick={(_event, node) => {
-              onFocusNode(node.id);
-            }}
-            className="h-full w-full"
+          <RunOverviewStatusProvider
+            states={nodeStates}
+            focusedNodeId={overviewFocusedId}
+            activeNodeIds={focus.activeIds}
+            artifactCountByNode={artifactCountByNode}
           >
-            <OverviewViewportController
-              containerRef={containerRef}
-              snapshotId={snapshot.id}
-              fitRequestKey={fitRequestKey}
-              userAdjustedRef={userAdjustedRef}
-            />
+            <ReactFlow
+              nodes={nodes}
+              edges={edges}
+              nodeTypes={nodeTypes}
+              edgeTypes={edgeTypes}
+              defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
+              nodesDraggable={false}
+              nodesConnectable={false}
+              elementsSelectable
+              edgesReconnectable={false}
+              panOnScroll={false}
+              zoomOnScroll
+              zoomOnPinch
+              panOnDrag
+              minZoom={MIN_WORKFLOW_ZOOM}
+              maxZoom={MAX_WORKFLOW_ZOOM}
+              proOptions={{ hideAttribution: true }}
+              onMoveEnd={(event) => {
+                // Programmatic fitView reports a null event; user gestures do not.
+                if (event !== null) {
+                  userAdjustedRef.current = true;
+                }
+              }}
+              onNodeClick={(_event, node) => {
+                onFocusNode(node.id);
+              }}
+              className="h-full w-full"
+            >
+              <OverviewViewportController
+                containerRef={containerRef}
+                snapshotId={snapshot.id}
+                fitRequestKey={fitRequestKey}
+                userAdjustedRef={userAdjustedRef}
+              />
+              <Background
+                id="run-overview-dots"
+                variant={BackgroundVariant.Dots}
+                gap={22}
+                size={1.15}
+                color="color-mix(in oklab, var(--foreground) 14%, transparent)"
+              />
+            </ReactFlow>
+          </RunOverviewStatusProvider>
+          <div
+            className={cn(
+              "pointer-events-none absolute inset-x-3 top-2 z-20 flex flex-wrap items-center gap-2",
+              reserveReviewControls && "pr-44",
+            )}
+          >
             <RunOverviewViewportControls
               onFit={() => {
                 userAdjustedRef.current = false;
               }}
             />
-            <Background
-              id="run-overview-dots"
-              variant={BackgroundVariant.Dots}
-              gap={22}
-              size={1.1}
-              color="color-mix(in oklch, var(--foreground) 12%, transparent)"
+            <RunStageNavigation
+              run={progressRun ?? run}
+              onFocus={onFocusNode}
             />
-          </ReactFlow>
-        </RunOverviewStatusProvider>
+          </div>
+        </StageProvider>
       </ReactFlowProvider>
-      <p className="pointer-events-none absolute bottom-3 left-3 rounded-md border border-border/70 bg-background/85 px-2 py-1 text-[10px] text-muted-foreground backdrop-blur-sm">
+      <p className="pointer-events-none absolute bottom-3 left-3 rounded-[var(--wf-radius-control)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-floating)]/95 px-2.5 py-1 text-[11px] text-muted-foreground shadow-xs backdrop-blur-sm">
         {t("workflowRun.overview.hint")}
       </p>
     </div>

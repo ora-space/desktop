@@ -6,24 +6,57 @@ use agent_client_protocol_schema::v1::{
 };
 use ora_acp::{PermissionRequest, ReadOrder, SessionResponse, SessionTraceRegistration};
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use tokio::sync::Notify;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 
+/// Arrival time and the charge held through the final session queue.
+#[derive(Debug)]
+pub(super) struct Arrival {
+    at: tokio::time::Instant,
+    credit: Option<ora_acp::FrameCredit>,
+}
+
+impl Arrival {
+    /// Preserve the observation time across setup and route handoff.
+    pub(super) fn new(credit: Option<ora_acp::FrameCredit>) -> Self {
+        Self {
+            at: tokio::time::Instant::now(),
+            credit,
+        }
+    }
+    /// A reattached session with the same provider ID must not inherit a stale frame.
+    fn matches(&self, registration: Option<&crate::ingress::Registration>) -> bool {
+        self.credit
+            .as_ref()
+            .is_none_or(|credit| registration.is_some_and(|r| r.key == credit.route))
+    }
+    /// Release the ingress charge as the actor takes this event.
+    pub(super) fn take(self) -> tokio::time::Instant {
+        self.at
+    }
+}
+impl From<tokio::time::Instant> for Arrival {
+    fn from(at: tokio::time::Instant) -> Self {
+        Self { at, credit: None }
+    }
+}
+
 /// Carries normal session traffic in the same order observed on the ACP connection.
 #[derive(Debug)]
 pub(super) enum SessionEvent {
-    Update(SessionNotification, tokio::time::Instant),
+    Update(SessionNotification, Arrival),
     Permission(PermissionRequest),
     Response(SessionResponse),
 }
 
 impl SessionEvent {
     /// Capture arrival before actor scheduling can delay progress past its deadline.
+    #[cfg(test)]
     pub(super) fn update(update: SessionNotification) -> Self {
-        Self::Update(update, tokio::time::Instant::now())
+        Self::Update(update, Arrival::new(None))
     }
 
     /// Returns the provider session id used to select the destination route.
@@ -61,7 +94,21 @@ pub(super) struct SessionChannel {
     pub(super) _registration: RouteRegistration,
 }
 
+/// Pin the supervisor identity and generation without retaining a closed
+/// registration's queues, trace subscription or client.
+pub(super) struct ChannelIdentity {
+    pub(super) registry: Arc<RouteRegistry>,
+    pub(super) generation: u64,
+}
+
 impl SessionChannel {
+    /// Preserve the actual route owner even if the host replaces the supervisor.
+    pub(super) fn identity(&self) -> ChannelIdentity {
+        ChannelIdentity {
+            registry: Arc::clone(&self._registration.registry),
+            generation: self.connection.generation,
+        }
+    }
     /// Add the current handshake to the view only. Never mutate provider options or history.
     pub(crate) fn view_options(
         &self,
@@ -126,8 +173,9 @@ impl SessionChannel {
 pub(super) struct RouteRegistry {
     entries: RwLock<HashMap<String, RouteEntry>>,
     next_token: AtomicU64,
+    idle_counter: AtomicU64,
     setup_count: AtomicU64,
-    pending_setup_updates: Mutex<VecDeque<(ReadOrder, SessionNotification)>>,
+    pending_setup_updates: Mutex<VecDeque<(ReadOrder, SessionNotification, Arrival)>>,
     setup_activity: SetupActivity,
     /// Controls a test queues on a route the moment it is registered, before its actor can read it.
     #[cfg(test)]
@@ -135,6 +183,9 @@ pub(super) struct RouteRegistry {
 }
 
 struct RouteEntry {
+    idle: Option<u64>,
+    parked: Arc<AtomicBool>,
+    reservation: Option<crate::ingress::Registration>,
     generation: u64,
     token: u64,
     /// When the answer that set this session up with options was read, if it skipped the queue.
@@ -143,11 +194,78 @@ struct RouteEntry {
     controls: mpsc::UnboundedSender<SessionControl>,
 }
 
+/// Keep dispatch and sealing out until the reserved route owns its setup prefix.
+pub(super) struct Publication<'a> {
+    pending: std::sync::MutexGuard<'a, VecDeque<(ReadOrder, SessionNotification, Arrival)>>,
+    reservation: Option<crate::ingress::Registration>,
+}
+
 impl RouteRegistry {
+    /// Readers may continue admitting frames during publication. Dispatch takes
+    /// this same lock before looking up the route, including for a seal.
+    pub(super) fn begin_publication(
+        &self,
+        budget: Option<&crate::ingress::Budget>,
+        id: &str,
+        creating: bool,
+    ) -> Result<Publication<'_>, &'static str> {
+        let pending = self
+            .pending_setup_updates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let reservation = budget
+            .map(|budget| self.reserve(budget, id, creating))
+            .transpose()?;
+        Ok(Publication {
+            pending,
+            reservation,
+        })
+    }
+
+    /// Reclaim only an actor waiting with empty queues. Leave its durable
+    /// conversation intact so the next prompt follows the usual attach path.
+    fn reserve(
+        &self,
+        budget: &crate::ingress::Budget,
+        id: &str,
+        creating: bool,
+    ) -> Result<crate::ingress::Registration, &'static str> {
+        let mut entries = self.write_entries();
+        match budget.register(id, creating) {
+            Err(crate::ingress::FULL) => {}
+            result => return result,
+        }
+        let mut candidates = entries
+            .iter()
+            .filter_map(|(name, entry)| {
+                if name == id || entry.events.capacity() != entry.events.max_capacity() {
+                    return None;
+                }
+                Some((entry.idle?, name.clone()))
+            })
+            .collect::<Vec<_>>();
+        candidates.sort_unstable();
+        for (_, name) in candidates {
+            let entry = &entries[&name];
+            if entry
+                .reservation
+                .as_ref()
+                .is_some_and(|reservation| reservation.park(budget))
+            {
+                entry.parked.store(true, Ordering::Release);
+                entries.remove(&name);
+                break;
+            }
+        }
+        budget.register(id, creating)
+    }
+
     /// Keeps unrouted notifications briefly while `session/new` reveals its provider id.
     pub(super) fn begin_session_setup(self: &Arc<Self>) -> SetupRegistration {
         self.setup_count.fetch_add(1, Ordering::AcqRel);
         SetupRegistration {
+            budget: None,
+            failure: None,
             registry: self.clone(),
         }
     }
@@ -157,6 +275,7 @@ impl RouteRegistry {
     /// `answered` is when the answer that set the session up was read, for an answer carrying
     /// options that did not come through the session's queue: the options the session pushed before
     /// it are dropped, because that answer already replaced them.
+    #[cfg(test)]
     pub(super) fn register(
         self: &Arc<Self>,
         session_id: &str,
@@ -165,12 +284,30 @@ impl RouteRegistry {
         controls: mpsc::UnboundedSender<SessionControl>,
         answered: Option<ReadOrder>,
     ) -> RouteRegistration {
-        // Serializing registration with setup buffering closes the race where an
-        // update is classified as unrouted immediately before this route appears.
-        let mut pending = self
-            .pending_setup_updates
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        self.register_reserved(
+            self.begin_publication(None, session_id, false).unwrap(),
+            session_id,
+            generation,
+            events,
+            controls,
+            answered,
+        )
+    }
+
+    /// Install a reserved route under the same lock as setup prefix transfer.
+    pub(super) fn register_reserved(
+        self: &Arc<Self>,
+        publication: Publication<'_>,
+        session_id: &str,
+        generation: u64,
+        events: mpsc::Sender<SessionEvent>,
+        controls: mpsc::UnboundedSender<SessionControl>,
+        answered: Option<ReadOrder>,
+    ) -> RouteRegistration {
+        let Publication {
+            mut pending,
+            reservation,
+        } = publication;
         let token = self.next_token.fetch_add(1, Ordering::Relaxed) + 1;
         #[cfg(test)]
         if let Some(control) = self
@@ -181,26 +318,33 @@ impl RouteRegistry {
         {
             let _ = controls.send(control);
         }
-        self.write_entries().insert(
-            session_id.to_string(),
-            RouteEntry {
-                generation,
-                token,
-                answered,
-                events: events.clone(),
-                controls,
-            },
-        );
         let mut retained = VecDeque::new();
-        while let Some((order, update)) = pending.pop_front() {
+        while let Some((order, update, arrival)) = pending.pop_front() {
             if update.session_id.0.as_ref() != session_id {
-                retained.push_back((order, update));
-            } else if !answered_since(answered, order, &update) {
-                let _ = events.try_send(SessionEvent::update(update));
+                retained.push_back((order, update, arrival));
+            } else if arrival.matches(reservation.as_ref())
+                && !answered_since(answered, order, &update)
+            {
+                let _ = events.try_send(SessionEvent::Update(update, arrival));
             }
         }
         *pending = retained;
+        let parked = Arc::new(AtomicBool::new(false));
+        self.write_entries().insert(
+            session_id.to_string(),
+            RouteEntry {
+                idle: None,
+                parked: parked.clone(),
+                reservation,
+                generation,
+                token,
+                answered,
+                events,
+                controls,
+            },
+        );
         RouteRegistration {
+            parked,
             session_id: session_id.to_string(),
             token,
             registry: self.clone(),
@@ -240,24 +384,44 @@ impl RouteRegistry {
         event: SessionEvent,
         order: ReadOrder,
     ) -> Result<(), Box<SessionEvent>> {
+        self.route_reserved(event, order, None)
+    }
+
+    /// A permission addressed to a replaced route must be settled as an orphan.
+    pub(super) fn route_reserved(
+        &self,
+        event: SessionEvent,
+        order: ReadOrder,
+        expected: Option<u64>,
+    ) -> Result<(), Box<SessionEvent>> {
         let mut pending = self
             .pending_setup_updates
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let session_id = event.session_id().to_string();
-        let route = self
-            .read_entries()
-            .get(&session_id)
-            .map(|entry| (entry.token, entry.answered, entry.events.clone()));
-        match route {
-            // Read before the answer but routed after it: the answer already replaced it.
-            Some((_, answered, _))
-                if matches!(&event, SessionEvent::Update(update, _)
-                    if answered_since(answered, order, update)) =>
-            {
-                Ok(())
+        let route = {
+            let entries = self.read_entries();
+            if let Some(entry) = entries.get(&session_id) {
+                if expected
+                    .is_some_and(|key| entry.reservation.as_ref().is_none_or(|r| r.key != key))
+                {
+                    return Err(Box::new(event));
+                }
+                // An old route cannot deliver into a replacement, and setup
+                // options read before the answer must not replace its snapshot.
+                if let SessionEvent::Update(update, arrival) = &event
+                    && (!arrival.matches(entry.reservation.as_ref())
+                        || answered_since(entry.answered, order, update))
+                {
+                    return Ok(());
+                }
+                Some((entry.token, entry.events.clone()))
+            } else {
+                None
             }
-            Some((token, _, events)) => match events.try_send(event) {
+        };
+        match route {
+            Some((token, events)) => match events.try_send(event) {
                 Err(TrySendError::Full(event)) => {
                     if let Some(entry) = self.remove_route(&session_id, token) {
                         let _ = entry.controls.send(SessionControl::QueueOverflow);
@@ -271,11 +435,11 @@ impl RouteRegistry {
                 Ok(()) => Ok(()),
             },
             None if self.setup_count.load(Ordering::Acquire) > 0 => match event {
-                SessionEvent::Update(update, _) => {
-                    if pending.len() == super::CONTRACT_QUEUE_CAPACITY {
+                SessionEvent::Update(update, arrival) => {
+                    if arrival.credit.is_none() && pending.len() == super::CONTRACT_QUEUE_CAPACITY {
                         pending.pop_front();
                     }
-                    pending.push_back((order, update));
+                    pending.push_back((order, update, arrival));
                     // The agent emitted traffic while a create is still waiting for its session
                     // id, which is the only aliveness proof a `session/new` deadline can observe.
                     self.setup_activity.record();
@@ -284,6 +448,29 @@ impl RouteRegistry {
                 SessionEvent::Permission(_) | SessionEvent::Response(_) => Err(Box::new(event)),
             },
             None => Err(Box::new(event)),
+        }
+    }
+
+    /// Only the registration that failed admission may be sealed.
+    pub(super) fn seal(&self, session: &str, route: u64) {
+        self.pending_setup_updates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(_, _, arrival)| {
+                arrival
+                    .credit
+                    .as_ref()
+                    .is_none_or(|credit| credit.route != route)
+            });
+        let token = self
+            .read_entries()
+            .get(session)
+            .filter(|entry| entry.reservation.as_ref().is_some_and(|r| r.key == route))
+            .map(|entry| entry.token);
+        if let Some(token) = token
+            && let Some(entry) = self.remove_route(session, token)
+        {
+            let _ = entry.controls.send(SessionControl::QueueOverflow);
         }
     }
 
@@ -343,24 +530,70 @@ fn answered_since(
 }
 
 pub(super) struct RouteRegistration {
+    parked: Arc<AtomicBool>,
     session_id: String,
     token: u64,
     registry: Arc<RouteRegistry>,
 }
 
 impl RouteRegistration {
-    /// Each supervisor has its own routes, even if process generation numbers coincide.
-    pub(super) fn belongs_to(&self, registry: &Arc<RouteRegistry>) -> bool {
-        Arc::ptr_eq(&self.registry, registry)
+    /// Commands pin the route before dispatch. Idle eviction holds the same lock.
+    pub(super) fn idle(&self, waiting: bool) -> bool {
+        if let Some(entry) = self.registry.write_entries().get_mut(&self.session_id)
+            && entry.token == self.token
+        {
+            entry.idle =
+                waiting.then(|| self.registry.idle_counter.fetch_add(1, Ordering::Relaxed));
+        }
+        self.parked.load(Ordering::Acquire)
     }
 }
 
 /// Bounds the lifetime in which an as-yet-unknown session id may emit setup updates.
 pub(super) struct SetupRegistration {
+    pub(super) failure: Option<tokio::sync::watch::Receiver<()>>,
+    pub(super) budget: Option<crate::ingress::Budget>,
     registry: Arc<RouteRegistry>,
 }
 
+/// A late provider success can outlive the caller's setup registration.
+pub(super) struct SetupCleanup {
+    registry: Arc<RouteRegistry>,
+    budget: crate::ingress::Budget,
+}
+
+impl SetupCleanup {
+    /// Discard only this ID's unpublished prefix, without disturbing a live owner.
+    pub(super) fn retire(&self, id: &str) -> bool {
+        let mut pending = self
+            .registry
+            .pending_setup_updates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Ok(key) = self.budget.retire_unclaimed(id) else {
+            return false;
+        };
+        if let Some(key) = key {
+            pending.retain(|(_, _, arrival)| {
+                arrival
+                    .credit
+                    .as_ref()
+                    .is_none_or(|credit| credit.route != key)
+            });
+        }
+        true
+    }
+}
+
 impl SetupRegistration {
+    /// Capture cleanup independently of the lifetime of the waiting caller.
+    pub(super) fn cleanup(&self) -> Option<SetupCleanup> {
+        self.budget.clone().map(|budget| SetupCleanup {
+            registry: self.registry.clone(),
+            budget,
+        })
+    }
+
     /// The activity signal a `session/new` deadline waits on to distinguish a slow setup from a
     /// hung agent.
     ///
@@ -397,6 +630,25 @@ impl SetupActivity {
 
 impl Drop for SetupRegistration {
     fn drop(&mut self) {
+        if let Some(budget) = self.budget.take() {
+            budget.end_setup();
+            if self
+                .failure
+                .as_ref()
+                .is_some_and(|signal| signal.has_changed().unwrap_or(true))
+            {
+                self.registry
+                    .pending_setup_updates
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .retain(|(_, _, arrival)| {
+                        arrival
+                            .credit
+                            .as_ref()
+                            .is_none_or(|credit| budget.current(credit.route))
+                    });
+            }
+        }
         if self.registry.setup_count.fetch_sub(1, Ordering::AcqRel) == 1 {
             self.registry
                 .pending_setup_updates
@@ -431,6 +683,127 @@ pub(crate) mod tests {
     use serde_json::{Value, json};
     use std::sync::Arc;
     use tokio::sync::mpsc;
+
+    /// More than 128 conversations can share a generation over its lifetime.
+    #[test]
+    fn full_registry_parks_only_the_oldest_empty_idle_route() {
+        let routes = Arc::new(RouteRegistry::default());
+        let budget = crate::ingress::Budget::default();
+        let mut held = Vec::new();
+        for n in 0..crate::ingress::MAX_ROUTES {
+            let id = n.to_string();
+            let registration = routes.begin_publication(Some(&budget), &id, true).unwrap();
+            let (tx, rx) = mpsc::channel(1);
+            let (terminal, controls) = mpsc::unbounded_channel();
+            let route = routes.register_reserved(registration, &id, 1, tx, terminal, None);
+            held.push((route, rx, controls));
+        }
+        assert!(routes.reserve(&budget, "new", true).is_err());
+        for index in [1, 2, 3] {
+            assert!(!held[index].0.idle(true));
+        }
+        assert!(matches!(
+            routes.reserve(&budget, "0", true),
+            Err("agent session already registered")
+        ));
+        assert_eq!(routes.read_entries().len(), crate::ingress::MAX_ROUTES);
+        let _pending = budget
+            .admit(
+                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"1"}}),
+                128,
+            )
+            .unwrap();
+        let _new = routes.reserve(&budget, "new", true).unwrap();
+        assert!(held[2].0.idle(false));
+        assert!(!held[1].0.idle(false));
+        let _reattached = routes.reserve(&budget, "2", false).unwrap();
+        assert!(held[3].0.idle(false));
+        assert!(!held[0].0.idle(false));
+    }
+
+    /// Seal the new lane while the route is unpublished and its first update
+    /// is still in the setup buffer. Dispatch must wait for prefix transfer.
+    #[test]
+    fn seal_during_publication_preserves_setup_prefix_and_terminal() {
+        let routes = Arc::new(RouteRegistry::default());
+        let budget = crate::ingress::Budget::default();
+        budget.limit_route(1, 256);
+        let _setup = routes.begin_session_setup();
+        let _watch = budget.begin_setup();
+        let frame = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"one"}});
+        let Some(ora_acp::Incoming::Frame(_, credit)) = budget.admit(frame.clone(), 128) else {
+            panic!("missing prefix")
+        };
+        let update = SessionNotification::new(
+            "one",
+            SessionUpdate::SessionInfoUpdate(SessionInfoUpdate::new()),
+        );
+        routes
+            .route_event(SessionEvent::Update(
+                update.clone(),
+                super::Arrival::new(credit),
+            ))
+            .unwrap();
+        let publication = routes
+            .begin_publication(Some(&budget), "one", true)
+            .unwrap();
+        let Some(ora_acp::Incoming::Seal { session, route }) = budget.admit(frame, 128) else {
+            panic!("missing seal")
+        };
+        assert!(routes.pending_setup_updates.try_lock().is_err());
+        let (tx, mut rx) = mpsc::channel(1);
+        let (terminal, mut controls) = mpsc::unbounded_channel();
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| routes.seal(&session, route));
+            let _live = routes.register_reserved(publication, "one", 1, tx, terminal, None);
+            assert!(matches!(rx.try_recv(),Ok(SessionEvent::Update(seen,_)) if seen==update));
+            worker.join().unwrap();
+            assert!(matches!(
+                controls.try_recv(),
+                Ok(SessionControl::QueueOverflow)
+            ));
+            routes.fail_generation(1, crate::support::runtime_unavailable());
+            assert!(controls.try_recv().is_err());
+        });
+    }
+
+    /// A stale prefix cannot reach an identically named replacement, and a
+    /// sealed registration cannot be failed again on generation teardown.
+    #[test]
+    fn old_credit_and_disconnect_cannot_cross_a_seal() {
+        let routes = Arc::new(RouteRegistry::default());
+        let budget = crate::ingress::Budget::default();
+        let first = routes.reserve(&budget, "one", true).unwrap();
+        let Some(ora_acp::Incoming::Frame(_, credit)) = budget.admit(
+            json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"one"}}),
+            128,
+        ) else {
+            panic!("missing credit")
+        };
+        drop(first);
+        let next = routes
+            .begin_publication(Some(&budget), "one", false)
+            .unwrap();
+        let key = next.reservation.as_ref().unwrap().key;
+        let (tx, mut rx) = mpsc::channel(1);
+        let (terminal, mut controls) = mpsc::unbounded_channel();
+        let _live = routes.register_reserved(next, "one", 1, tx, terminal, None);
+        let update = SessionNotification::new(
+            "one",
+            SessionUpdate::SessionInfoUpdate(SessionInfoUpdate::new()),
+        );
+        routes
+            .route_event(SessionEvent::Update(update, super::Arrival::new(credit)))
+            .unwrap();
+        assert!(rx.try_recv().is_err());
+        routes.seal("one", key);
+        routes.fail_generation(1, crate::support::runtime_unavailable());
+        assert!(matches!(
+            controls.try_recv(),
+            Ok(SessionControl::QueueOverflow)
+        ));
+        assert!(controls.try_recv().is_err());
+    }
 
     #[test]
     fn view_projects_handshake_without_changing_provider_options() {
@@ -496,6 +869,7 @@ pub(crate) mod tests {
             AcpInboundEvent::SessionUpdate(_)
             | AcpInboundEvent::ExtensionNotification(_)
             | AcpInboundEvent::PermissionRequest(_)
+            | AcpInboundEvent::Sealed { .. }
             | AcpInboundEvent::Fatal(_) => panic!("expected session response"),
         }
     }
@@ -579,7 +953,8 @@ pub(crate) mod tests {
     #[test]
     fn returns_a_permission_that_has_no_session_route() {
         let routes = RouteRegistry::default();
-        let permission = PermissionRequest {
+        let permission = || PermissionRequest {
+            credit: None,
             request_id: RequestId::Number(7),
             request: RequestPermissionRequest::new(
                 "missing-session",
@@ -588,15 +963,49 @@ pub(crate) mod tests {
             ),
         };
 
-        match routes.route_event(SessionEvent::Permission(permission.clone())) {
+        match routes.route_event(SessionEvent::Permission(permission())) {
             Err(event) => match *event {
-                SessionEvent::Permission(received) => assert_eq!(received, permission),
+                SessionEvent::Permission(received) => {
+                    let expected = permission();
+                    assert_eq!(
+                        (received.request_id, received.request),
+                        (expected.request_id, expected.request)
+                    );
+                }
                 SessionEvent::Update(_, _) | SessionEvent::Response(_) => {
                     panic!("expected permission request")
                 }
             },
             Ok(()) => panic!("expected missing route"),
         }
+    }
+
+    /// A late answer cannot steal another route or refresh future setup deadlines.
+    #[test]
+    fn late_setup_cleanup_discards_only_the_unclaimed_prefix() {
+        let routes = Arc::new(RouteRegistry::default());
+        let budget = crate::ingress::Budget::default();
+        let mut setup = routes.begin_session_setup();
+        setup.failure = Some(budget.begin_setup());
+        setup.budget = Some(budget.clone());
+        let cleanup = setup.cleanup().unwrap();
+        let _live = budget.register("live", false).unwrap();
+        let frame = || serde_json::json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"late"}});
+        let Some(ora_acp::Incoming::Frame(_, credit)) = budget.admit(frame(), 128) else {
+            panic!("no prefix")
+        };
+        let update = SessionNotification::new(
+            "late",
+            SessionUpdate::SessionInfoUpdate(SessionInfoUpdate::new()),
+        );
+        routes
+            .route_event(SessionEvent::Update(update, super::Arrival::new(credit)))
+            .unwrap();
+        assert_eq!(routes.pending_setup_updates.lock().unwrap().len(), 1);
+        assert!(cleanup.retire("late"));
+        assert!(routes.pending_setup_updates.lock().unwrap().is_empty());
+        assert!(budget.admit(frame(), 128).is_none());
+        assert!(!cleanup.retire("live"));
     }
 
     /// Verifies session/new updates survive until the provider id can be registered.

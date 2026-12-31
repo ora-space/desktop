@@ -79,7 +79,6 @@ function renderManager(plugins: InstalledPlugin[], entries: McpHealthEntry[]) {
         plugins={plugins}
         filter={{ kind: "search", text: "" }}
         onFilterChange={() => undefined}
-        onBack={() => undefined}
         onConfigure={() => undefined}
         onImport={() => undefined}
         importing={false}
@@ -99,10 +98,22 @@ describe("PluginManager MCP health row", () => {
     // Install state, configuration completeness, and Host health stay three separate facts.
     const slot = await screen.findByText(/无法启动|mcp_spawn_failed/);
     expect(slot).toBeDefined();
+    expect(screen.getByText(/1\.0\.0 · mcp · 按需连接/)).toBeVisible();
+    expect(screen.queryByText(/mcp · (stopped|已停止)/i)).toBeNull();
     expect(document.querySelector("[data-slot='mcp-health']")).toHaveAttribute(
       "data-mcp-health",
       "unhealthy",
     );
+  });
+
+  it("preserves an explicit MCP failure reason", async () => {
+    const plugin = mcpPlugin("official/failed", { state: "not_declared" });
+    renderManager(
+      [{ ...plugin, runtime: "failed", failureReason: "Invalid manifest" }],
+      [],
+    );
+    expect(await screen.findByText(/mcp · Invalid manifest/)).toBeVisible();
+    expect(screen.queryByText(/按需连接/)).toBeNull();
   });
 
   it("shows no health row while configuration is still incomplete", async () => {

@@ -145,8 +145,7 @@ export function useWorkflowDraftAutosave({
       if (inFlightRef.current !== null) {
         await inFlightRef.current;
       }
-      // Manual save / workflow switch must write even when only the React Flow
-      // viewport changed, because pan/zoom never marks the draft dirty.
+      // A forced flush also captures programmatic viewport changes without a user gesture.
       if (options?.force === true && enabledRef.current) {
         dirtyRef.current = true;
         generationRef.current += 1;

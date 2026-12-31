@@ -4,38 +4,91 @@ use super::*;
 use crate::host_calls::{Arrival, HostCall};
 use agent_client_protocol_schema::v1::ToolCallUpdate;
 
+/// Whether the owner stopped receiving or its bounded queue could not accept the update.
+pub(super) enum OwnerDeliveryError {
+    Closed,
+    Full,
+}
+
+impl OwnerDeliveryError {
+    /// Classifies a failed setup delivery before the provider has a prompt to cancel.
+    pub(super) fn before_send(self) -> (PromptEndCause, Option<TurnEndedBy>, Option<RuntimeError>) {
+        match self {
+            Self::Closed => (
+                PromptEndCause::StreamDropped,
+                Some(TurnEndedBy::SessionEnd),
+                None,
+            ),
+            Self::Full => (
+                PromptEndCause::Unknown,
+                None,
+                Some(
+                    session_event_overflow("prompt output queue overflowed")
+                        .with_turn_failure(crate::turn_failure::internal_failure()),
+                ),
+            ),
+        }
+    }
+}
+
 /// Publish the live view only after the unmodified provider update has been recorded.
 /// A disconnected owner ends the turn, even if other views are still following.
-pub(super) fn forward_update(
+pub(super) async fn forward_update(
     channel: &SessionChannel,
     followers: &mut SessionFollowers,
     events: &mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
     mut update: SessionUpdate,
     tool_timing: Option<ora_contracts::ToolCallTiming>,
-) -> bool {
+    stop: impl std::future::Future<Output = Option<RuntimeCommand>>,
+) -> Result<Option<ActiveInput>, OwnerDeliveryError> {
     if let SessionUpdate::ConfigOptionUpdate(config) = &mut update {
         config.config_options = channel.view_options(&config.config_options);
     }
     followers.send_update(&update, tool_timing.clone());
+    if events.capacity() == 0 && !events.is_closed() {
+        // Hold just this recorded update for a brief scheduling stall. This actor is
+        // the only sender. A stop takes priority even if space becomes available.
+        const OWNER_GRACE: std::time::Duration = std::time::Duration::from_millis(16);
+        tokio::select! {
+            biased;
+            command = stop => return Ok(Some(command.map_or(ActiveInput::CommandsClosed, ActiveInput::Command))),
+            _ = tokio::time::sleep(OWNER_GRACE) => {}
+            _ = events.reserve() => {}
+        }
+    }
+    send_owner_update(events, update, tool_timing).map(|()| None)
+}
+
+/// Preserves the difference between a stalled owner and one that released its stream.
+pub(super) fn send_owner_update(
+    events: &mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
+    update: SessionUpdate,
+    tool_timing: Option<ora_contracts::ToolCallTiming>,
+) -> Result<(), OwnerDeliveryError> {
     events
         .try_send(Ok(PromptSessionEvent::SessionUpdate {
             update,
             tool_timing,
+            seq: None,
         }))
-        .is_ok()
+        .map_err(|error| match error {
+            mpsc::error::TrySendError::Closed(_) => OwnerDeliveryError::Closed,
+            mpsc::error::TrySendError::Full(_) => OwnerDeliveryError::Full,
+        })
 }
 
 impl<H: AgentRuntimeHost> RuntimeActor<H> {
     /// Records and shows what the host reported about calls of its own tools: `first`, and
-    /// whatever else has arrived. An owner that is gone is noticed with the agent's next update.
+    /// whatever else has arrived. The record and the other views get all of it; the error says
+    /// that the owner of the turn did not.
     pub(super) fn show_host_calls(
         &mut self,
         first: Option<Arrival>,
-        channel: &SessionChannel,
         followers: &mut SessionFollowers,
         events: &mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
         tool_timings: &mut ToolTimings,
-    ) {
+    ) -> Result<(), OwnerDeliveryError> {
+        let mut delivered = Ok(());
         let mut next = first.or_else(|| self.host_tools.calls.ready());
         while let Some(arrival) = next {
             next = self.host_tools.calls.ready();
@@ -58,7 +111,38 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             if outlives_turn {
                 self.recorder.outlive_turn(&id);
             }
-            forward_update(channel, followers, events, update, timing);
+            followers.send_update(&update, timing.clone());
+            delivered = delivered.and(send_owner_update(events, update, timing));
+        }
+        delivered
+    }
+
+    /// Ends a running prompt after the owner closed its stream or its output queue filled.
+    pub(super) async fn finish_owner_delivery_failure(
+        &mut self,
+        mut channel: SessionChannel,
+        stop: crate::turn_cancel::PromptStop<'_>,
+        delivery: OwnerDeliveryError,
+    ) {
+        self.accept_changes_on(&mut channel);
+        match delivery {
+            OwnerDeliveryError::Full => {
+                self.fail_overflowed_prompt(channel, stop, "prompt output queue overflowed")
+                    .await;
+            }
+            OwnerDeliveryError::Closed => {
+                stop.end_report.record(PromptEndCause::StreamDropped);
+                self.end_timed_turn_with(
+                    StopReason::Cancelled,
+                    stop.tool_timings,
+                    Some(TurnEndedBy::SessionEnd),
+                    None,
+                    false,
+                );
+                stop.followers.finish(StopReason::Cancelled);
+                self.cancel(stop.client, stop.permissions).await;
+                self.isolate_channel(channel).await;
+            }
         }
     }
 

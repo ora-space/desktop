@@ -36,6 +36,8 @@ export function useWorkspaceRoot(workspaceId: string | undefined): {
   root: string | undefined;
   /** True while no root is known, also after the host failed to resolve one. */
   isUnresolved: boolean;
+  /** True only while the root is still being looked up. */
+  isPending: boolean;
   /** The directory is on a server: its paths are case-sensitive and nothing here can open them. */
   onServer: boolean;
 } {
@@ -51,6 +53,7 @@ export function useWorkspaceRoot(workspaceId: string | undefined): {
   return {
     root,
     isUnresolved: root === undefined,
+    isPending: location === null && cwd.isPending,
     onServer: location !== null,
   };
 }

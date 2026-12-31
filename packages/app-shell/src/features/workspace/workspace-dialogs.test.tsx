@@ -701,6 +701,52 @@ describe("WorkspaceDialogs project deletion", () => {
   });
 });
 
+it("sends the confirmed entry membership when deleting a session", async () => {
+  const user = userEvent.setup();
+  const state = createFixtureState();
+  const calls: unknown[] = [];
+  const client = createTestClient({
+    ...createFixtureHandlers(state),
+    deleteSession: async (request) => {
+      calls.push(request);
+      return { sessionId: request.sessionId };
+    },
+  });
+  const Wrapper = createHookWrapper(
+    client,
+    createTestQueryClient(),
+    createChatStore(client.session),
+  );
+  const versions: [string, boolean][] = [
+    ["s1", false],
+    ["edited", true],
+  ];
+  useUiStore.getState().setDeleteTarget({
+    kind: "session",
+    id: "s1",
+    name: "Test",
+    versions,
+    pending: 0,
+  });
+  render(
+    <Wrapper>
+      <AppI18nProvider>
+        <PlatformProvider adapter={createStubPlatform()}>
+          <TooltipProvider>
+            <WorkspaceDialogs />
+          </TooltipProvider>
+        </PlatformProvider>
+      </AppI18nProvider>
+    </Wrapper>,
+  );
+
+  await user.click(screen.getByRole("button", { name: /^删除$|^Delete$/ }));
+
+  await waitFor(() =>
+    expect(calls).toEqual([{ sessionId: "s1", expectedVersions: versions }]),
+  );
+});
+
 describe("WorkspaceDialogs task deletion", () => {
   it("deletes every task session before deleting its worktree task", async () => {
     const sessionIds = ["s1", "s2"] as const;

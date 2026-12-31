@@ -63,6 +63,9 @@ impl WorkspaceDirectory for Directory {
 
 #[derive(Default)]
 struct InstalledPlugin {
+    /// Opt into fresh pipe-backed processes for each automatic restart.
+    restart_root: Option<PathBuf>,
+    launches: AtomicU64,
     /// Mirrors Node's exclusive lifecycle, which never restarts a failed process by itself.
     exclusive: std::sync::atomic::AtomicBool,
     installed: Mutex<bool>,
@@ -180,6 +183,10 @@ impl AgentAttach for InstalledPlugin {
         &self,
         _plugin_id: &PluginId,
     ) -> Result<AgentPluginAttachment, ConnectionError> {
+        if let Some(root) = &self.restart_root {
+            let generation = self.launches.fetch_add(1, Ordering::AcqRel) + 1;
+            self.install(root, generation, true).await;
+        }
         self.attachment
             .lock()
             .unwrap()
@@ -294,6 +301,12 @@ async fn serve_plugin(
                         }})).await.unwrap();
                         json!({"stopReason":"end_turn"})
                     }
+                    None if frame["result"]["stallReader"] == true => {
+                        // Keep the pipe open but stop reading until the host kills this process.
+                        let mut killed = exited.subscribe();
+                        let _ = killed.wait_for(|done| *done).await;
+                        return;
+                    }
                     other => panic!("unexpected ACP request: {other:?}"),
                 };
                 json!({"jsonrpc":"2.0","method":"agent/acp","params":{"jsonrpc":"2.0","id":frame["id"],"result":result}})
@@ -305,6 +318,56 @@ async fn serve_plugin(
         }
     }
     exited.send_replace(true);
+}
+
+/// A blocked settlement writer consumes one restart per generation, including
+/// the fourth failure that stops the supervisor rather than spawning a fifth.
+#[tokio::test]
+async fn settlement_saturation_trips_the_desktop_restart_circuit() {
+    use crate::connection::{ConnectionStatus, ConnectionSupervisor};
+    use ora_plugin_runtime::PluginRuntimeError;
+
+    let directory = TempDir::new().unwrap();
+    let host = Arc::new(InstalledPlugin {
+        installed: Mutex::new(true),
+        restart_root: Some(directory.path().to_path_buf()),
+        ..Default::default()
+    });
+    let supervisor = ConnectionSupervisor::start::<ReplacementHost>(
+        AgentRef::parse(PLUGIN).unwrap(),
+        PluginId::parse(PLUGIN).unwrap(),
+        Default::default(),
+        host.clone(),
+        RedactionRegistry::default(),
+        MemorySessionStore::default(),
+        directory.path().to_path_buf(),
+        crate::clock::SystemClock,
+    );
+    tokio::time::timeout(Duration::from_secs(30),async {
+        for generation in 1..=4 {
+            let runtime=loop {
+                if let Ok(connection)=supervisor.current() && connection.generation==generation {
+                    break connection.runtime;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            let mut saturated=false;
+            for id in 0..512 {
+                let reply=json!({"jsonrpc":"2.0","id":id,"result":{"stallReader":true,"padding":"x".repeat(1024)}});
+                match runtime.try_notify_settlement("agent/acp",reply){
+                    Ok(())=>{},
+                    Err(PluginRuntimeError::SettlementQueueFull)=>{saturated=true;break;},
+                    Err(error)=>panic!("unexpected settlement failure: {error}"),
+                }
+            }
+            assert!(saturated);
+            runtime.wait_for_exit().await;
+        }
+        while supervisor.status()!=ConnectionStatus::Failing {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("four failed generations should end automatic restarts");
+    assert_eq!(host.launches.load(Ordering::Acquire), 4);
 }
 
 /// Proves the admitted turn actually reached the expected process incarnation.

@@ -1,4 +1,13 @@
 import type { AnchorHTMLAttributes, ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuTrigger,
+  ContextMenuItem,
+  toast,
+} from "@ora/ui";
+import { writeClipboardText } from "../editor/text-edit-context-menu";
 import { useOptionalPlatform } from "../../platform";
 
 const HTTP_HREF = /^https?:/i;
@@ -27,7 +36,8 @@ export function ChatExternalLink({
   ...props
 }: ChatExternalLinkProps) {
   const platform = useOptionalPlatform();
-  return (
+  const { t } = useTranslation();
+  const anchor = (
     <a
       href={href}
       target="_blank"
@@ -44,5 +54,35 @@ export function ChatExternalLink({
     >
       {children}
     </a>
+  );
+  if (!platform || !HTTP_HREF.test(href)) return anchor;
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger className="select-text" render={anchor} />
+      <ContextMenuContent>
+        <ContextMenuItem
+          onClick={() =>
+            void platform.openExternalUrl(href).catch(() =>
+              toast.error(
+                t("locationActions.openFailed", {
+                  app: t("locationActions.openWeb"),
+                }),
+              ),
+            )
+          }
+        >
+          {t("locationActions.openWeb")}
+        </ContextMenuItem>
+        <ContextMenuItem
+          onClick={async () => {
+            if (await writeClipboardText(href))
+              toast.success(t("locationActions.copied"));
+            else toast.error(t("locationActions.copyFailed"));
+          }}
+        >
+          {t("locationActions.copyWeb")}
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
   );
 }

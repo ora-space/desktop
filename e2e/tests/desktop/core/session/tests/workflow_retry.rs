@@ -1,6 +1,8 @@
 //! Automatic retry of failed agent attempts through the public workflow commands, the real
 //! session driver, and the fake ACP agent.
 
+mod portable;
+
 use super::workflow_resume::run_case;
 use super::{agent_ref, install_fake_opencode_plugin, main_workspace_id, open_ready_backend};
 use crate::setup::DesktopTestSetup;
@@ -104,6 +106,15 @@ impl Published {
 
     /// Creates and starts one run of the workflow; returns its id.
     pub(super) fn start_run(&self, inject_last_failure: Option<bool>) -> Result<String, TestError> {
+        self.start_with_routing(inject_last_failure, None, None)
+    }
+    /// Supply the same per-run policy a user can set at launch.
+    pub(super) fn start_with_routing(
+        &self,
+        inject_last_failure: Option<bool>,
+        allow_agent_switch: Option<bool>,
+        preferred_agent: Option<String>,
+    ) -> Result<String, TestError> {
         let run = self
             .runs
             .create(CreateWorkflowRunRequest {
@@ -113,6 +124,8 @@ impl Published {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch,
+                preferred_agent,
                 inject_last_failure,
             })?
             .run;
@@ -266,21 +279,21 @@ pub(super) fn attempts(detail: &GetWorkflowRunResponse) -> Vec<(String, u32, Str
         .collect()
 }
 
-/// E3: the agent's first prompt fails; the node retries by itself in a fresh session with no
-/// failure block, the run succeeds without a resume, and the failed attempt stays readable.
+/// E3: setup failed before admission, so the next attempt may send.
 #[test]
-fn a_failed_session_is_retried_automatically_and_the_run_succeeds() -> TestResult {
+fn a_failed_setup_retries_before_the_only_prompt() -> TestResult {
     run_case(async {
         let setup = DesktopTestSetup::new()?;
         let published = Published::new(
             &setup,
             single_agent_graph(json!({
                 "executor": {"agentCli": agent_ref(), "modelId": "anthropic/claude-sonnet-4"},
-                "prompt": "[fail-times:1] build it",
+                "prompt": "build it",
                 "retry": {"enabled": true, "maxRetries": 2, "initialDelaySeconds": 0}
             })),
         )?;
         let package_root = &published.package_root;
+        fs::write(package_root.join("fail_setup_count"), "1")?;
         let detail = run_to_success(&published).await?;
 
         let failed = detail.failed_attempts.clone().unwrap_or_default();
@@ -301,13 +314,16 @@ fn a_failed_session_is_retried_automatically_and_the_run_succeeds() -> TestResul
             failed[0]
                 .source_chain
                 .iter()
-                .any(|line| line.contains("fake agent failed prompt 1 of 1 on purpose")),
+                .any(|line| line.contains("planned setup refusal")),
             "{:?}",
             failed[0]
         );
-        // Exactly the one planned prompt failure happened; the retry's prompt went through.
-        assert_eq!(prompt_failures(package_root), "[fail-times:1]\n");
+        assert!(prompt_failures(package_root).is_empty());
         let payload = worker_payload(&detail)?;
+        assert_eq!(
+            payload["effectiveExecutor"]["modelId"],
+            json!("anthropic/claude-sonnet-4")
+        );
         assert_eq!(
             (
                 &payload["auto_retry"],
@@ -316,25 +332,16 @@ fn a_failed_session_is_retried_automatically_and_the_run_succeeds() -> TestResul
             (&json!({"retry": 1, "max_retries": 2}), None),
             "{payload}"
         );
-        let sessions = prompted_sessions(package_root);
-        assert_eq!(sessions.len(), 2, "{sessions:?}");
-        assert_ne!(sessions[0], sessions[1]);
-        // Ora's own session ids: the failed attempt keeps its session, the retry has another.
-        let live_session = detail
-            .nodes
-            .iter()
-            .find(|node| node.node_id == "worker")
-            .and_then(|node| node.session_id.clone());
-        assert!(failed[0].session_id.is_some() && live_session.is_some());
-        assert_ne!(failed[0].session_id, live_session);
+        assert_eq!(prompted_sessions(package_root).len(), 1);
+        assert!(failed[0].session_id.is_none());
+        assert!(worker(&detail)?.0.session_id.is_some());
         Ok(())
     })
 }
 
-/// E4: a structured-output failure is retried with the failure block injected once, which the
-/// fake agent answers with valid JSON.
+/// E4: an invalid answer is not evidence that no tools ran.
 #[test]
-fn a_structured_output_failure_is_retried_with_the_failure_injected() -> TestResult {
+fn an_invalid_answer_does_not_replay_the_task() -> TestResult {
     run_case(async {
         let setup = DesktopTestSetup::new()?;
         let published = Published::new(
@@ -354,22 +361,61 @@ fn a_structured_output_failure_is_retried_with_the_failure_injected() -> TestRes
                 }
             })),
         )?;
-        let detail = run_to_success(&published).await?;
+        let id = published.start_run(None)?;
+        let detail = published.settle(&id, WorkflowRunStatus::Failed).await?;
+        let (_, payload) = worker(&detail)?;
+        assert_eq!(payload["error_detail"]["kind"], json!("structured_output"));
+        assert_eq!(payload["error_detail"]["auto_retryable"], json!(false));
+        assert_eq!(prompted_sessions(&published.package_root).len(), 1);
+        Ok(())
+    })
+}
 
-        assert_eq!(
-            attempts(&detail),
-            vec![("worker".to_string(), 1, "structured_output".to_string())]
+/// A bound session must not be dispatched again when its agent has no input pipe left.
+#[cfg(any(unix, windows))]
+#[test]
+fn a_bound_first_write_failure_never_redispatches() -> TestResult {
+    run_case(async {
+        let setup = DesktopTestSetup::new()?;
+        let published = Published::new(
+            &setup,
+            single_agent_graph(json!({
+                "executor": {"agentCli": agent_ref(), "modelId": "anthropic/claude-sonnet-4"},
+                "prompt": "build it",
+                "retry": {"enabled": true, "maxRetries": 2, "initialDelaySeconds": 0}
+            })),
+        )?;
+        let root = &published.package_root;
+        fs::write(root.join("close_input_after_setup"), "1")?;
+        let control = run_to_success(&published).await?;
+        assert!(worker(&control)?.0.session_id.is_some());
+        let sequence = fs::read_to_string(root.join("probe_methods.txt"))?;
+        assert!(
+            sequence.starts_with("session/new\nsession/prompt\n"),
+            "{sequence}"
         );
-        let payload = worker_payload(&detail)?;
-        let injected = payload["injected_failure_context"]
-            .as_str()
-            .ok_or("the retry must record the injected failure block")?;
-        assert_eq!(
-            injected.matches("Previous attempt").count(),
-            1,
-            "{injected}"
-        );
-        assert_eq!(prompted_sessions(&published.package_root).len(), 2);
+        assert_eq!(prompted_sessions(root).len(), 1);
+        fs::write(root.join("probe_methods.txt"), "")?;
+        fs::write(root.join("acp_calls.txt"), "")?;
+        fs::write(root.join("break_pipe"), "1")?;
+        let id = published.start_run(None)?;
+        let detail = published.settle(&id, WorkflowRunStatus::Failed).await?;
+        let calls = fs::read_to_string(root.join("probe_methods.txt"))?;
+        let (row, payload) = worker(&detail)?;
+        assert_eq!(payload["error_detail"]["attempt"], 1);
+        assert!(matches!(
+            payload["error_detail"]["source_chain"][0].as_str(),
+            Some("agent runtime is unavailable" | "agent connection was lost")
+        ));
+        assert!(row.session_id.is_some());
+        assert_eq!(payload["error_detail"]["kind"], "session");
+        assert_eq!(payload["error_detail"]["auto_retryable"], false);
+        assert!(payload.get("auto_retry").is_none());
+        assert!(payload.get("retry_wait").is_none());
+        assert!(attempts(&detail).is_empty());
+        assert!(prompted_sessions(root).is_empty());
+        assert_eq!(calls.lines().filter(|s| *s == "session/new").count(), 1);
+        assert_eq!(calls.lines().filter(|s| *s == "pipe closed").count(), 1);
         Ok(())
     })
 }

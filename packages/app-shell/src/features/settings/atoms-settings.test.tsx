@@ -537,7 +537,9 @@ describe("atom settings content", () => {
     const skillList = screen.getByRole("list", { name: "Skills" });
     expect(importButton).toHaveClass("border");
     expect(newButton).toHaveClass("border");
-    expect(skillList).toHaveClass("md:grid-cols-2");
+    expect(skillList).toHaveClass(
+      "grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))]",
+    );
     expect(await within(skillList).findAllByRole("listitem")).toHaveLength(1);
 
     await user.click(await screen.findByRole("button", { name: "编辑" }));
@@ -2131,3 +2133,193 @@ function renderRestoreImportDialog(session: SkillImportSession) {
     </Wrapper>,
   );
 }
+function renderCatalogEntries(kind: "agent" | "skill", length: number) {
+  const rows = Array.from({ length }, (_, i) => ({
+    id: String(i),
+    namespace: "local",
+    name: "entry-" + i,
+    description: "Description",
+  }));
+  renderSettings(kind, (handlers) => {
+    handlers.listAgents = async () => ({ agents: rows });
+    handlers.listSkills = async () => ({
+      storageRootReachable: true,
+      skills: rows.map((row) => ({
+        ...row,
+        source: { kind: "local" as const },
+        availability: "available" as const,
+      })),
+    });
+  });
+}
+
+it.each(["agent", "skill"] as const)(
+  "tabs through newly revealed %s actions after expanding eight entries",
+  async (kind) => {
+    const user = userEvent.setup();
+    renderCatalogEntries(kind, 8);
+    const toggle = await screen.findByRole("button", {
+      name: /展开全部|Show all/,
+    });
+    const last = screen.getAllByRole("listitem")[5]!;
+    within(last).getAllByRole("button").at(-1)!.focus();
+    await user.tab();
+    expect(toggle).toHaveFocus();
+    await user.keyboard("{Enter}");
+    const items = screen.getAllByRole("listitem");
+    expect(items[6]).toHaveFocus();
+    for (const item of items.slice(6)) {
+      for (const action of within(item).getAllByRole("button")) {
+        await user.tab();
+        expect(action).toHaveFocus();
+      }
+    }
+    await user.tab();
+    expect(toggle).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(toggle).toHaveFocus();
+    expect(screen.getAllByRole("listitem")).toHaveLength(6);
+  },
+);
+it.each(["agent", "skill"] as const)(
+  "progressively reveals %s results and searches the entire catalog",
+  async (kind) => {
+    const user = userEvent.setup();
+    renderCatalogEntries(kind, 101);
+    await screen.findByText("entry-0");
+    expect(screen.getAllByRole("listitem")).toHaveLength(6);
+    const toggle = screen.getByRole("button", {
+      name: /^(展开全部|Show all)$/,
+    });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveFocus();
+    expect(screen.getAllByRole("listitem")).toHaveLength(12);
+    await user.click(
+      screen.getByRole("button", { name: /继续显示|Show more/ }),
+    );
+    expect(screen.getAllByRole("listitem")).toHaveLength(24);
+    const search = screen.getByRole("textbox");
+    await user.type(search, "entry-99");
+    expect(screen.getByText("entry-99")).toBeVisible();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    await user.type(search, "x");
+    expect(screen.getByText(/没有匹配项|No matches/)).toBeVisible();
+    await user.click(
+      screen.getByRole("button", { name: /清除搜索|Clear search/ }),
+    );
+    expect(search).toHaveFocus();
+    expect(screen.getByText("entry-23")).toBeVisible();
+    const collapse = screen.getByRole("button", {
+      name: /^(收起列表|Collapse list)$/,
+    });
+    await user.click(collapse);
+    expect(screen.getAllByRole("listitem")).toHaveLength(6);
+    expect(collapse).toHaveFocus();
+  },
+);
+it("keeps space for offscreen rows and remounts them when scrolling back", async () => {
+  const user = userEvent.setup();
+  const observers = new Map<Element, (visible: boolean) => void>();
+  class Observer {
+    constructor(
+      private notify: (entries: Partial<IntersectionObserverEntry>[]) => void,
+    ) {}
+    observe(element: Element) {
+      observers.set(element, (isIntersecting) =>
+        this.notify([
+          {
+            target: element,
+            isIntersecting,
+            boundingClientRect: new DOMRect(0, 0, 600, 840),
+          },
+        ]),
+      );
+    }
+    disconnect() {}
+  }
+  vi.stubGlobal("IntersectionObserver", Observer);
+  try {
+    const rows = Array.from({ length: 48 }, (_, i) => ({
+      id: String(i),
+      namespace: "local",
+      name: "entry-" + i,
+      description: "Description",
+    }));
+    renderSettings("agent", (handlers) => {
+      handlers.listAgents = async () => ({ agents: rows });
+    });
+    await user.click(
+      await screen.findByRole("button", { name: /^(展开全部|Show all)$/ }),
+    );
+    const more = screen.getByRole("button", { name: /继续显示|Show more/ });
+    await act(async () => {
+      observers.get(more)!(true);
+    });
+    expect(screen.getByText("entry-23")).toBeVisible();
+    const block = [...observers.keys()].find((el) =>
+      el.contains(screen.getByText("entry-0")),
+    )!;
+    act(() => observers.get(block)!(false));
+    expect(block).toHaveStyle({ height: "840px" });
+    expect(screen.queryByText("entry-0")).toBeNull();
+    expect(screen.getByText("entry-23")).toBeVisible();
+    act(() => observers.get(block)!(true));
+    expect(screen.getByText("entry-0")).toBeVisible();
+    await user.click(
+      screen.getByRole("button", { name: /收起列表|Collapse list/ }),
+    );
+    expect(screen.getAllByRole("listitem")).toHaveLength(6);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+it.each(["agent", "skill"] as const)(
+  "puts a newly created %s above the previous results",
+  async (kind) => {
+    const user = userEvent.setup();
+    const rows = Array.from({ length: 40 }, (_, i) => ({
+      id: String(i),
+      namespace: "local",
+      name: "existing-" + i,
+      description: "Example",
+      source: { kind: "local" as const },
+      availability: "available" as const,
+    }));
+    renderSettings(kind, (handlers) => {
+      handlers.listAgents = async () => ({ agents: [...rows] });
+      handlers.listSkills = async () => ({
+        skills: [...rows],
+        storageRootReachable: true,
+      });
+      handlers.createAgent = async (req) => {
+        const agent = { ...rows[0]!, ...req, id: "new" };
+        rows.push(agent);
+        return { agent };
+      };
+      handlers.createSkill = async (req) => {
+        const skill = { ...rows[0]!, ...req, id: "new" };
+        rows.push(skill);
+        return { skill };
+      };
+    });
+    await screen.findByText("existing-0");
+    await user.type(screen.getByRole("textbox"), "existing-2");
+    await user.click(
+      screen.getByRole("button", {
+        name: kind === "agent" ? "新建 Role" : "新建 Skill",
+      }),
+    );
+    await user.type(
+      screen.getByLabelText(kind === "agent" ? "标题" : "名称"),
+      "new-record",
+    );
+    await user.type(screen.getByLabelText("描述"), "Fresh");
+    await user.type(screen.getByLabelText("内容"), "Instructions");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    await screen.findByText("new-record");
+    expect(screen.getByRole("textbox")).toHaveValue("");
+    expect(screen.getAllByRole("listitem")[0]).toHaveTextContent("new-record");
+  },
+);

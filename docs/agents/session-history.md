@@ -143,6 +143,58 @@ ids stay traceable without changing `SCHEMA_VERSION`. If the row update fails, n
 written; if the process crashes between the two lines, the next restart re-delivers the transcript
 once in the safe direction.
 
+## Session branching
+
+Ordinary chat sessions can branch from a completed turn (`forkKind: after_turn`, cutoff `TurnEnded.seq + 1`) or
+from editing a previously sent user message (`forkKind: edit`, cutoff is the first record `seq` of that user
+message in the opened session). Both create snapshots without rewriting the parent history.
+
+An explicit branch gets a separate numbered sidebar entry. An edit stays in the same entry (`entryId`),
+even when editing an inherited question. Switch versions at the question to revisit the original path.
+The entry keeps its source link and manual name. Later edits reuse the title or retained first question.
+Replacing the root first question opens one Agent title acquisition window.
+
+- **Stable anchors.** `LoadSessionEvent` carries `seq` on replayed updates and `TurnEnded`; live prompts
+  report `PromptAccepted { turnId, userMessageSeq, handoffSettled }` once the provider accepts the request
+  (distinct from `TurnStarted`, which precedes sending), and `Completed` carries `turnEndedSeq`. Clients use
+  these persisted anchors rather than transient `ChatTurn.id` values.
+- **Snapshot and lineage.** The child history starts with its own `Meta` at seq 0 and copies the opened
+  session's records with `seq < cutoffSeq` while excluding parent `Meta`, `AgentSwitched`, and
+  `HandoffDelivered`. `Gap` records survive; unreadable parent lines add a supplementary `Gap` after the copied
+  prefix without overwriting any existing `seq`. The SQLite `sessions` row stores `root_session_id`,
+  `parent_session_id`, `fork_from_seq` (lineage anchor in the original producer), `cutoff_seq` (exclusive
+  snapshot cutoff in the currently opened session), `fork_mode` (`transcript_rebuild`), and `fork_kind`;
+  `session_source_ranges` stores independent half-open `[start_seq, end_seq)` provenance over actual inherited
+  records so prefix edits resolve their original producer even after the parent is deleted. Consecutive edits
+  of the same first replacement message remain siblings under the original parent and anchor.
+- **Branch handoff and budget.** A child with a non-empty inherited prefix (determined by source ranges) owes a
+  branch transcript until an effective `HandoffDelivered` is recorded. A delivery followed by a turn that ends
+  with `failure` and no output is ineffective and reopens the debt across restarts; user cancellation still
+  settles delivery. The debt is detected from the record across restarts and before first delivery takes
+  priority even if the session switches agents. Branch transcripts render only visible text, tool names and
+  outcomes, and attachment placeholders, explicitly note that workspace files are not rolled back, and enforce
+  the fixed 128 KiB UTF-8 byte budget over the final pre-send text by keeping recent complete turns, summarizing
+  earlier turns with a bounded user prefix and omitted assistant body, and folding the oldest turns into an
+  explicit omitted-range notice. If even the newest turn cannot fit, the prompt is blocked before recording or
+  sending so the composer input is preserved. Regular cross-agent switches and same-agent rebuilds are
+  unchanged.
+- **Runtime and UI guardrails.** Branching requires a standalone chat session not currently streaming or
+  awaiting permissions; creation is atomic, rejects concurrent in-flight forks of the same session, retries
+  transient provider startup at most twice, and cleans up the child row, history file, and provider session on
+  failure. Branch creation first writes a `<session-id>.jsonl.pending` marker, stages the snapshot as
+  `.jsonl.tmp`, atomically renames it, commits it with the session row, and clears the marker after
+  the commit. Startup removes `.jsonl.tmp` leftovers and removes a snapshot together with its marker
+  only while the pending marker is still present and its session has no visible row; leftover
+  markers for committed sessions are cleared, while histories without a pending marker are never
+  deleted, so a missing database or an older restored backup cannot erase committed history. The UI checks workspace Git state and post-fork tool calls
+  asynchronously (bounded by a short timeout, reporting unknown on timeout) to ask once for non-rollback
+  acknowledgement. After an edit-resend,
+  a confirmed pre-acceptance failure restores the draft and discards the unused snapshot. Uncertain edits
+  stay hidden pending automatic recheck on reopen or manual recheck. In-flight edits are excluded.
+  Recovery needs delivery evidence or an own reply after the new question. Inherited replies alone do
+  not prove acceptance. Failure after acceptance keeps the version. Editing restores inline images and validates
+  non-empty, changed input; historic Skill picks prompt reselection.
+
 ## Degraded history
 
 A history that skips records is more dangerous than one that stops, because the gap is invisible to
@@ -160,13 +212,12 @@ whoever replays it. A failed write therefore stops recording that session:
 
 ## Deletion
 
-Soft deletion is what a user experiences as deletion, so the conversation goes with it: deleting a
-Session removes its history file, and task and project cascades remove the files of every session
-they take. Session ids are collected before the cascade because afterwards nothing links the files to
-the task. Removal is best effort: the rows are already gone and an orphaned file is unreachable.
+Entry deletion checks the confirmed version IDs and acceptance flags, stops every live member and
+revalidates membership in the soft-delete transaction. A stale confirmation or failed stop cancels deletion.
+Independent branches survive. The transaction queues history removal. Startup retries unfinished cleanup.
+Task and project cascades collect IDs before deletion and remove files on a best-effort basis.
 
-Session deletion serializes against new actor operations, unloads the route, soft-deletes the row and
-then removes the file. ACP `session/delete` is used only to roll back a provider session that never
+ACP `session/delete` is used only to roll back a provider session that never
 became visible; user-visible provider sessions are closed, never deleted, so provider-side history
 survives. Reading a conversation does not make it `Running`, so only sessions actually attached hold a
 task or project deletion off.

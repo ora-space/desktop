@@ -2,8 +2,9 @@ import { create } from "zustand";
 
 export interface ComposerFileSelection {
   path: string;
-  startLine: number;
-  endLine: number;
+  kind?: "file" | "directory";
+  startLine?: number;
+  endLine?: number;
   /** Line text captured at quote time for eager agent context. */
   snippet?: string;
   origin?: "diff";
@@ -73,6 +74,7 @@ function sameSelection(
 ): boolean {
   return (
     left.path === right.path &&
+    left.kind === right.kind &&
     left.startLine === right.startLine &&
     left.endLine === right.endLine &&
     left.origin === right.origin &&

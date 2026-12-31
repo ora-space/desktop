@@ -45,8 +45,10 @@ pub enum JournalOp {
     Create,
     /// Replaces an existing package whose database row must advance beyond this version.
     Swap {
-        /// Previous database version for an owned package update. `None` means a new skill is
-        /// atomically claiming an untracked package and therefore has no prior database row.
+        /// Previous visible database version for an owned package update. `Some(updated_at)`
+        /// means an active row owned `from_name` at that version; `None` means no visible row
+        /// owned the previous package (a new skill claiming an untracked package, or restoring a
+        /// soft-deleted local skill over its residual package).
         previous_updated_at: Option<i64>,
     },
     Delete,

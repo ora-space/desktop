@@ -48,8 +48,8 @@ setup 成功表示完整列表已交付并被接受，从不表示 Agent 已经�
 
 交付并不能证明任何连接，所以宿主维护第三个与交付无关的事实：**宿主 MCP 健康**，由宿主自己执行的有界 MCP 握手得出。
 
-- **何时**：MCP 包安装并变得可用之后、配置保存为完整之后，以及每次 `session/new` 或 `session/load` 之后。用户的"重新检测"操作和对仍未知成员的回填也会触发。同一身份的并发触发共享一次探测；安装、保存和启动会话从不等待它。
-- **如何**：探测使用与 setup 交付相同的已解析传输（从不再解析一次配置），执行 `initialize`、`notifications/initialized` 和 `tools/list` 后断开；stdio 探测还会确认子进程已被回收。硬超时 8 秒。客户端在 `ora-utils` 中，放在单独的 feature 后面，安装时不使用，安装仍然既不运行命令也不建立连接。
+- **探测时机**。MCP 包安装后符合条件或保存的配置完整时，宿主发起探测。`session/new` 和 `session/load` 只补测状态未知的成员，复用身份匹配的结果，包括失败结果。同一身份的并发触发共享一次探测。安装、保存和启动会话都不等待探测完成。
+- **如何**：探测使用与 setup 交付相同的已解析传输（从不再解析一次配置），执行 `initialize`、`notifications/initialized` 和 `tools/list` 后断开；stdio 探测还会确认子进程已被回收。每次握手限时 15 秒。仅首次连接或握手超时，且本地资源已回收、原身份仍有效时自动重试一次。更换凭据或卸载插件会使旧检测失效。握手成功后 HTTP DELETE 清理超时不影响健康，也不重试。并发检测共享两次尝试，只显示最终结果。手动检测约需最多 30 秒，强制清理和诊断另计。客户端在 `ora-utils` 中，放在单独的 feature 后面，安装时不使用，安装仍然既不运行命令也不建立连接。
 - **身份**：插件 id、精确的包版本、配置 revision 和传输方式；对替换了 `{ "context": "workspace" }` 的成员，还包括会话的绝对 cwd。插件卡片没有会话目录，所以这类成员在卡片上保持 `Unknown(context_missing)`。卸载、更新、配置变化或失去资格都会丢弃旧结果。什么都不持久化；重启之后一切都是 `Unknown(not_probed)`。
 - **结果**：`Healthy`；`Unhealthy { code }`，code 为 `mcp_spawn_failed`、`mcp_exited_prematurely`、`mcp_handshake_failed`、`mcp_probe_timeout`、`mcp_tools_unavailable`、`mcp_http_unreachable`、`mcp_http_unauthorized`、`mcp_http_server_error` 之一；或 `Unknown { not_probed | context_missing }`。这组 code 与 setup 错误相互独立。
 
@@ -58,6 +58,10 @@ setup 成功表示完整列表已交付并被接受，从不表示 Agent 已经�
 HTTP 探测不跟随任何跳转，包括同源跳转和会话 DELETE，并忽略系统代理环境变量。配置应指向可直接访问的最终端点；依赖代理或跳转的端点会失败。JSON 和 SSE 响应在流式读取中最多保留 1 MiB；stdio 的所有帧和噪声共用一次握手 1 MiB 的读取预算。超限与跳转只报告稳定的握手或工具失败码，不返回响应文本或 Location。这项传输规则也适用于 Desktop 探测。
 
 展示不含机密：插件卡片在安装和配置状态旁显示健康状态，并提供重新检测；会话显示一个不阻塞的横幅，列出它自己的有效集合中 `Unhealthy` 的成员；`listMcpHealth` 回答这两种视图，`probeMcpHealth` 重新探测；`McpHealthChanged { plugin_id }` 通知客户端重新查询。在 setup 日志之后，一条结构化事件把会话和其成员的身份、code 和探测耗时对应起来。
+
+在会话横幅中点击失败成员旁的**重新检测**，宿主会使用当前会话目录重新探测该成员。依赖工作目录参数、无法在插件卡片上重测的成员也可在这里检测。重测期间保留上次失败提示。请求出错时可重试，检测成功后只移除该成员的告警。
+
+关闭横幅不会改变宿主的检测结果。部分成员恢复后，其余相同告警仍保持关闭。出现新告警、错误码变化或成员恢复后再次失败时，横幅会重新显示。此时仍在检测的成员会继续显示“检测中”，对应按钮在请求结束前保持禁用。
 
 ## Node 会话
 

@@ -31,7 +31,7 @@ impl ServerSkills {
         let skill = match resolve_exact_skill(&self.skills_root, &self.repository, id) {
             Ok(ResolvedSkill::Usable { skill, .. }) => skill,
             Ok(ResolvedSkill::Unusable) => return Err(SkillProblem::Removed),
-            Ok(ResolvedSkill::Unreadable(error)) => {
+            Ok(ResolvedSkill::Unreadable { error, .. }) => {
                 return Err(unreadable(None, error.to_string()));
             }
             Err(error) => return Err(unreadable(None, error.to_string())),

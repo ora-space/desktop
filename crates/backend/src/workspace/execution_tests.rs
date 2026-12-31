@@ -200,6 +200,8 @@ async fn a_server_project_refuses_worktrees_workflows_and_scheduled_tasks() {
                 kickoff_input: None,
                 name: None,
                 inject_last_failure: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
             })
             .err(),
         backend

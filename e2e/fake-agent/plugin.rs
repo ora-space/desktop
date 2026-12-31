@@ -82,6 +82,7 @@ pub(super) async fn run() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
 
     let mut plugin = FakePlugin::default();
+    let mut pending_permission_prompt = None;
     while let Some(message) = read_message(&mut input).await? {
         let Some(method) = message.get("method").and_then(Value::as_str) else {
             continue;
@@ -111,8 +112,53 @@ pub(super) async fn run() -> Result<(), Box<dyn std::error::Error>> {
             };
             write_message(&mut output, &response).await?;
         } else if method == AGENT_ACP_METHOD && plugin.running {
-            let params = message.get("params").cloned().unwrap_or(Value::Null);
+            let mut params = message.get("params").cloned().unwrap_or(Value::Null);
+            if params["id"] == "restore-permission" && params.get("result").is_some() {
+                params = pending_permission_prompt
+                    .take()
+                    .ok_or("unexpected restore permission response")?;
+                std::fs::write("restore_permission_answered", "")?;
+            } else if let Some((activity, permission)) = restored_turn_activity(&params) {
+                write_message(
+                    &mut output,
+                    &json!({"jsonrpc": JSON_RPC_VERSION, "method": AGENT_ACP_METHOD, "params": activity}),
+                )
+                .await?;
+                if permission {
+                    pending_permission_prompt = Some(params);
+                    continue;
+                }
+                // The test acknowledges the forwarded event before the fake returns the RPC error.
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    while !Path::new("restore_activity_seen").exists() {
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                })
+                .await?;
+            }
+            #[cfg(any(unix, windows))]
+            let close_after_new = {
+                let probe = Path::new("close_input_after_setup").exists();
+                let acp_method = params["method"].as_str().unwrap_or("");
+                if probe {
+                    let mut file = OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open("probe_methods.txt")?;
+                    writeln!(file, "{acp_method}")?;
+                }
+                probe && acp_method == "session/new" && Path::new("break_pipe").exists()
+            };
             for frame in plugin.acp.handle_frame(params) {
+                #[cfg(any(unix, windows))]
+                if close_after_new {
+                    close_stdin()?;
+                    let mut file = OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open("probe_methods.txt")?;
+                    writeln!(file, "pipe closed")?;
+                }
                 write_message(
                     &mut output,
                     &json!({
@@ -122,8 +168,74 @@ pub(super) async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }),
                 )
                 .await?;
+                #[cfg(any(unix, windows))]
+                if close_after_new {
+                    // Only the host should end this process after detecting the broken input.
+                    return std::future::pending().await;
+                }
             }
         }
+    }
+    Ok(())
+}
+
+/// Builds the single activity that must reach the host before a stale-session reply.
+fn restored_turn_activity(request: &Value) -> Option<(Value, bool)> {
+    if request["method"] != "session/prompt"
+        || Path::new("restore_activity_seen").exists()
+        || Path::new("restore_permission_answered").exists()
+    {
+        return None;
+    }
+    let session_id = &request["params"]["sessionId"];
+    let prompt = request["params"]["prompt"].to_string();
+    let update = if prompt.contains("[restore-text]") {
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"work began"}})
+    } else if prompt.contains("[restore-tool]") {
+        json!({"sessionUpdate":"tool_call","toolCallId":"restore-probe","title":"work began","kind":"edit","status":"in_progress"})
+    } else if prompt.contains("[restore-permission]") {
+        return Some((
+            json!({"jsonrpc":"2.0","id":"restore-permission","method":"session/request_permission",
+            "params":{"sessionId":session_id,"toolCall":{"toolCallId":"restore-probe"},
+            "options":[{"optionId":"allow-once","name":"Allow","kind":"allow_once"}]}}),
+            true,
+        ));
+    } else {
+        return None;
+    };
+    Some((
+        json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session_id,"update":update}}),
+        false,
+    ))
+}
+
+/// Closes only the fake plugin's input before it flushes the successful ACP setup response.
+#[cfg(windows)]
+fn close_stdin() -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    // SAFETY: This subprocess owns stdin and exits without reading it after closing its handle.
+    if unsafe { CloseHandle(std::io::stdin().as_raw_handle()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Closes only the fake plugin's input before it flushes the successful ACP setup response.
+#[cfg(unix)]
+fn close_stdin() -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    unsafe extern "C" {
+        fn close(fd: std::ffi::c_int) -> std::ffi::c_int;
+    }
+    // SAFETY: This subprocess owns stdin and exits without reading it after closing its fd.
+    if unsafe { close(std::io::stdin().as_raw_fd()) } == -1 {
+        return Err(std::io::Error::last_os_error());
     }
     Ok(())
 }
@@ -139,6 +251,23 @@ impl FakePlugin {
                     return Err(PluginError::invalid_params(method, "cwd must not be empty"));
                 }
                 record_agent_call("agent_start_calls.txt");
+                for (marker, code) in [
+                    ("missing_cli", ora_plugin_protocol::AGENT_NOT_INSTALLED_CODE),
+                    ("broken_cli", ora_plugin_protocol::AGENT_UNUSABLE_CODE),
+                ] {
+                    if Path::new(marker).exists() {
+                        return Err(PluginError {
+                            code,
+                            message: marker.into(),
+                        });
+                    }
+                }
+                if std::fs::remove_file("restart_once").is_ok() {
+                    return Err(PluginError {
+                        code: INTERNAL_ERROR_CODE,
+                        message: "restart".into(),
+                    });
+                }
                 self.running = true;
                 serde_json::to_value(AgentStartResult::acp_v1()).map_err(PluginError::internal)
             }

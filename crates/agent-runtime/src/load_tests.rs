@@ -137,6 +137,7 @@ fn a_session_whose_agent_is_unreachable_still_serves_its_transcript() {
                             ),
                             recorded_at: Some(history_recorded_at()),
                             tool_timing: None,
+                            seq: Some(1),
                         },
                         LoadSessionEvent::SessionUpdate {
                             update: SessionUpdate::AgentMessageChunk(ContentChunk::new(
@@ -144,10 +145,12 @@ fn a_session_whose_agent_is_unreachable_still_serves_its_transcript() {
                             )),
                             recorded_at: Some(history_recorded_at()),
                             tool_timing: None,
+                            seq: Some(2),
                         },
                         LoadSessionEvent::TurnEnded {
                             stop_reason: StopReason::EndTurn,
                             recorded_at: Some(history_recorded_at()),
+                            seq: Some(3),
                         },
                         LoadSessionEvent::Completed,
                     ],
@@ -262,6 +265,7 @@ fn a_live_actor_answers_its_own_load() {
                     .insert(
                         SessionId::new(SESSION_ID),
                         RuntimeActorHandle {
+                            admission_epoch: Default::default(),
                             cwd: temporary.path().to_path_buf(),
                             physical_cwd: ora_utils::path::PhysicalDirectory::open(
                                 temporary.path(),

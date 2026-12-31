@@ -171,6 +171,7 @@ impl CatalogFixture {
                 } => {}
                 PromptSessionEvent::SessionUpdate { update, .. } => updates.push(update),
                 PromptSessionEvent::TurnStarted { .. } => {}
+                PromptSessionEvent::PromptAccepted { .. } => {}
                 PromptSessionEvent::Completed { .. } => break,
                 unexpected => panic!("unexpected prompt event: {unexpected:?}"),
             }
@@ -324,6 +325,10 @@ fn a_load_replays_the_catalog_of_an_attached_session() {
         assert!(matches!(
             owner.recv().await.unwrap().unwrap(),
             PromptSessionEvent::TurnStarted { .. }
+        ));
+        assert!(matches!(
+            owner.recv().await.unwrap().unwrap(),
+            PromptSessionEvent::PromptAccepted { .. }
         ));
         // The turn itself replaces the catalog, so the follower must see the replacement.
         fixture

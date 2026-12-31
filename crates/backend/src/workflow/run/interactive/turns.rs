@@ -1,12 +1,14 @@
 //! Workflow-owned admission and cleanup around a session's human prompt stream.
 
-use super::super::attention::{DeferredAttention, ParkAttention};
+use super::super::attention::ParkAttention;
+use super::super::auto_accept::DeferredPark;
 use super::super::completion_snapshot::CompletionPolicy;
 use super::super::handoff::HandoffAttempt;
 use super::super::operations::WorkflowRuns;
 use super::CompletingNodeRuns;
 use super::agent_signal::AgentSignalStore;
 use super::auto_accept_attention::{announce_after_auto_accept, auto_accept_park};
+use super::checklist_store::{ChecklistAttempt, PendingDeclaration};
 use super::session::{HumanTurnAdmission, restore_human_turn};
 use super::task_verdict::InteractiveVerdictPark;
 use crate::agent_runtime::{AgentRuntimeManager, SessionEventStream};
@@ -123,6 +125,13 @@ impl WorkflowSessionTurns {
         };
         let mut instructions: Vec<ora_agent_runtime::AttemptInstruction> = Vec::new();
         let mut handoff_handle: Option<HandoffAttempt> = None;
+        let mut checklist_attempt: Option<ChecklistAttempt> = None;
+        let worktree_root = match &admission {
+            HumanTurnAdmission::Workflow { workspace_id, .. } => {
+                agent_runtime.workspace_cwd(workspace_id).ok()
+            }
+            HumanTurnAdmission::Ordinary => None,
+        };
         let mut handoff_meta: Option<(String, String, u32, bool)> = None;
         let mut attempt_id = None;
         let mut setup_error: Option<BackendError> = None;
@@ -133,6 +142,8 @@ impl WorkflowSessionTurns {
             run_id,
             agent_cli,
             locale,
+            checklist,
+            node_payload,
             ..
         } = &admission
         {
@@ -145,6 +156,17 @@ impl WorkflowSessionTurns {
                     self.agent_signals
                         .prompt_instruction(node_run_id.to_string(), turn.clone()),
                 );
+            }
+            if *checklist && let Some(turn) = turn.as_ref() {
+                let handle = ChecklistAttempt::begin(
+                    self.agent_signals.checklists.clone(),
+                    node_run_id.as_ref(),
+                    turn,
+                    *locale,
+                    node_payload.as_deref(),
+                );
+                instructions.push(handle.instruction());
+                checklist_attempt = Some(handle);
             }
             if *handoff && let Some(turn) = turn.as_ref() {
                 // The attempt number comes from the attempt this node row already opened; writing a
@@ -299,10 +321,16 @@ impl WorkflowSessionTurns {
             }
         });
         let request = with_step_boundary(request, step_boundary);
-        let stream = match agent_runtime
-            .prompt_session_with_attempt_instruction(request, prompt_inactivity, instruction)
-            .await
-        {
+        let admitted = if let HumanTurnAdmission::Workflow { allow_rebuild, .. } = &admission {
+            agent_runtime
+                .prompt_workflow_follow_up(request, prompt_inactivity, instruction, *allow_rebuild)
+                .await
+        } else {
+            agent_runtime
+                .prompt_session_with_attempt_instruction(request, prompt_inactivity, instruction)
+                .await
+        };
+        let stream = match admitted {
             Ok(stream) => SessionEventStream::from(stream),
             Err(error) => {
                 // The turn never started; put the awaiting node back where it was without
@@ -331,7 +359,7 @@ impl WorkflowSessionTurns {
         let agent_signals = self.agent_signals.clone();
         let auto_completer = self.auto_completer.clone();
         Ok(stream.attach_cleanup(move || async move {
-            let (verdict, handoff_submission) =
+            let (verdict, handoff_submission, checklist_declaration) =
                 agent_signals.task_verdicts.serialize_host_attempt(|| {
                     if let Some(attempt) = attempt_id.as_deref() {
                         agent_signals.retire_attempt_token(node_run_id.as_ref(), attempt);
@@ -347,6 +375,7 @@ impl WorkflowSessionTurns {
                     (
                         verdict,
                         handoff_handle.as_ref().and_then(HandoffAttempt::seal),
+                        checklist_attempt.as_ref().and_then(ChecklistAttempt::seal),
                     )
                 });
             let handoff_record =
@@ -380,6 +409,8 @@ impl WorkflowSessionTurns {
                 handoff_record,
                 verdict,
                 auto_completer,
+                checklist_declaration,
+                worktree_root,
             )
             .await
         }))
@@ -403,6 +434,8 @@ pub(crate) async fn settle_ended_workflow_turn(
     handoff_record: Option<HandoffRecord>,
     verdict: Option<InteractiveVerdictPark>,
     auto_completer: Option<std::sync::Weak<WorkflowRuns>>,
+    checklist: Option<PendingDeclaration>,
+    worktree_root: Option<PathBuf>,
 ) -> Result<(), BackendError> {
     // Keep the unfiltered `WorkflowRuns` handle so compensated-park advancement runs even when
     // `auto_accept` is false (the default for interactive Agent nodes).
@@ -427,6 +460,8 @@ pub(crate) async fn settle_ended_workflow_turn(
         handoff_record,
         verdict,
         attention,
+        checklist,
+        worktree_root,
     )
     .await?;
     // If `park_node_run` compensated a doomed scoped interactive turn to Cancelled
@@ -457,12 +492,13 @@ pub(crate) async fn settle_ended_workflow_turn(
         let transitions = Arc::clone(transitions);
         tokio::spawn(async move {
             let outcome = runs.auto_complete_node(&node_run_id).await;
-            if deferred.is_none() {
+            let Some(park) = deferred else {
                 return;
-            }
+            };
+            let attention = park.settle(&outcome);
             // The re-check takes the per-run gate, which blocks.
             let checked = tokio::task::spawn_blocking(move || {
-                announce_after_auto_accept(&transitions, deferred.as_ref(), &outcome)
+                announce_after_auto_accept(&transitions, Some(&attention), &outcome)
             })
             .await;
             match checked {
@@ -495,6 +531,9 @@ pub(crate) async fn restore_admitted_turn(
     if let HumanTurnAdmission::Workflow { node_run_id, .. } = admission {
         if let Some(attempt) = attempt_id {
             agent_signals.revoke_attempt(&format!("{node_run_id}"), attempt);
+            agent_signals
+                .checklists
+                .revoke_attempt(node_run_id.as_ref(), attempt);
         }
         if let Some(handle) = handoff_handle {
             handle.seal();
@@ -528,7 +567,7 @@ pub(super) async fn park_ended_turn(
     attempt_id: Option<String>,
     verdict: Option<InteractiveVerdictPark>,
     attention: ParkAttention,
-) -> Result<Option<DeferredAttention>, BackendError> {
+) -> Result<Option<DeferredPark>, BackendError> {
     park_ended_turn_with_handoff(
         pool,
         sessions_root,
@@ -543,6 +582,8 @@ pub(super) async fn park_ended_turn(
         None,
         verdict,
         attention,
+        None,
+        None,
     )
     .await
 }
@@ -563,7 +604,9 @@ pub(super) async fn park_ended_turn_with_handoff(
     handoff: Option<HandoffRecord>,
     verdict: Option<InteractiveVerdictPark>,
     attention: ParkAttention,
-) -> Result<Option<DeferredAttention>, BackendError> {
+    checklist: Option<PendingDeclaration>,
+    worktree_root: Option<PathBuf>,
+) -> Result<Option<DeferredPark>, BackendError> {
     let stop_cause = crate::workflow::run::completion_snapshot::stop_cause_of_prompt_end(
         end_report.and_then(|report| report.recorded()),
     );
@@ -581,6 +624,8 @@ pub(super) async fn park_ended_turn_with_handoff(
         handoff,
         verdict,
         attention,
+        checklist,
+        worktree_root,
     )
     .await
 }

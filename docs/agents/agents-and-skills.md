@@ -8,6 +8,8 @@ instruction packages delivered to sessions by storage path). Both are namespaced
 with case-insensitive visible names; local entries use the `local` namespace, and soft-deleted rows
 do not reserve a name.
 
+Roles and Skills preview up to six entries. Choose Show all below the preview to scroll through the list. Choose Collapse list at the end to return to the preview. Press Ctrl+F to search all names and descriptions. Esc clears the search and restores the previous scroll position. Newly created entries appear at the top.
+
 ## Agent definitions
 
 An `AgentDefinition` is a namespaced name, a description and Markdown content, stored in the
@@ -62,7 +64,12 @@ restart behavior and security boundaries.
 - Create writes the row and a minimal `SKILL.md` together. Update stages a copy, rewrites only the
   manifest (keeping unknown front matter and the body), renames the directory when the name
   changes and keeps unmodified package files. Delete soft-deletes the row and moves the directory
-  into a transaction backup.
+  into a transaction backup. Deleting a local Skill and importing a same-named local Skill again
+  restores the most recently deleted local row's catalog ID and created time (advancing
+  `updatedAt`) instead of minting a new ID, so existing workflow bindings, published snapshots and
+  frozen runs keep resolving when the package comes back. A user-confirmed `import_local` decision
+  over a same-named plugin restores that retired local row as well; ready and renamed imports still
+  reject a plugin name claim.
 
 ### Package atomicity
 

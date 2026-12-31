@@ -25,21 +25,39 @@ pub(crate) async fn send_traced<Transport>(
 where
     Transport: AcpTransport,
 {
+    trace_outbound(&value, trace_sessions);
+    transport.send(value).await
+}
+
+/// Records the same trace for a required reply and uses the transport's reserved path.
+pub(crate) async fn send_settlement_traced<Transport>(
+    transport: &Arc<Transport>,
+    trace_sessions: &SessionTraceRegistry,
+    value: Value,
+) -> Result<(), AcpError>
+where
+    Transport: AcpTransport,
+{
+    trace_outbound(&value, trace_sessions);
+    transport.send_settlement(value).await
+}
+
+/// Produces the outbound trace before either writer path takes ownership.
+fn trace_outbound(value: &Value, trace_sessions: &SessionTraceRegistry) {
     #[cfg(debug_assertions)]
     {
         let (msg, jsonrpc_method, session_id) =
-            trace_frame_summary(&value, "send", trace_sessions, /*pending*/ None);
+            trace_frame_summary(value, "send", trace_sessions, /*pending*/ None);
         ora_trace!(
             direction = "send",
             jsonrpc_method = %jsonrpc_method,
             session_id = %session_id,
-            frame = %trace_safe_frame(&value),
+            frame = %trace_safe_frame(value),
             "{}", msg,
         );
     }
     #[cfg(not(debug_assertions))]
-    let _ = trace_sessions;
-    transport.send(value).await
+    let _ = (value, trace_sessions);
 }
 
 /// Removes MCP setup authority from debug diagnostics without changing the transmitted frame.

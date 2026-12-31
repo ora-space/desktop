@@ -1,16 +1,22 @@
 //! Shared stream startup, cancellation, and forwarding; domain routing is generated.
 
 use super::stream_routes::{self, StreamOperation};
-use crate::stream_forwarding::{forward_contract_stream, forward_workspace_watch};
-use crate::stream_registry::StreamRegistration;
+use crate::stream_forwarding::{EventFlow, forward_contract_stream, forward_workspace_watch};
+use crate::stream_registry::{StreamRegistration, StreamRegistry};
 use crate::{error::CommandError, state::DesktopState};
 use ora_backend::{
     BackendError, ErrorClassification, RequestLifecycle, SessionEventStream, UuidRequestIdGenerator,
 };
-use ora_contracts::{EmptyErrorParams, PublicError};
+use ora_contracts::{EmptyErrorParams, LoadSessionRequest, PromptSessionRequest, PublicError};
 use std::future::Future;
-use tauri::{State, ipc::Channel};
+use std::sync::Arc;
+use tauri::{
+    State,
+    ipc::{Channel, CommandArg, CommandItem, Invoke, InvokeError},
+};
 use tokio_util::sync::CancellationToken;
+
+pub(crate) const STREAM_CONTRACT_COMMAND: &str = "stream_contract";
 
 /// Owns a request and registration until startup transfers them to a forwarding task.
 pub(super) struct StreamStart {
@@ -26,14 +32,40 @@ enum Startup<T> {
 }
 
 impl StreamStart {
+    /// A load belongs to the subscribing document, even when it follows an independently owned turn.
+    pub(super) async fn load(
+        self,
+        sessions: &ora_backend::Sessions,
+        request: LoadSessionRequest,
+    ) -> Result<(), CommandError> {
+        self.events(sessions.load(request), EventFlow::DocumentCredited)
+            .await
+    }
+
+    /// Drains prompt output independently of acknowledgements because a full actor queue
+    /// cancels the active turn.
+    pub(super) async fn prompt(
+        self,
+        sessions: &ora_backend::Sessions,
+        request: PromptSessionRequest,
+    ) -> Result<(), CommandError> {
+        self.events(sessions.prompt(request), EventFlow::BufferedPrompt)
+            .await
+    }
+
     /// Starts an ordered backend event source and transfers exactly one lifecycle to forwarding.
     pub(super) async fn events<T: serde::Serialize + Send + 'static>(
         self,
         source: impl Future<Output = Result<SessionEventStream<T>, BackendError>>,
+        flow: EventFlow,
     ) -> Result<(), CommandError> {
         match settle_startup(
             source,
-            self.registration.cancellation(),
+            || {
+                self.registration.cancellation().is_cancelled()
+                    || (matches!(flow, EventFlow::DocumentCredited)
+                        && self.registration.document().is_cancelled())
+            },
             &self.lifecycle,
             |mut stream: SessionEventStream<T>| async move { stream.cancel_and_wait().await },
         )
@@ -53,6 +85,7 @@ impl StreamStart {
                     self.registration,
                     self.channel,
                     self.lifecycle,
+                    flow,
                 ));
             }
         }
@@ -66,7 +99,10 @@ impl StreamStart {
     ) -> Result<(), CommandError> {
         match settle_startup(
             source,
-            self.registration.cancellation(),
+            || {
+                self.registration.cancellation().is_cancelled()
+                    || self.registration.document().is_cancelled()
+            },
             &self.lifecycle,
             |watcher| async move {
                 watcher
@@ -98,20 +134,23 @@ impl StreamStart {
     }
 }
 
+#[cfg(test)]
+mod prompt_tests;
+
 /// Lets started domain work settle before dropping its resource; arbitrary startup futures may
 /// already have committed actor side effects and are not safe to abandon midway through creation.
 async fn settle_startup<T, F: Future<Output = Result<(), BackendError>>>(
     source: impl Future<Output = Result<T, BackendError>>,
-    cancellation: &CancellationToken,
+    is_cancelled: impl Fn() -> bool,
     lifecycle: &RequestLifecycle,
     cleanup: impl FnOnce(T) -> F,
 ) -> Result<Startup<T>, BackendError> {
-    if cancellation.is_cancelled() {
+    if is_cancelled() {
         lifecycle.complete_cancellation();
         return Ok(Startup::Cancelled);
     }
     let resource = source.await?;
-    if cancellation.is_cancelled() {
+    if is_cancelled() {
         cleanup(resource).await?;
         lifecycle.complete_cancellation();
         Ok(Startup::Cancelled)
@@ -120,14 +159,83 @@ async fn settle_startup<T, F: Future<Output = Result<(), BackendError>>>(
     }
 }
 
+/// Snapshots the originating document in Tauri's synchronous invoke handler.
+pub(crate) fn stream_contract(invoke: Invoke) -> bool {
+    let Invoke {
+        message,
+        resolver,
+        acl,
+    } = invoke;
+    let state = State::<DesktopState>::from_command(CommandItem {
+        plugin: None,
+        name: STREAM_CONTRACT_COMMAND,
+        key: "state",
+        message: &message,
+        acl: &acl,
+    });
+    let streams = match state {
+        Ok(state) => state.streams.clone(),
+        Err(error) => {
+            resolver.invoke_error(error);
+            return true;
+        }
+    };
+    resolver.respond_async(Box::pin(stream_invoke_response(
+        &streams,
+        move |document| async move {
+            let argument = |key| CommandItem {
+                plugin: None,
+                name: STREAM_CONTRACT_COMMAND,
+                key,
+                message: &message,
+                acl: &acl,
+            };
+            start_stream_contract(
+                State::from_command(argument("state"))?,
+                String::from_command(argument("operationName"))?,
+                serde_json::Value::from_command(argument("request"))?,
+                String::from_command(argument("streamCallId"))?,
+                Channel::from_command(argument("onEvent"))?,
+                &document,
+            )
+            .await
+            .map_err(InvokeError::from)
+        },
+    )));
+    true
+}
+
+/// Binds the document before the response future can be scheduled. Stale calls still respond
+/// so the Windows IPC transport can complete its WebView2 request deferral on the UI thread.
+fn stream_invoke_response<F, Fut>(
+    streams: &StreamRegistry,
+    start: F,
+) -> impl Future<Output = Result<(), InvokeError>> + use<F, Fut>
+where
+    F: FnOnce(Arc<CancellationToken>) -> Fut,
+    Fut: Future<Output = Result<(), InvokeError>>,
+{
+    let document = streams.capture_document();
+    async move {
+        if document.is_cancelled() {
+            return Ok(());
+        }
+        let result = start(document.clone()).await;
+        if document.is_cancelled() {
+            return Ok(());
+        }
+        result
+    }
+}
+
 /// Validates a typed request and claims its id before any domain startup work can run.
-#[tauri::command]
-pub async fn stream_contract(
+async fn start_stream_contract(
     state: State<'_, DesktopState>,
     operation_name: String,
     request: serde_json::Value,
     stream_call_id: String,
     on_event: Channel<serde_json::Value>,
+    document: &Arc<CancellationToken>,
 ) -> Result<(), CommandError> {
     let lifecycle = RequestLifecycle::start(
         format!("stream_contract:{operation_name}"),
@@ -147,10 +255,14 @@ pub async fn stream_contract(
             &lifecycle,
         )
     })?;
-    let registration = state
+    let Some(registration) = state
         .streams
-        .register(stream_call_id)
-        .map_err(|error| CommandError::from_backend_with_lifecycle(error, &lifecycle))?;
+        .register_for_document(stream_call_id, document)
+        .map_err(|error| CommandError::from_backend_with_lifecycle(error, &lifecycle))?
+    else {
+        lifecycle.complete_cancellation();
+        return Ok(());
+    };
     // Stream startup dispatches into the session/runtime start chains, which are deep enough
     // to threaten the IPC main thread's stack if materialized unboxed there; see
     // `commands::run_async_backend` for the constraint.
@@ -182,10 +294,28 @@ pub async fn cancel_contract_stream(
     Ok(())
 }
 
+/// Replenishes consumer credits for a running contract stream to apply IPC backpressure.
+///
+/// This is a high-frequency flow-control signal: the happy path skips request-lifecycle
+/// logging so dozens of concurrent high-throughput streams cannot flood diagnostic logs.
+#[tauri::command]
+pub async fn ack_contract_stream(
+    state: State<'_, DesktopState>,
+    stream_call_id: String,
+    credits: u32,
+) -> Result<(), CommandError> {
+    if let Err(error) = state.streams.grant_credits(&stream_call_id, credits) {
+        let lifecycle = RequestLifecycle::start("ack_contract_stream", &UuidRequestIdGenerator);
+        return Err(CommandError::from_backend_with_lifecycle(error, &lifecycle));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::stream_routes::StreamOperation;
-    use super::{Startup, settle_startup};
+    use super::{Startup, settle_startup, stream_invoke_response};
+    use crate::stream_registry::StreamRegistry;
     use ora_backend::{BackendError, RequestLifecycle, UuidRequestIdGenerator};
     use ora_logging::with_trace_logging;
     use pretty_assertions::assert_eq;
@@ -194,6 +324,36 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
     use tokio_util::sync::CancellationToken;
+
+    /// An IPC response prepared before navigation must settle without starting the old route.
+    #[tokio::test]
+    async fn the_response_future_keeps_the_document_captured_at_ingress() {
+        let registry = StreamRegistry::default();
+        let old_response = stream_invoke_response(&registry, |_| async {
+            panic!("an old request cannot enter the route after navigation");
+        });
+        registry.replace_document();
+        assert!(old_response.await.is_ok());
+
+        let current_response = stream_invoke_response(&registry, |document| async move {
+            assert!(!document.is_cancelled());
+            Err(tauri::ipc::InvokeError::from("current route started"))
+        });
+        assert!(current_response.await.is_err());
+    }
+
+    /// Navigation while startup is active also completes the old transport request.
+    #[tokio::test]
+    async fn navigation_during_startup_returns_a_neutral_response() {
+        let registry = StreamRegistry::default();
+        let streams = &registry;
+        let response = stream_invoke_response(streams, |document| async move {
+            assert!(!document.is_cancelled());
+            streams.replace_document();
+            Err(tauri::ipc::InvokeError::from("outgoing startup failed"))
+        });
+        assert!(response.await.is_ok());
+    }
 
     struct Resource(Arc<AtomicUsize>);
 
@@ -218,7 +378,7 @@ mod tests {
                         polls.fetch_add(1, Ordering::SeqCst);
                         Ok::<(), BackendError>(())
                     },
-                    &token,
+                    || token.is_cancelled(),
                     &lifecycle,
                     |_resource| async move { Ok(()) },
                 )
@@ -236,7 +396,7 @@ mod tests {
                         token.cancel();
                         Ok(Resource(drops.clone()))
                     },
-                    &token,
+                    || token.is_cancelled(),
                     &lifecycle,
                     |resource| async move {
                         drop(resource);
@@ -267,7 +427,7 @@ mod tests {
                             creating.await.expect("creation released");
                             Ok(())
                         },
-                        &token,
+                        || token.is_cancelled(),
                         &lifecycle,
                         |()| async {
                             cleaning.await.expect("cleanup released");
@@ -364,7 +524,7 @@ mod tests {
                             std::io::Error::other("failed"),
                         ))
                     },
-                    &token,
+                    || token.is_cancelled(),
                     &lifecycle,
                     |_resource| async move { Ok(()) },
                 )

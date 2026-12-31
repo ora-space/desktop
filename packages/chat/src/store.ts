@@ -102,6 +102,12 @@ export interface SendMessageRequest {
    * runs in the gap before the agent is asked anything.
    */
   prepare?: () => Promise<PreparedSession>;
+  /** Fires once the provider accepts the prompt request on the wire. */
+  onPromptAccepted?: (info: {
+    turnId: string;
+    userMessageSeq?: number;
+    handoffSettled: boolean;
+  }) => void;
 }
 
 /** What creating or rebinding the session revealed about the agent behind it. */
@@ -155,6 +161,8 @@ export interface ChatState {
     value: string,
   ): Promise<SessionConfigOutcome>;
   loadSession(oraSessionId: string): Promise<void>;
+  /** Discards in-memory state for a session that was deleted or rolled back. */
+  removeConversation(oraSessionId: string): void;
   /**
    * Adds the turns that were begun without this store, and stays with one that is running.
    *
@@ -485,6 +493,7 @@ export function createChatStore(
       updateConversation(store.setState, oraSessionId, (conversation) => ({
         ...conversation,
         error: describeError(error),
+        errorSource: "action",
       }));
       throw error;
     }
@@ -495,6 +504,7 @@ export function createChatStore(
       ...conversation,
       modelChanges: markChange(sync, conversation),
       error: null,
+      errorSource: undefined,
     }));
     return "made";
   };
@@ -581,7 +591,6 @@ export function createChatStore(
       ...withoutActiveTurnId(conversation),
       turns: withRecorded(previous.turns, loaded.turns),
       isResponding: loaded.isResponding,
-      pendingPermissions: loaded.pendingPermissions,
       historyNotices: loaded.historyNotices,
       availableCommands:
         loaded.availableCommands ?? conversation.availableCommands,
@@ -618,7 +627,11 @@ export function createChatStore(
         updateConversation(store.setState, oraSessionId, (conversation) =>
           mode === "append"
             ? appended(conversation, preview)
-            : { ...preview, providerLost: liveProviderLost() },
+            : {
+                ...preview,
+                pendingPermissions: conversation.pendingPermissions,
+                providerLost: liveProviderLost(),
+              },
         );
         return;
       }
@@ -662,6 +675,7 @@ export function createChatStore(
         ...(previous.diagnostics ? { diagnostics: undefined } : {}),
         isLoading: true,
         error: null,
+        errorSource: undefined,
       }));
     }
     try {
@@ -683,6 +697,7 @@ export function createChatStore(
               event.update,
               recordedAtMillis(event.recordedAt),
               event.toolTiming,
+              event.seq,
             );
             batchPreview =
               (event.update.sessionUpdate === "user_message_chunk" ||
@@ -691,14 +706,25 @@ export function createChatStore(
               event.update.content.type === "text";
           }
         } else if (event.type === "permission_request") {
-          staged.addPermission(event);
+          // Replies can arrive between previews. Keep live requests out of replay snapshots.
+          appendPermission(store.setState, oraSessionId, event);
         } else if (event.type === "turn_started") {
           staged.setActiveTurnId(event.turnId);
         } else if (event.type === "turn_ended") {
           // Preserve the final text batch while the turn is still live; ending it first would
           // make preview deliberately decline to publish a non-responding intermediate state.
           if (pendingPreviewTimer !== null) flushPendingPreview();
-          staged.endTurn(event.stopReason, recordedAtMillis(event.recordedAt));
+          if (
+            store.getState().conversations[oraSessionId]?.pendingPermissions
+              .length
+          ) {
+            clearPendingPermissions(store.setState, oraSessionId);
+          }
+          staged.endTurn(
+            event.stopReason,
+            recordedAtMillis(event.recordedAt),
+            event.seq,
+          );
         } else if (event.type === "history_notice") {
           staged.addHistoryNotice(event.notice);
         } else {
@@ -742,15 +768,17 @@ export function createChatStore(
         }));
         return;
       }
+      const aborted = isAbortError(error);
       updateConversation(store.setState, oraSessionId, () => ({
         ...previous,
         configOptions: liveConfigOptions(),
         providerLost: liveProviderLost(),
         usage: reloadedUsage,
         ...(previous.diagnostics ? { diagnostics: undefined } : {}),
-        error: isAbortError(error) ? previous.error : describeError(error),
+        error: aborted ? previous.error : describeError(error),
+        errorSource: aborted ? previous.errorSource : "load",
       }));
-      if (!isAbortError(error)) throw error;
+      if (!aborted) throw error;
     } finally {
       if (pendingPreviewTimer !== null) {
         clearTimeout(pendingPreviewTimer);
@@ -775,6 +803,7 @@ export function createChatStore(
         isLoaded: true,
         isLoading: false,
         error: null,
+        errorSource: undefined,
       }));
     },
 
@@ -848,6 +877,15 @@ export function createChatStore(
       else readOptions(oraSessionId);
     },
 
+    removeConversation: (oraSessionId) => {
+      set((state) => {
+        if (!(oraSessionId in state.conversations)) return state;
+        const next = { ...state.conversations };
+        delete next[oraSessionId];
+        return { conversations: next };
+      });
+    },
+
     resyncOptions: () => {
       for (const oraSessionId of Object.keys(get().conversations)) {
         get().optionsChanged(oraSessionId);
@@ -862,6 +900,7 @@ export function createChatStore(
       selectedSkills = [],
       model,
       prepare,
+      onPromptAccepted,
     }) => {
       const content = text.trim();
       if (content === "" && images.length === 0) return;
@@ -998,6 +1037,7 @@ export function createChatStore(
       const messageId = createId();
       const turn: ChatTurn = {
         id: turnId,
+        sentLocally: true,
         userMessage: {
           kind: "message",
           id: messageId,
@@ -1029,6 +1069,7 @@ export function createChatStore(
         diagnostics: {},
         isResponding: true,
         error: null,
+        errorSource: undefined,
       }));
       if (prepare) {
         let prepared: PreparedSession;
@@ -1046,6 +1087,7 @@ export function createChatStore(
             ...conversation,
             isResponding: false,
             error: message,
+            errorSource: "action",
           }));
           operations.delete(key);
           updateConversation(set, key, (conversation) =>
@@ -1220,6 +1262,19 @@ export function createChatStore(
               ...conversation,
               activeTurnId: event.turnId,
             }));
+          } else if (event.type === "prompt_accepted") {
+            onPromptAccepted?.({
+              turnId: event.turnId,
+              userMessageSeq: event.userMessageSeq ?? undefined,
+              handoffSettled: event.handoffSettled,
+            });
+            if (event.userMessageSeq !== undefined) {
+              updateTurn(set, key, turnId, (current) =>
+                current.userMessageSeq === undefined
+                  ? { ...current, userMessageSeq: event.userMessageSeq! }
+                  : current,
+              );
+            }
           } else if (event.type === "retrying") {
             flushPendingTextChunk();
             // The stalled attempt was cancelled before the re-send, so tools it
@@ -1250,6 +1305,9 @@ export function createChatStore(
                       ? ("cancelled" as const)
                       : ("completed" as const),
                   stopReason: event.stopReason,
+                  ...(event.turnEndedSeq === undefined
+                    ? {}
+                    : { turnEndedSeq: event.turnEndedSeq }),
                   durationMs: elapsedDuration(
                     current.responseStartedAt ?? current.createdAt,
                     now(),
@@ -1293,7 +1351,6 @@ export function createChatStore(
                 )
               : current,
           );
-          clearPendingPermissions(set, key);
         } else {
           const message = describeError(error);
           // A timeout after the backend already re-sent the prompt means every
@@ -1326,6 +1383,7 @@ export function createChatStore(
           updateConversation(set, key, (conversation) => ({
             ...conversation,
             error: message,
+            errorSource: "action",
           }));
           // Ora was faster and began a turn of its own. The message goes back to where it was
           // written, so it must not stay here as well.
@@ -1380,6 +1438,7 @@ export function createChatStore(
         updateConversation(set, key, (conversation) => ({
           ...withoutActiveTurnId(conversation),
           isResponding: false,
+          pendingPermissions: [],
         }));
       }
     },
@@ -1391,6 +1450,14 @@ export function createChatStore(
       permissionRequestId,
       optionId,
     ) => {
+      const request = get().conversations[
+        oraSessionId
+      ]?.pendingPermissions.find(
+        (item) => item.permissionRequestId === permissionRequestId,
+      );
+      // A later turn may reuse a protocol id while this reply is in flight.
+      const remaining = (conversation: SessionConversation) =>
+        conversation.pendingPermissions.filter((item) => item !== request);
       try {
         await client.respondToPermission({
           sessionId: oraSessionId,
@@ -1399,15 +1466,20 @@ export function createChatStore(
         });
         updateConversation(set, oraSessionId, (conversation) => ({
           ...conversation,
-          pendingPermissions: conversation.pendingPermissions.filter(
-            (request) => request.permissionRequestId !== permissionRequestId,
-          ),
+          pendingPermissions: remaining(conversation),
           error: null,
+          errorSource: undefined,
         }));
       } catch (error) {
         updateConversation(set, oraSessionId, (conversation) => ({
           ...conversation,
+          pendingPermissions:
+            error instanceof RemoteContractError &&
+            error.code === "permission_request_not_pending"
+              ? remaining(conversation)
+              : conversation.pendingPermissions,
           error: describeError(error),
+          errorSource: "action",
         }));
         throw error;
       }
@@ -1436,7 +1508,6 @@ export function createChatStore(
  * into a completed one.
  */
 class HistoryBuilder {
-  readonly permissions: SessionPermissionRequest[] = [];
   /** Durable-record warnings staged until the finite load completes successfully. */
   readonly historyNotices: SessionHistoryNotice[] = [];
   /** Session-scoped options seen during replay; `null` when the agent reported none. */
@@ -1487,7 +1558,6 @@ class HistoryBuilder {
         status: "failed",
         error: describeError(error),
       });
-      this.permissions.length = 0;
       yield { type: "completed" };
     }
   }
@@ -1496,9 +1566,10 @@ class HistoryBuilder {
     update: acp.SessionUpdate,
     recordedAt?: number,
     toolTiming?: import("@ora/contracts").ToolCallTiming,
+    seq?: number,
   ): void {
     if (update.sessionUpdate === "user_message_chunk") {
-      this.appendUserChunk(update, recordedAt);
+      this.appendUserChunk(update, recordedAt, seq);
       return;
     }
     if (isConversationUpdate(update)) {
@@ -1522,10 +1593,6 @@ class HistoryBuilder {
     );
   }
 
-  addPermission(request: SessionPermissionRequest): void {
-    this.permissions.push(request);
-  }
-
   /** Retains one backend-authored integrity notice without guessing a turn position. */
   addHistoryNotice(notice: SessionHistoryNotice): void {
     this.historyNotices.push(notice);
@@ -1537,7 +1604,7 @@ class HistoryBuilder {
   }
 
   /** Settles the open turn with the outcome the record captured for it. */
-  endTurn(stopReason: acp.StopReason, recordedAt?: number): void {
+  endTurn(stopReason: acp.StopReason, recordedAt?: number, seq?: number): void {
     const last = this.turns.at(-1);
     this.hasOpenTurn = false;
     if (recordedAt === undefined) {
@@ -1552,6 +1619,7 @@ class HistoryBuilder {
       ...last,
       status: stopReason === "cancelled" ? "cancelled" : "completed",
       stopReason,
+      ...(seq === undefined ? {} : { turnEndedSeq: seq }),
       ...(startedAt === undefined
         ? {}
         : {
@@ -1574,7 +1642,6 @@ class HistoryBuilder {
     return {
       ...this.snapshot(),
       usage: createReloadedSessionUsage(turns.length > 0),
-      pendingPermissions: this.permissions,
       isLoaded: true,
     };
   }
@@ -1585,7 +1652,6 @@ class HistoryBuilder {
       ...this.snapshot(),
       configOptions,
       modelChanges: [],
-      pendingPermissions: [...this.permissions],
       isLoading: true,
       isResponding: this.hasOpenTurn,
       ...(this.activeTurnId === undefined
@@ -1625,7 +1691,11 @@ class HistoryBuilder {
     );
   }
 
-  private appendUserChunk(chunk: acp.ContentChunk, recordedAt?: number): void {
+  private appendUserChunk(
+    chunk: acp.ContentChunk,
+    recordedAt?: number,
+    seq?: number,
+  ): void {
     const last = this.turns.at(-1);
     const protocolMessageId = chunk.messageId ?? undefined;
     const continuesUser =
@@ -1646,6 +1716,9 @@ class HistoryBuilder {
     if (continuesUser && last) {
       this.replaceLast({
         ...last,
+        ...(last.userMessageSeq === undefined && seq !== undefined
+          ? { userMessageSeq: seq }
+          : {}),
         userMessage:
           chunk.content.type === "text"
             ? {
@@ -1686,6 +1759,7 @@ class HistoryBuilder {
       stopReason: null,
       error: null,
       createdAt,
+      ...(seq === undefined ? {} : { userMessageSeq: seq }),
     });
     if (recordedAt !== undefined) {
       this.recordedTurnStarts.set(this.turns.at(-1)!.id, recordedAt);
@@ -2367,14 +2441,20 @@ export async function loadSessionConversation(
           event.update,
           recordedAtMillis(event.recordedAt),
           event.toolTiming,
+          event.seq,
         );
       }
     } else if (event.type === "permission_request") {
-      staged.addPermission(event);
+      // A read-only transcript cannot answer live requests.
+      continue;
     } else if (event.type === "turn_started") {
       staged.setActiveTurnId(event.turnId);
     } else if (event.type === "turn_ended") {
-      staged.endTurn(event.stopReason, recordedAtMillis(event.recordedAt));
+      staged.endTurn(
+        event.stopReason,
+        recordedAtMillis(event.recordedAt),
+        event.seq,
+      );
     } else if (event.type === "history_notice") {
       staged.addHistoryNotice(event.notice);
     } else {
@@ -2430,11 +2510,11 @@ function updateConversation(
 }
 
 function isAbortError(error: unknown): boolean {
-  // A user-facing stop surfaces through the Desktop transport as a `cancelled`
-  // LocalTransportError rather than a DOMException AbortError; both mean the
-  // caller asked to stop, so they must share the graceful-cancel path and never
-  // surface the transport's technical English message into the conversation.
+  // A stop before admission can reach the runtime while the workflow chat
+  // keeps reading the stream. It ends the turn just like a local abort.
   return (
+    (error instanceof RemoteContractError &&
+      error.code === "prompt_cancelled") ||
     (error instanceof Error && error.name === "AbortError") ||
     (error instanceof LocalTransportError && error.kind === "cancelled")
   );

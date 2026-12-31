@@ -136,6 +136,8 @@ pub(crate) struct AgentRuntimeSetup {
     pub task_verdict_server: Option<agent_client_protocol_schema::v1::McpServer>,
     /// Ephemeral server reserved for node-handoff submissions.
     pub handoff_server: Option<agent_client_protocol_schema::v1::McpServer>,
+    /// Ephemeral server reserved for runtime deliverable checklist declarations.
+    pub checklist_server: Option<agent_client_protocol_schema::v1::McpServer>,
 }
 
 /// Builds the Desktop runtime, reconciling stale rows and starting one supervisor per agent.
@@ -159,6 +161,7 @@ pub(crate) fn open_agent_runtime(
         host_mcp_servers,
         task_verdict_server,
         handoff_server,
+        checklist_server,
     } = setup;
     let skill_catalog =
         DesktopSkillCatalog::new(pool.clone(), skills_root, &home_directory, skill_revision);
@@ -168,6 +171,7 @@ pub(crate) fn open_agent_runtime(
                 host_mcp_servers,
                 task_verdict_server,
                 handoff_server,
+                checklist_server,
             ),
             host_tools: remote_agents,
             attach: plugin_host.clone(),
@@ -206,6 +210,25 @@ impl DesktopSessionStore {
 impl SessionStore for DesktopSessionStore {
     type Error = RepositoryError;
 
+    fn delete_versions(
+        &self,
+        entry: &str,
+        expected: &[(String, bool)],
+        now: i64,
+    ) -> Result<bool, RepositoryError> {
+        self.repository().delete_versions(entry, expected, now)
+    }
+    fn finish_history_cleanup(&self, id: &str) -> Result<(), RepositoryError> {
+        self.repository().finish_history_cleanup(id)
+    }
+    fn accept_version(
+        &self,
+        session: &Session,
+        title: Option<&SessionTitle>,
+    ) -> Result<Session, RepositoryError> {
+        self.repository().accept_version(&session.id, title)
+    }
+
     fn create_session(&self, session: Session) -> Result<Session, RepositoryError> {
         self.repository().create_session(session)
     }
@@ -225,7 +248,7 @@ impl SessionStore for DesktopSessionStore {
         now: i64,
     ) -> Result<Session, RepositoryError> {
         self.repository()
-            .update_session_title(session_id, title, now)
+            .update_automatic_title(session_id, title, now)
     }
 
     fn update_session_status(
@@ -334,6 +357,10 @@ impl SessionSetup for SessionMcpHost {
 
     fn handoff_view(&self, selection: SessionMcpSelection) -> Self {
         SessionMcpHost::handoff_view(self, selection)
+    }
+
+    fn checklist_view(&self, selection: SessionMcpSelection) -> Self {
+        SessionMcpHost::checklist_view(self, selection)
     }
 
     fn view_for_session(

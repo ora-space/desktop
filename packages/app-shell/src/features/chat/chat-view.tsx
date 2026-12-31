@@ -1,6 +1,10 @@
 import type * as acp from "@agentclientprotocol/sdk";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
-import { IconLoader2 } from "@tabler/icons-react";
+import {
+  IconAlertTriangle,
+  IconLoader2,
+  IconRefresh,
+} from "@tabler/icons-react";
 import type { AgentDiscoveryScope } from "../../state/data/agent-runtime";
 import type { DiscoveredCommands } from "./agent-commands";
 import { Composer } from "./composer";
@@ -8,6 +12,8 @@ import type { SkillExclusions } from "./composer-actions";
 import { LandingHeading } from "./empty-state";
 import { MessageList } from "./message-list";
 import type { ConversationNavigationPresentation } from "./conversation-navigator";
+import type { BranchDividerPlacement } from "./message-list-rows";
+import type { MessageActionsProps } from "./message-list-row";
 import { Button, Tooltip, TooltipContent, TooltipTrigger } from "@ora/ui";
 import type { ChatModelChange, ChatTurn } from "@ora/chat";
 import { SessionInformation } from "./session-information";
@@ -23,6 +29,8 @@ interface ChatViewProps {
   projectId?: string;
   workspaceId?: string;
   turns: ChatTurn[];
+  /** Omit an automatically supplied first prompt from both the thread and navigation. */
+  hideInitialUserMessage?: boolean;
   /** Model switches to draw between the turns they happened after. */
   modelChanges?: ChatModelChange[];
   userName: string;
@@ -40,6 +48,10 @@ interface ChatViewProps {
    */
   isLoading?: boolean;
   error: string | null;
+  /** Optional calm context shown beneath `error` when a transcript failure does not mean execution failed. */
+  errorHint?: string;
+  /** Optional recovery action rendered inside the error banner. */
+  onRetry?: () => void;
   pendingPermissions?: SessionPermissionRequest[];
   disabled?: boolean;
   /** Overrides composer disablement for the agent/model picker. */
@@ -70,11 +82,12 @@ interface ChatViewProps {
   landingHint?: string;
   /** Shown right above the composer, at the end of the line that opens the session information. */
   composerStatus?: ReactNode;
-  /** Actions overlaid at the lower-right of the composer slot so the composer stays centered. */
+  /** Actions beside session information, leaving the full width for the composer. */
   composerActions?: ReactNode;
   /**
-   * Optional content pinned after the transcript and above the composer. Features that need a
-   * current-step surface own its contents, so ordinary chat stays unaware of workspace entities.
+   * Optional content docked to the top of the composer shell (inside its card), so a pending
+   * decision for the next message reads as part of the input instead of a panel over the thread.
+   * Falls back to a slot above the composer when the composer itself is hidden.
    */
   trailing?: ReactNode;
   /** An operation whose card is to be shown; each request counts once. */
@@ -83,6 +96,14 @@ interface ChatViewProps {
   transcriptFooter?: ReactNode;
   /** Optional placement and visibility threshold for the shared conversation navigator. */
   conversationNavigation?: ConversationNavigationPresentation;
+  /** Optional branch bar pinned above the thread. */
+  branchBar?: ReactNode;
+  /** Optional non-blocking branch config notice pinned above the thread. */
+  branchNotice?: ReactNode;
+  /** Branch inheritance boundary drawn between inherited and new turns. */
+  branchDivider?: BranchDividerPlacement;
+  /** Edit and branch actions for historical turns. */
+  messageActions?: MessageActionsProps;
   /**
    * Why the composer is disabled, surfaced on hover. Preferred over an inline
    * message for a state the user can fix from the context bar directly above it.
@@ -126,6 +147,7 @@ export function ChatView({
   projectId,
   workspaceId,
   turns,
+  hideInitialUserMessage,
   modelChanges,
   userName,
   isResponding,
@@ -133,6 +155,8 @@ export function ChatView({
   isStreaming = false,
   isLoading = false,
   error,
+  errorHint,
+  onRetry,
   pendingPermissions = [],
   disabled = false,
   modelSelectorDisabled = disabled,
@@ -157,6 +181,10 @@ export function ChatView({
   roles = [],
   availableCommands = null,
   discoveredCommands,
+  branchBar,
+  branchNotice,
+  branchDivider,
+  messageActions,
 }: ChatViewProps) {
   const { t } = useTranslation();
   // A loading session takes the thread layout even before its turns arrive, so the
@@ -166,6 +194,64 @@ export function ChatView({
   // load completion, the FLIP effect below fires exactly once.
   const isEmpty = composerVisible && turns.length === 0 && !isLoading;
   const composerSlotRef = useRef<HTMLDivElement>(null);
+  const embedded = conversationNavigation?.placement === "container";
+
+  // The workflow toolbar can wrap when the inspector opens. Measure its actual
+  // height so multiline input scrolls inside the editor, keeping Send in view.
+  useLayoutEffect(() => {
+    const slot = composerSlotRef.current;
+    const pane = slot?.parentElement;
+    if (
+      !embedded ||
+      !composerVisible ||
+      !slot ||
+      !pane ||
+      typeof ResizeObserver === "undefined"
+    )
+      return;
+
+    const measure = () => {
+      const editor = slot.querySelector<HTMLElement>(
+        '[data-slot="composer-editor"] .tiptap',
+      );
+      if (!editor || !pane.clientHeight) return;
+      // Measure at full width. A temporary scrollbar can wrap the toolbar
+      // and keep the pane overflowing even after the editor shrinks.
+      pane.style.scrollbarWidth = "none";
+      // Rounding each box separately can make the limit oscillate by 1px.
+      const chromeHeight =
+        slot.getBoundingClientRect().height -
+        editor.getBoundingClientRect().height;
+      const available = pane.clientHeight - chromeHeight;
+      // Reserve the last few lines and their actions, keeping at least one editable line.
+      const transcript = 112;
+      const limit = Math.max(
+        32,
+        Math.min(200, Math.floor(available - transcript)),
+      );
+      slot.style.setProperty("--node-editor-limit", limit + "px");
+      // Keep the native drag handle when even a single line cannot fit.
+      pane.style.removeProperty("scrollbar-width");
+    };
+    measure();
+    // A wrapping step bar resizes the slot itself. Defer writes outside
+    // observer delivery so a draft cannot trigger a resize loop.
+    let frame: number | undefined;
+    const observer = new ResizeObserver(() => {
+      if (frame !== undefined) return;
+      frame = requestAnimationFrame(() => {
+        frame = undefined;
+        measure();
+      });
+    });
+    observer.observe(pane);
+    observer.observe(slot);
+    return () => {
+      observer.disconnect();
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      slot.style.removeProperty("--node-editor-limit");
+    };
+  }, [embedded, composerVisible]);
   // Where the composer sat at the last commit, used as the FLIP origin. Only the
   // landing layout records it, because that is the only position it moves from.
   const landingTopRef = useRef<number | null>(null);
@@ -208,12 +294,14 @@ export function ChatView({
   return (
     <main
       data-session-transcript={sessionId}
-      className={`flex min-h-0 flex-1 flex-col bg-background ${isEmpty ? "overflow-y-auto" : ""}`}
+      className={`flex min-h-0 min-w-0 flex-1 flex-col bg-background ${embedded || isEmpty ? "overflow-y-auto" : ""}`}
       // Right-click stays inside Ora: suppress the browser/OS context menu (Refresh,
       // Back, Inspect) across the whole pane. Per-item menus like the chat file link's
       // are opened by their own inner triggers before this bubbles, so they keep working.
       onContextMenu={(event) => event.preventDefault()}
     >
+      {branchBar}
+      {branchNotice}
       {isEmpty ? (
         // `mt-auto` here and `mb-auto` on the composer slot split the free space
         // evenly, centring the pair. Auto margins collapse to 0 once the content
@@ -239,8 +327,9 @@ export function ChatView({
         <HistoryEmpty />
       ) : (
         <MessageList
-          key={workspaceId ?? taskId ?? projectId ?? "draft"}
+          key={sessionId ?? workspaceId ?? taskId ?? projectId ?? "draft"}
           turns={turns}
+          hideInitialUserMessage={hideInitialUserMessage}
           modelChanges={modelChanges}
           userName={userName}
           isResponding={isResponding}
@@ -252,10 +341,12 @@ export function ChatView({
           conversationNavigation={conversationNavigation}
           located={locatedOperation}
           footer={transcriptFooter}
+          branchDivider={branchDivider}
+          actions={messageActions}
         />
       )}
 
-      {trailing && (
+      {trailing && !composerVisible && (
         <div data-slot="chat-trailing" className="shrink-0 px-3 pb-1 sm:px-5">
           <div className="mx-auto w-full max-w-[760px]">{trailing}</div>
         </div>
@@ -264,36 +355,71 @@ export function ChatView({
       <div
         ref={composerSlotRef}
         className={
-          isEmpty
-            ? "relative mb-auto w-full px-3 pb-10 sm:px-6"
-            : // Gradient fade so the thread dissolves under the composer instead of hard-clipping.
-              "relative shrink-0 bg-gradient-to-t from-background via-background to-transparent px-3 pb-4 pt-6 sm:px-5"
+          composerActions
+            ? `relative w-full shrink-0 px-3 ${isEmpty ? "mb-auto pb-10" : "pb-1"}`
+            : isEmpty
+              ? "relative mb-auto w-full px-3 pb-10 sm:px-6"
+              : "relative shrink-0 bg-gradient-to-t from-background via-background to-transparent px-3 pb-4 pt-6 sm:px-5"
         }
       >
-        {/* Keep the composer centred at its normal 760px cap. Below the width where the trailing
-            actions would overlap it, reserve the same clearance on both sides: the input narrows
-            without either shifting off-centre or sharing space with the action buttons. */}
-        <div
-          className={`mx-auto max-w-[760px] ${
-            composerActions ? "w-[calc(100%_-_13rem)]" : "w-full"
-          }`}
-        >
+        <div className="mx-auto w-full min-w-0 max-w-[760px]">
           {error && (
-            <p
+            <div
               role="alert"
               data-selectable
-              className="mb-2 px-1 text-xs text-destructive"
+              className="mb-2.5 flex items-start justify-between gap-3 rounded-lg border border-destructive/25 bg-destructive/5 px-3 py-2.5 text-xs"
             >
-              {error}
-            </p>
+              <div className="flex min-w-0 items-start gap-2">
+                <IconAlertTriangle
+                  className="mt-0.5 size-3.5 shrink-0 text-destructive"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 space-y-0.5">
+                  <p className="font-medium text-destructive">{error}</p>
+                  {errorHint && (
+                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                      {errorHint}
+                    </p>
+                  )}
+                </div>
+              </div>
+              {onRetry && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 shrink-0 gap-1.5 border-destructive/25 bg-background/80 px-2.5 text-xs hover:bg-destructive/10"
+                  onClick={onRetry}
+                >
+                  <IconRefresh className="size-3" aria-hidden="true" />
+                  {t("common.retry")}
+                </Button>
+              )}
+            </div>
           )}
           {/* Too narrow for both, the line wraps and the status keeps the place at the composer. */}
-          <div className="flex flex-wrap items-center">
+          <div
+            className={
+              composerStatus
+                ? "flex flex-wrap items-center gap-x-2"
+                : composerActions
+                  ? "flex items-center justify-between gap-2"
+                  : "contents"
+            }
+          >
             <SessionInformation
               key={sessionId ?? "new"}
               sessionId={sessionId}
             />
             {composerStatus && <div className="ml-auto">{composerStatus}</div>}
+            {composerActions && (
+              <div
+                data-slot="composer-actions"
+                className="flex shrink-0 items-center gap-2"
+              >
+                {composerActions}
+              </div>
+            )}
           </div>
           {pendingPermissions.map((request) => (
             <section
@@ -356,8 +482,10 @@ export function ChatView({
               <TooltipTrigger render={<div />}>
                 <Composer
                   allowDocuments={allowDocuments}
+                  banner={trailing}
                   taskId={taskId}
                   projectId={projectId}
+                  workspaceId={workspaceId}
                   autoFocus
                   onSend={onSend}
                   onStop={onStop}
@@ -379,14 +507,6 @@ export function ChatView({
             </Tooltip>
           )}
         </div>
-        {composerActions && (
-          <div
-            data-slot="composer-actions"
-            className={`absolute z-10 flex items-center gap-2 ${isEmpty ? "bottom-10 right-3 sm:right-6" : "bottom-4 right-3 sm:right-5"}`}
-          >
-            {composerActions}
-          </div>
-        )}
       </div>
     </main>
   );

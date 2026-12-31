@@ -9,7 +9,7 @@ use crate::task::workspace_execution;
 use crate::workflow::run::interactive::WorkflowSessionTurns;
 use crate::workspace::WorkspaceExecution;
 use ora_application::{
-    GetSessionHandler, ListSessionsHandler, RenameSessionHandler, SessionRepository as _,
+    GetSessionHandler, ListSessionsHandler, RenameSessionHandler, SessionOwner, SessionRepository,
 };
 use ora_contracts::*;
 use ora_db::{RepositoryPool, SqliteSessionRepository, SqliteSkillRepository};
@@ -274,6 +274,19 @@ impl Sessions {
         &self,
         request: DeleteSessionRequest,
     ) -> Result<DeleteSessionResponse, BackendError> {
+        if let Some(expected) = request.expected_versions {
+            // Every version of the entry goes with it, so the commands of each of them end.
+            let versions = expected
+                .iter()
+                .map(|(id, _)| ora_domain::SessionId::new(id))
+                .collect();
+            let deleted = self
+                .agent_runtime
+                .delete_entry(&request.session_id, expected)
+                .await?;
+            self.remote_agents.discard_sessions(versions).await;
+            return Ok(deleted);
+        }
         let deleted = self
             .agent_runtime
             .delete_session(&request.session_id)
@@ -282,5 +295,63 @@ impl Sessions {
         let session = ora_domain::SessionId::new(&deleted.session_id);
         self.remote_agents.discard_sessions(vec![session]).await;
         Ok(deleted)
+    }
+
+    /// Creates an independent branch session from an existing standalone conversation.
+    pub async fn branch(
+        &self,
+        request: BranchSessionRequest,
+    ) -> Result<BranchSessionResponse, BackendError> {
+        let session_id = ora_domain::SessionId::new(request.session_id.clone());
+        let owner = self
+            .repository
+            .session_owner(&session_id)
+            .map_err(|error| {
+                BackendError::internal("failed to inspect session ownership", error)
+            })?;
+        if owner != SessionOwner::Standalone {
+            return Err(BackendError::new(
+                crate::error::ErrorClassification::InvalidRequest,
+                PublicError::SessionBranchNotAllowed(EmptyErrorParams {}),
+                "only standalone chat sessions support branching",
+            ));
+        }
+        Ok(self.agent_runtime.branch_session(request).await?)
+    }
+
+    /// Checks whether a branch point needs non-rollback workspace confirmation.
+    pub async fn check_branch_risk(
+        &self,
+        request: CheckSessionBranchRiskRequest,
+    ) -> Result<CheckSessionBranchRiskResponse, BackendError> {
+        let session_id = ora_domain::SessionId::new(request.session_id.clone());
+        let owner = self
+            .repository
+            .session_owner(&session_id)
+            .map_err(|error| {
+                BackendError::internal("failed to inspect session ownership", error)
+            })?;
+        if owner != SessionOwner::Standalone {
+            return Err(BackendError::new(
+                crate::error::ErrorClassification::InvalidRequest,
+                PublicError::SessionBranchNotAllowed(EmptyErrorParams {}),
+                "only standalone chat sessions support branching",
+            ));
+        }
+        Ok(self
+            .agent_runtime
+            .check_session_branch_risk(request)
+            .await?)
+    }
+
+    /// Discards a newly created branch only when no prompt has been accepted yet.
+    pub async fn discard_unaccepted_branch(
+        &self,
+        request: DiscardUnacceptedBranchRequest,
+    ) -> Result<DiscardUnacceptedBranchResponse, BackendError> {
+        Ok(self
+            .agent_runtime
+            .discard_unaccepted_branch(request)
+            .await?)
     }
 }

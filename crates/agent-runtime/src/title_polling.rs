@@ -75,19 +75,27 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             let _ = cleanup.send(Ok(()));
                             return;
                         }
-                        RuntimeCommand::Prompt { operation_id, prompt, record_prompt, commit_admission, inactivity_policy, model, end_report, events, accepted } => {
+                        RuntimeCommand::Prompt { request, accepted } => {
+                            let crate::command::PromptCommand { resumed, operation_id, prompt, record_prompt, commit_admission, inactivity_policy, model, end_report, events } = request;
                             self.channel = Some(channel);
                             self.title_acquisition.preempt_attempt(attempt);
+                            if let Some(prior) = &resumed
+                                && let Err(error) = prior.validate(&self.connections, &self.session.agent_ref)
+                            {
+                                let _ = accepted.send(Err(error));
+                                return;
+                            }
                             // Admission goes through the same attach as the idle loop's. The
                             // channel is already back, so nothing is opened here; what still has
                             // to hold is that the provider carries the current MCP set.
                             match self.ensure_attached(model.as_deref()).await.and_then(|setup| {
+                                if let Some(prior) = resumed { prior.check_epoch()?; }
                                 if accepted.is_closed() { return Err(crate::support::runtime_unavailable()); }
                                 if let Some(commit) = commit_admission { commit()?; }
                                 Ok(setup)
                             }) {
                                 Ok(setup) => {
-                                    if accepted.send(Ok(())).is_ok() && super::publish_setup(&events, setup) {
+                                    if accepted.send(Ok(crate::command::PromptAdmission::Accepted)).is_ok() && super::publish_setup(&events, setup) {
                                         self.run_prompt(operation_id, prompt, record_prompt, inactivity_policy, end_report, events).await;
                                         self.refresh_idle_mcp_if_owed().await;
                                     } else {
@@ -100,7 +108,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             }
                             return;
                         }
-                        RuntimeCommand::Stop { response } => {
+                        RuntimeCommand::Stop { response, .. } => {
                             self.channel = Some(channel);
                             self.title_acquisition.close();
                             self.stop_unload().await;
@@ -130,6 +138,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         // The poll borrows the channel; the session still has its provider.
                         RuntimeCommand::ReadOptions { response } => {
                             let _ = response.send(Some(channel.view_options(&self.reported_config_options)));
+                        }
+                        RuntimeCommand::InspectBranchState { response } => {
+                            let options = channel.view_options(&self.reported_config_options);
+                            let _ = response.send(crate::command::BranchActorState::Idle {
+                                config_options: Some(options),
+                                prompt_accepted: self.prompt_accepted,
+                            });
                         }
                         RuntimeCommand::TakeIdleTurnTraffic { response } => {
                             // A title poll only borrows the idle channel; hand it back and drain
@@ -414,6 +429,10 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         ) {
             Ok(session) => {
                 self.session = session;
+                // A root first-question edit permits a single successful Agent rename.
+                if self.session.edited_from_id.is_some() {
+                    self.title_acquisition.close();
+                }
                 self.events.session_title_updated(&self.session.id);
             }
             Err(error) => {

@@ -108,7 +108,7 @@ fn resolve(
             },
         },
         ResolvedSkill::Unusable => Err(unavailable(skill, position)),
-        ResolvedSkill::Unreadable(error) => {
+        ResolvedSkill::Unreadable { error, .. } => {
             ora_warn!(
                 skill_id = %skill.skill_id,
                 error = %error,

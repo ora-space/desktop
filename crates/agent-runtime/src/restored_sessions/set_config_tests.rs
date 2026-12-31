@@ -441,6 +441,7 @@ fn options_pushed_during_a_title_poll_do_not_return_with_the_next_turn() {
             match event.unwrap() {
                 PromptSessionEvent::SessionUpdate { update, .. } => told.extend(state(update)),
                 PromptSessionEvent::TurnStarted { .. } => {}
+                PromptSessionEvent::PromptAccepted { .. } => {}
                 PromptSessionEvent::Completed { .. } => break,
                 unexpected => panic!("unexpected prompt event: {unexpected:?}"),
             }
@@ -514,6 +515,7 @@ fn an_answer_after_the_caller_timed_out_reaches_the_views_of_a_turn() {
             match event.unwrap() {
                 PromptSessionEvent::SessionUpdate { update, .. } => owned.extend(state(update)),
                 PromptSessionEvent::TurnStarted { .. } => {}
+                PromptSessionEvent::PromptAccepted { .. } => {}
                 PromptSessionEvent::Completed { .. } => break,
                 unexpected => panic!("unexpected prompt event: {unexpected:?}"),
             }
@@ -937,8 +939,8 @@ fn a_change_in_flight_is_settled_when_its_session_goes() {
                     }
                 }
                 Released::EndUnread => {
-                    // The options and TurnStarted the turn starts with take the remaining places.
-                    let room = crate::CONTRACT_QUEUE_CAPACITY - 2;
+                    // The options, TurnStarted, and PromptAccepted take the remaining places.
+                    let room = crate::CONTRACT_QUEUE_CAPACITY - 3;
                     for part in [room / 2, room - room / 2] {
                         for _ in 0..part {
                             routes.route_event(chunk()).unwrap();
@@ -1252,18 +1254,17 @@ fn the_options_are_read_at_once_during_a_title_poll_and_an_mcp_refresh() {
     });
 }
 
-/// A turn the agent refuses while its owner has no room left in the stream cannot be told how it
-/// ended, so it gives its provider up; the change in flight is made.
+/// A saturated stream still isolates the session, but preserves the provider's original error.
 #[test]
-fn a_change_in_flight_is_made_when_a_refused_turn_cannot_be_told() {
+fn full_prompt_queue_preserves_the_refusal_and_applies_the_change() {
     run_case(async {
         let mut driven = Driven::new().await;
         driven.fixture.add_session(SESSION);
         let (mut turn, running) = driven.restored(model("b")).await;
         let (choice, _request) = driven.choose().await;
         let routes = driven.fixture.supervisor.routes.clone();
-        // The options and TurnStarted take the first two slots of the bounded queue.
-        for _ in 2..crate::CONTRACT_QUEUE_CAPACITY {
+        // The options, TurnStarted, and PromptAccepted take the first three slots of the queue.
+        for _ in 3..crate::CONTRACT_QUEUE_CAPACITY {
             let _ = routes.route_event(chunk());
         }
         settled().await;
@@ -1276,13 +1277,18 @@ fn a_change_in_flight_is_made_when_a_refused_turn_cannot_be_told() {
             Some(crate::PromptEndCause::Unknown),
             "the turn ended as a refused prompt"
         );
-        // The turn never had room for its failure, and was not cancelled.
-        let mut received = 0;
-        while let Some(event) = turn.recv().await {
-            assert!(event.is_ok(), "the failure was told: {event:?}");
-            received += 1;
+        for _ in 0..crate::CONTRACT_QUEUE_CAPACITY {
+            turn.recv().await.unwrap().unwrap();
         }
-        assert_eq!(received, crate::CONTRACT_QUEUE_CAPACITY);
+        let failure = turn
+            .recv()
+            .await
+            .expect("missing prompt failure")
+            .unwrap_err();
+        let source = std::error::Error::source(&failure).expect("lost provider error");
+        assert!(source.to_string().contains("stale session"), "{failure:?}");
+        assert!(failure.turn_failure().is_some());
+        assert!(turn.recv().await.is_none());
         while let Ok(frame) = driven.fixture.frames.try_recv() {
             assert_ne!(frame["method"], "session/cancel");
         }
@@ -1330,6 +1336,7 @@ fn an_answer_its_caller_awaits_reaches_the_views_of_a_turn() {
             match event.unwrap() {
                 PromptSessionEvent::SessionUpdate { update, .. } => owned.extend(state(update)),
                 PromptSessionEvent::TurnStarted { .. } => {}
+                PromptSessionEvent::PromptAccepted { .. } => {}
                 PromptSessionEvent::Completed { .. } => break,
                 unexpected => panic!("unexpected prompt event: {unexpected:?}"),
             }
@@ -1386,6 +1393,36 @@ fn a_change_in_flight_is_made_when_a_turn_cannot_replay_what_was_queued_for_it()
         assert!(choice.await.unwrap().is_ok(), "the change failed");
         assert_eq!(read_options(&driven).await, None, "the provider was kept");
         drop((turn, unread));
+        driven.fixture.shutdown().await;
+    });
+}
+
+/// The last update fills the stream before the provider answers successfully.
+#[test]
+fn full_prompt_queue_delivers_completion_after_updates_once() {
+    run_case(async {
+        let mut driven = Driven::new().await;
+        driven.fixture.add_session(SESSION);
+        let (mut turn, running) = driven.restored(model("b")).await;
+        let routes = driven.fixture.supervisor.routes.clone();
+        for _ in 3..crate::CONTRACT_QUEUE_CAPACITY {
+            routes.route_event(chunk()).unwrap();
+        }
+        settled().await;
+        driven.end_turn(&running);
+        settled().await;
+        assert_eq!(turn.end_cause(), Some(crate::PromptEndCause::Settled));
+        for _ in 0..crate::CONTRACT_QUEUE_CAPACITY {
+            turn.try_recv().unwrap().unwrap();
+        }
+        assert!(matches!(
+            turn.recv().await,
+            Some(Ok(PromptSessionEvent::Completed {
+                stop_reason: StopReason::EndTurn,
+                ..
+            }))
+        ));
+        assert!(turn.recv().await.is_none());
         driven.fixture.shutdown().await;
     });
 }

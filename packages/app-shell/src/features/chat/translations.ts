@@ -175,12 +175,19 @@ export const chatTranslations = {
     "errors.agent_model_discovery_failed": "无法获取该 Agent 的模型列表。",
     "errors.session_busy": "会话正在处理其他操作。",
     "errors.session_stopped": "会话与 Agent 的连接已断开，请重试。",
+    "errors.prompt_cancelled": "已取消发送。",
     "errors.selected_skill_unavailable":
       "消息未发送：选中的第 {{position}} 个技能“{{skillName}}”已卸载或无法使用。请移除它，或重新选择其他技能。",
     "errors.session_load_unsupported": "所选 Agent 不支持加载会话。",
     "errors.session_mcp_setup_failed": "无法为当前会话应用 MCP 配置。",
     "errors.session_history_degraded": "会话记录写入失败，恢复记录后才能继续。",
     "errors.session_agent_unchanged": "该会话已经在使用这个 Agent。",
+    "errors.session_branch_not_allowed":
+      "只有普通聊天会话支持编辑重发和创建分支。",
+    "errors.session_branch_message_unchanged":
+      "编辑内容与原消息相同，未创建分支。",
+    "errors.session_branch_transcript_too_large":
+      "继承的历史上下文超过分支转写上限，请从更早的轮次创建分支。",
     "errors.permission_request_not_pending": "该权限请求已不再等待处理。",
     "errors.permission_option_invalid": "所选权限选项无效。",
     "errors.prompt_empty": "消息不能为空。",
@@ -293,9 +300,15 @@ export const chatTranslations = {
     "chat.historyNotice.unreadableRecords":
       "有 {{count}} 条历史记录无法读取，缺失位置未知。",
     "chat.historyNotice.unrecordedContent": "部分对话未能记录：{{reason}}",
-    "chat.mcpHealth.title": "当前会话有 MCP 在 Host 侧连不上",
+    "chat.mcpHealth.title": "Host 上次检测以下 MCP 时连接失败",
+    "chat.mcpHealth.dismiss": "关闭 MCP 提示",
     "chat.mcpHealth.member": "{{name}}（{{code}}）",
     "chat.mcpHealth.configure": "配置",
+    "chat.mcpHealth.recheck": "重新检测",
+    "chat.mcpHealth.recheckServer": "重新检测 {{name}}",
+    "chat.mcpHealth.checking": "检测中…",
+    "chat.mcpHealth.checkingServer": "正在检测 {{name}}",
+    "chat.mcpHealth.recheckFailed": "无法重新检测 MCP",
     "chat.send": "发送消息",
     "chat.starting": "正在启动…",
     "chat.unsupportedCommand":
@@ -303,13 +316,15 @@ export const chatTranslations = {
     "chat.commands.available": "可用命令",
     "chat.mode": "Agent 模式",
     "chat.actionMenu.label": "快捷操作",
+    "chat.actionMenu.search": "搜索快捷操作",
+    "chat.actionMenu.matchCount": "{{count}} 项",
+    "chat.actionMenu.noMatches": "没有匹配的快捷操作",
     "chat.actionMenu.open": "打开快捷操作",
     "chat.actionMenu.files": "Files",
     "chat.actionMenu.skills": "Skills",
     "chat.actionMenu.commands": "Agent 命令",
     "chat.actionMenu.roles": "角色",
     "chat.actionMenu.plugins": "Plugins",
-    "chat.actionMenu.actions": "Actions",
     "chat.actionMenu.commandsPending":
       "执行一轮对话后，Agent 自带命令和 skill 才会显示",
     "chat.actionMenu.serverSkills":
@@ -433,6 +448,64 @@ export const chatTranslations = {
     "chat.typing": "助手正在运行",
     "chat.elapsedTime": "耗时",
     "chat.totalTime": "用时",
+    "chat.branch.label": "分支",
+    "chat.branch.editRiskTitle": "确认从这里重新生成",
+    "chat.branch.editRiskConfirm": "重新生成",
+    "chat.branch.editRiskNoRollbackNote":
+      "原回答会作为历史版本保留。切换版本不会回滚工作区文件。",
+    "chat.branch.unfinished": "未完成的编辑（{{total}}）",
+    "chat.branch.recheck": "重新核验",
+    "chat.branch.fromTurn": "从第 {{turn}} 轮分支",
+    "chat.branch.jumpToSource": "跳转来源：{{title}}",
+    "chat.branch.sourceDeleted": "来源会话已删除",
+    "chat.branch.previousVersion": "上一个版本",
+    "chat.branch.nextVersion": "下一个版本",
+    "chat.branch.versionPosition": "{{current}} / {{total}}",
+    "chat.branch.inheritedPrefixNote": "继承前序历史 · 工作区沿用当前文件",
+    "chat.branch.editMessage": "编辑并重发",
+    "chat.branch.branchFromTurn": "从本轮创建分支",
+    "chat.branch.editLabel": "编辑消息",
+    "chat.branch.editPlaceholder": "编辑消息…",
+    "chat.branch.resend": "重发",
+    "chat.branch.addImage": "添加图片",
+    "chat.branch.removeImage": "移除图片",
+    "chat.branch.attachedImage": "内联图片",
+    "chat.branch.attachedImageUnavailable": "附件不可用",
+    "chat.branch.attachmentUnavailableHint":
+      "部分历史附件无法还原，已降级为占位说明。",
+    "chat.branch.fileContentUnavailableHint":
+      "原消息包含文件附件，历史中仅保存了文件摘要，无法还原文件正文；重发时仅保留摘要和占位说明。",
+    "chat.branch.imageReadFailed": "读取图片失败。",
+    "chat.branch.editAnchorUnavailable": "历史中未找到这条消息，无法编辑。",
+    "chat.branch.branchAnchorUnavailable":
+      "历史中未找到该轮结束位置，无法创建分支。",
+    "chat.branch.skillReselectHint":
+      "历史消息的 Skill 选择不会自动恢复，请重新选择。",
+    "chat.branch.emptyEditHint": "消息不能为空。",
+    "chat.branch.unchangedEditHint": "内容与原消息相同，请先修改。",
+    "chat.branch.editCancelledHint": "消息尚未确认送达，已恢复编辑内容。",
+    "chat.branch.warning_model_not_inherited":
+      "未能继承原会话的模型，已使用 Agent 默认模型。",
+    "chat.branch.warning_mode_not_inherited":
+      "未能继承原会话的模式，已使用 Agent 默认模式。",
+    "chat.branch.warning_skill_reselect_required":
+      "历史消息的 Skill 选择不会自动恢复，请按需重新选择。",
+    "chat.branch.riskTitle": "确认创建分支",
+    "chat.branch.riskDirtyDetail": "检测到当前工作区有未提交的改动。",
+    "chat.branch.riskToolsDetail": "检测到分叉点之后的轮次执行过工具调用。",
+    "chat.branch.riskDirtyAndToolsDetail":
+      "检测到当前工作区有未提交改动，且分叉点之后的轮次执行过工具调用。",
+    "chat.branch.riskUnknownDetail":
+      "无法确认当前工作区状态（检查超时或不可用）。",
+    "chat.branch.riskDefaultDetail": "当前工作区可能已与分叉点不同。",
+    "chat.branch.riskNoRollbackNote":
+      "创建分支不会回滚当前工作区文件，新分支将沿用当前文件状态继续，原会话历史不受影响。",
+    "chat.branch.riskConfirm": "继续创建分支",
+    "chat.branch.dismiss": "关闭提示",
+    "chat.branch.inheritedDivider":
+      "以上为继承历史 · 工作区沿用当前文件 · 以下为新分支",
+    "chat.branch.newBranchStart": "新分支从这里开始",
+    "chat.branch.inheritedOrigin": "继承自 {{title}}",
     "chat.sessionSetup.connecting": "正在建立 Agent 会话",
     "chat.sessionSetup.connected": "Agent 会话已建立",
     "chat.sessionSetup.failed": "Agent 会话建立失败",
@@ -799,6 +872,7 @@ export const chatTranslations = {
     "errors.session_busy": "The session is busy with another operation.",
     "errors.session_stopped":
       "The session lost its connection to the agent. Try again.",
+    "errors.prompt_cancelled": "Sending was cancelled.",
     "errors.selected_skill_unavailable":
       'Message not sent: picked skill {{position}}, "{{skillName}}", was uninstalled or can no longer be used. Remove it or pick another skill.',
     "errors.session_load_unsupported":
@@ -809,6 +883,12 @@ export const chatTranslations = {
       "This session's history could not be recorded. Resume it before continuing.",
     "errors.session_agent_unchanged":
       "This session already runs on that agent.",
+    "errors.session_branch_not_allowed":
+      "Only standard chat sessions support editing and branching.",
+    "errors.session_branch_message_unchanged":
+      "The edited message is unchanged from the original.",
+    "errors.session_branch_transcript_too_large":
+      "Inherited history exceeds the branch transcript limit. Try branching from an earlier turn.",
     "errors.permission_request_not_pending":
       "The permission request is no longer pending.",
     "errors.permission_option_invalid":
@@ -930,9 +1010,15 @@ export const chatTranslations = {
     "chat.historyNotice.unrecordedContent":
       "Part of the conversation was not recorded: {{reason}}",
     "chat.mcpHealth.title":
-      "Some MCP servers in this session are unreachable from the Host",
+      "The last Host connection check failed for these MCP servers",
+    "chat.mcpHealth.dismiss": "Dismiss MCP warning",
     "chat.mcpHealth.member": "{{name}} ({{code}})",
     "chat.mcpHealth.configure": "Configure",
+    "chat.mcpHealth.recheck": "Recheck",
+    "chat.mcpHealth.recheckServer": "Recheck {{name}}",
+    "chat.mcpHealth.checking": "Checking…",
+    "chat.mcpHealth.checkingServer": "Checking {{name}}",
+    "chat.mcpHealth.recheckFailed": "Could not recheck MCP health",
     "chat.send": "Send message",
     "chat.starting": "Starting…",
     "chat.unsupportedCommand":
@@ -940,13 +1026,15 @@ export const chatTranslations = {
     "chat.commands.available": "Available commands",
     "chat.mode": "Agent mode",
     "chat.actionMenu.label": "Quick actions",
+    "chat.actionMenu.search": "Search quick actions",
+    "chat.actionMenu.matchCount": "Matches: {{count}}",
+    "chat.actionMenu.noMatches": "No matching actions",
     "chat.actionMenu.open": "Open quick actions",
     "chat.actionMenu.files": "Files",
     "chat.actionMenu.skills": "Skills",
     "chat.actionMenu.commands": "Agent commands",
     "chat.actionMenu.roles": "Roles",
     "chat.actionMenu.plugins": "Plugins",
-    "chat.actionMenu.actions": "Actions",
     "chat.actionMenu.commandsPending":
       "The Agent's own commands and skills appear after one turn of conversation",
     "chat.actionMenu.serverSkills":
@@ -1084,6 +1172,71 @@ export const chatTranslations = {
     "chat.typing": "Assistant is working",
     "chat.elapsedTime": "Elapsed",
     "chat.totalTime": "Took",
+    "chat.branch.label": "Branch",
+    "chat.branch.editRiskTitle": "Regenerate from this message?",
+    "chat.branch.editRiskConfirm": "Regenerate",
+    "chat.branch.editRiskNoRollbackNote":
+      "The original answer remains available. Switching versions does not restore workspace files.",
+    "chat.branch.unfinished": "Unfinished edits ({{total}})",
+    "chat.branch.recheck": "Check again",
+    "chat.branch.fromTurn": "Branch from turn {{turn}}",
+    "chat.branch.jumpToSource": "Jump to source: {{title}}",
+    "chat.branch.sourceDeleted": "Source session deleted",
+    "chat.branch.previousVersion": "Previous version",
+    "chat.branch.nextVersion": "Next version",
+    "chat.branch.versionPosition": "{{current}} / {{total}}",
+    "chat.branch.inheritedPrefixNote":
+      "Inherited history · workspace uses current files",
+    "chat.branch.editMessage": "Edit and resend",
+    "chat.branch.branchFromTurn": "Branch from this turn",
+    "chat.branch.editLabel": "Edit message",
+    "chat.branch.editPlaceholder": "Edit message…",
+    "chat.branch.resend": "Resend",
+    "chat.branch.addImage": "Add image",
+    "chat.branch.removeImage": "Remove image",
+    "chat.branch.attachedImage": "Inline image",
+    "chat.branch.attachedImageUnavailable": "Attachment unavailable",
+    "chat.branch.attachmentUnavailableHint":
+      "Some historical attachments could not be restored and are shown as placeholders.",
+    "chat.branch.fileContentUnavailableHint":
+      "This message referenced files whose contents are not stored in history; only the summary and placeholders are kept on resend.",
+    "chat.branch.imageReadFailed": "Failed to read image.",
+    "chat.branch.editAnchorUnavailable":
+      "This message was not found in session history and cannot be edited.",
+    "chat.branch.branchAnchorUnavailable":
+      "This turn's end position was not found in session history and cannot be branched.",
+    "chat.branch.skillReselectHint":
+      "Skill selections from history are not restored; pick again if needed.",
+    "chat.branch.emptyEditHint": "The message cannot be empty.",
+    "chat.branch.unchangedEditHint":
+      "The message is unchanged. Edit it before resending.",
+    "chat.branch.editCancelledHint":
+      "Delivery was not confirmed. Your edit has been restored.",
+    "chat.branch.warning_model_not_inherited":
+      "Could not inherit the source model; using the agent default.",
+    "chat.branch.warning_mode_not_inherited":
+      "Could not inherit the source mode; using the agent default.",
+    "chat.branch.warning_skill_reselect_required":
+      "Skill selections from history are not restored; pick again if needed.",
+    "chat.branch.riskTitle": "Confirm branch creation",
+    "chat.branch.riskDirtyDetail":
+      "The current workspace has uncommitted changes.",
+    "chat.branch.riskToolsDetail":
+      "Turns after this fork point executed tool calls.",
+    "chat.branch.riskDirtyAndToolsDetail":
+      "The workspace has uncommitted changes and turns after this fork point executed tool calls.",
+    "chat.branch.riskUnknownDetail":
+      "The workspace state could not be verified (check timed out or unavailable).",
+    "chat.branch.riskDefaultDetail":
+      "The current workspace may already differ from this fork point.",
+    "chat.branch.riskNoRollbackNote":
+      "Creating a branch does not roll back workspace files. The new branch continues with current files on disk; the original session history stays unchanged.",
+    "chat.branch.riskConfirm": "Create branch anyway",
+    "chat.branch.dismiss": "Dismiss notice",
+    "chat.branch.inheritedDivider":
+      "Inherited history above · workspace uses current files · new branch below",
+    "chat.branch.newBranchStart": "New branch starts here",
+    "chat.branch.inheritedOrigin": "Inherited from {{title}}",
     "chat.sessionSetup.connecting": "Establishing Agent session",
     "chat.sessionSetup.connected": "Agent session established",
     "chat.sessionSetup.failed": "Agent session setup failed",

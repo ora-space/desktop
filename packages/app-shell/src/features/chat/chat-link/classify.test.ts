@@ -8,6 +8,55 @@ const index: SessionArtifactIndex = {
 };
 
 describe("classifyChatCandidate", () => {
+  it.each(["href", "inline-code"] as const)(
+    "keeps checkout-named relative paths in %s links",
+    (source) => {
+      const classify = (raw: string) =>
+        classifyChatCandidate({
+          source,
+          raw,
+          cwd: "/repo",
+          hasNavigation: true,
+          index: {
+            edited: ["repo/src/change.rs"],
+            referenced: ["repo/src/main.rs"],
+            directories: ["repo"],
+            unknown: ["repo/build"],
+          },
+        });
+      expect(classify("repo/src/main.rs:4:2")).toMatchObject({
+        kind: "files",
+        path: "repo/src/main.rs",
+        line: 4,
+        column: 2,
+      });
+      expect(classify("repo/src/change.rs")).toMatchObject({
+        kind: "diff",
+        path: "repo/src/change.rs",
+      });
+      expect(classify("repo/")).toMatchObject({
+        kind: "directory",
+        path: "repo",
+      });
+      expect(classify("repo/build")).toMatchObject({
+        kind: "artifact",
+        path: "repo/build",
+      });
+    },
+  );
+
+  it("does not treat an adjacent Windows checkout as local", () => {
+    const result = classifyChatCandidate({
+      source: "inline-code",
+      raw: "C:\\Proj-evil\\src\\main.rs",
+      cwd: "C:\\Proj",
+      hasNavigation: true,
+      canOpenDocument: true,
+      index,
+    });
+    expect(result.kind).toBe("document");
+  });
+
   it("routes edited inline paths to Diff and referenced paths to Files", () => {
     expect(
       classifyChatCandidate({
@@ -425,3 +474,106 @@ describe("classifyChatCandidate", () => {
     },
   );
 });
+
+describe("unindexed assistant references", () => {
+  const classify = (raw: string) =>
+    classifyChatCandidate({
+      raw,
+      source: "inline-code",
+      hasNavigation: true,
+      canOpenDocument: true,
+      cwd: "C:/repo",
+      index: { edited: [], referenced: [] },
+    });
+  it.each([
+    "logs/server.log.1",
+    "man/ora.1",
+    "drafts/active/2433.html",
+    "README.md",
+    "C:\\repo\\新建\\报告.pdf",
+    "file:///C:/repo/New%20Folder/a.md",
+  ])("opens %s without tool use", (raw) =>
+    expect(classify(raw)).toMatchObject({ kind: "files" }),
+  );
+  it.each(["./scripts/bootstrap", "./x"])(
+    "keeps explicit relative paths %s",
+    (raw) => expect(classify(raw)).toMatchObject({ kind: "artifact" }),
+  );
+  it("retains line citations", () =>
+    expect(classify("docs/notes.md (lines 4-8)")).toMatchObject({
+      kind: "files",
+      line: 4,
+      endLine: 8,
+    }));
+  it.each([
+    "file://server/share/a.txt",
+    "//server/share/a.txt",
+    "C:/repo/../outside.md",
+    "data:text/plain,foo",
+    "javascript:alert(1)",
+    "git diff src/app.ts",
+    "foo.bar",
+    "1.2.0",
+    "读/写",
+    "和/或",
+    "通过/失败",
+    "TCP/IP",
+    "I/O",
+    "N/A",
+    "and/or",
+    "client/server",
+    "24/7",
+    "3/5",
+    "2026/12/30",
+    "MB/s",
+    "origin/main",
+    "application/json",
+    "Node.js",
+    "./configure --help",
+    "./gradlew build",
+    "Next.js",
+    "Vue.js",
+    "1.5/2.5",
+    "release/v1.2",
+    "v1.2/v1.3",
+    "feature/foo",
+    "@scope/pkg",
+    "s/a/b/g",
+    "$HOME/a",
+    "~/x/y",
+    "javascript:12",
+    "data:3",
+    "src/*.ts",
+  ])("rejects %s", (raw) => expect(classify(raw)).toEqual({ kind: "none" }));
+});
+
+it.each(["href", "inline-code"] as const)(
+  "preserves bare line citations for %s",
+  (source) => {
+    const input = {
+      source,
+      raw: "README.md:12:3",
+      hasNavigation: true,
+      index: { edited: [], referenced: [] },
+    };
+    expect(classifyChatCandidate(input)).toMatchObject({
+      kind: "files",
+      line: 12,
+      column: 3,
+    });
+    expect(
+      classifyChatCandidate({
+        ...input,
+        index: { edited: ["README.md"], referenced: [] },
+      }),
+    ).toMatchObject({ kind: "diff", line: 12, column: 3 });
+    expect(
+      classifyChatCandidate({
+        ...input,
+        raw: "D:/outside/src/main.rs",
+        canOpenDocument: true,
+        index: { edited: ["src/main.rs"], referenced: [] },
+      }),
+    ).toEqual({ kind: "none" });
+  },
+);

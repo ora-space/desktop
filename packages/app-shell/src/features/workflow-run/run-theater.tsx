@@ -1,3 +1,4 @@
+import { StageProvider } from "../workflow-editor/workflow-stage-navigation";
 import { isTerminalRunStatus, memberLoopId } from "@ora/workflow-runtime";
 import {
   useEffect,
@@ -45,6 +46,11 @@ import {
   cancelOverlayWidthAnimation,
 } from "./theater-overlay-motion";
 import { useTheaterHitl } from "./use-theater-hitl";
+import {
+  DEFAULT_INSPECTOR_WIDTH,
+  MIN_INSPECTOR_WIDTH,
+  fitInspectorWidth,
+} from "./run-theater-inspector-layout";
 import type {
   GraphWorkflowRun,
   WorkflowArtifact,
@@ -52,9 +58,6 @@ import type {
 } from "@ora/workflow-runtime";
 import "./theater-motion.css";
 
-const DEFAULT_INSPECTOR_WIDTH = 320;
-const MIN_INSPECTOR_WIDTH = 240;
-const MAX_INSPECTOR_WIDTH = 480;
 const INSPECTOR_COLLAPSE_THRESHOLD = 180;
 const INSPECTOR_FADE_START = 120;
 const PANEL_SETTLE_DURATION = 180;
@@ -81,6 +84,8 @@ interface RunTheaterProps {
    * Diff and the inspector can coexist on the stage.
    */
   reviewPanelOpen?: boolean;
+  /** True when the floating Changes/Files pill sits over the top-right corner of the rail. */
+  reserveReviewControls?: boolean;
   /** Result act CTA — return to Overview path map. */
   onShowOverview: () => void;
   /** Which node's session dock is open — lifted across Overview remounts. */
@@ -115,6 +120,7 @@ export function RunTheater({
   openInspectorOnMount = false,
   onOpenInspectorOnMountConsumed,
   reviewPanelOpen = false,
+  reserveReviewControls = false,
   onShowOverview,
   sessionConversationNodeId = null,
   onSessionConversationNodeIdChange,
@@ -138,6 +144,17 @@ export function RunTheater({
   const inspectorAnimationRef = useRef<number | null>(null);
   const inspectorWidthRef = useRef(DEFAULT_INSPECTOR_WIDTH);
   const inspectorCurrentWidthRef = useRef(0);
+  /**
+   * The user's intended open state. Animation frames keep the visible width
+   * above zero while the rail is closing, so width re-fits must follow this
+   * intent instead of the in-flight frame width.
+   */
+  const inspectorOpenIntentRef = useRef(false);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const stageWidthRef = useRef(0);
+  /** Last measured stage width already applied to an open rail, so each change settles once. */
+  const fittedStageWidthRef = useRef(0);
+  const [stageWidth, setStageWidth] = useState(0);
   const resizeDragRef = useRef<{ startX: number; startWidth: number } | null>(
     null,
   );
@@ -522,52 +539,118 @@ export function RunTheater({
     return () => cancelOverlayWidthAnimation(inspectorAnimationRef);
   }, []);
 
-  function applyInspectorWidth(width: number): void {
-    const next = Math.max(0, Math.min(MAX_INSPECTOR_WIDTH, width));
+  // Enforce the stage floor against the theater's real column width, so the
+  // inspector follows window, sidebar, and review-panel changes without a
+  // hardcoded window breakpoint.
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (stage === null || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.target !== stage) {
+          continue;
+        }
+        const next = Math.max(0, Math.round(entry.contentRect.width));
+        if (next === stageWidthRef.current) {
+          continue;
+        }
+        stageWidthRef.current = next;
+        setStageWidth(next);
+      }
+    });
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, []);
+
+  // Re-fit the open rail whenever the shared column changes: it clamps to the
+  // room above the stage floor, or yields entirely when even its minimum width
+  // no longer fits. Collapsed rails stay closed; only an explicit open reopens.
+  useEffect(() => {
+    if (stageWidth <= 0 || stageWidth === fittedStageWidthRef.current) {
+      return;
+    }
+    fittedStageWidthRef.current = stageWidth;
+    if (!inspectorOpenIntentRef.current) {
+      return;
+    }
+    const current = inspectorCurrentWidthRef.current;
+    const target = fitInspectorWidth(inspectorWidthRef.current, stageWidth);
+    if (target < MIN_INSPECTOR_WIDTH) {
+      // No room left: the rail yields and stays closed until reopened.
+      inspectorOpenIntentRef.current = false;
+    }
+    if (Math.abs(target - current) < 1) {
+      return;
+    }
+    animateOverlayWidth({
+      animationRef: inspectorAnimationRef,
+      duration: PANEL_SETTLE_DURATION,
+      fromWidth: current,
+      onCollapsed: () => setInspectorCollapsed(true),
+      onFrame: (width) => applyInspectorWidth(width),
+      targetWidth: target,
+    });
+  }, [stageWidth]);
+
+  function applyInspectorWidth(width: number, recordPreferred = false): void {
+    const next = fitInspectorWidth(width, stageWidthRef.current);
     inspectorCurrentWidthRef.current = next;
     setInspectorVisualWidth(next);
     setInspectorCollapsed(next < 1);
-    if (next >= MIN_INSPECTOR_WIDTH) {
+    if (recordPreferred && next >= MIN_INSPECTOR_WIDTH) {
       inspectorWidthRef.current = next;
     }
   }
 
   /**
    * Opens the act inspector. Automatic triggers stay quiet while Diff/Files is
-   * open; explicit user actions always open so the rail can sit beside an open Diff.
+   * open; explicit user actions open the rail beside an open Diff as long as the
+   * stage keeps its readable floor. When no usable width remains, the rail yields.
    */
   function openInspector(reason: "automatic" | "user"): void {
     if (reason === "automatic" && reviewPanelOpen) {
       return;
     }
+    const targetWidth = fitInspectorWidth(
+      inspectorWidthRef.current,
+      stageWidthRef.current,
+    );
+    if (targetWidth < MIN_INSPECTOR_WIDTH) {
+      return;
+    }
+    // Only fold an expanded HITL once the rail is certain to take its place.
     if (hitlExpanded) {
       collapseHitl();
     }
+    inspectorOpenIntentRef.current = true;
     setInspectorCollapsed(false);
     animateOverlayWidth({
       animationRef: inspectorAnimationRef,
       duration: PANEL_SETTLE_DURATION,
       fromWidth: inspectorCurrentWidthRef.current,
       onCollapsed: () => setInspectorCollapsed(true),
-      onFrame: applyInspectorWidth,
-      targetWidth: inspectorWidthRef.current,
+      onFrame: (width) => applyInspectorWidth(width),
+      targetWidth,
     });
   }
 
   function closeInspector(): void {
+    inspectorOpenIntentRef.current = false;
     animateOverlayWidth({
       animationRef: inspectorAnimationRef,
       duration: PANEL_SETTLE_DURATION,
       fromWidth: inspectorCurrentWidthRef.current,
       onCollapsed: () => setInspectorCollapsed(true),
-      onFrame: applyInspectorWidth,
+      onFrame: (width) => applyInspectorWidth(width),
       targetWidth: 0,
     });
   }
 
   /** Uses the card's persistent header control as the single inspector toggle. */
   function toggleInspector(): void {
-    if (inspectorCollapsed) {
+    if (!inspectorOpenIntentRef.current) {
       openInspector("user");
       return;
     }
@@ -622,17 +705,27 @@ export function RunTheater({
 
   function settleInspectorAfterUserResize(): void {
     const width = inspectorCurrentWidthRef.current;
-    if (width <= 0 || width >= MIN_INSPECTOR_WIDTH) {
+    if (width <= 0) {
+      // Dragged all the way shut: close clears the open intent recorded at
+      // pointer-down, so a later stage widen cannot reopen the rail.
+      closeInspector();
       return;
     }
+    if (width >= MIN_INSPECTOR_WIDTH) {
+      return;
+    }
+    const targetWidth = fitInspectorWidth(
+      width < INSPECTOR_COLLAPSE_THRESHOLD ? 0 : MIN_INSPECTOR_WIDTH,
+      stageWidthRef.current,
+    );
+    inspectorOpenIntentRef.current = targetWidth >= MIN_INSPECTOR_WIDTH;
     animateOverlayWidth({
       animationRef: inspectorAnimationRef,
       duration: PANEL_SETTLE_DURATION,
       fromWidth: width,
       onCollapsed: () => setInspectorCollapsed(true),
-      onFrame: applyInspectorWidth,
-      targetWidth:
-        width < INSPECTOR_COLLAPSE_THRESHOLD ? 0 : MIN_INSPECTOR_WIDTH,
+      onFrame: (next) => applyInspectorWidth(next, true),
+      targetWidth,
     });
   }
 
@@ -641,6 +734,7 @@ export function RunTheater({
       return;
     }
     cancelOverlayWidthAnimation(inspectorAnimationRef);
+    inspectorOpenIntentRef.current = true;
     resizeDragRef.current = {
       startX: event.clientX,
       startWidth: inspectorCurrentWidthRef.current,
@@ -653,7 +747,7 @@ export function RunTheater({
     if (drag === null) {
       return;
     }
-    applyInspectorWidth(drag.startWidth + (drag.startX - event.clientX));
+    applyInspectorWidth(drag.startWidth + (drag.startX - event.clientX), true);
   }
 
   function onResizePointerUp(event: ReactPointerEvent<HTMLDivElement>): void {
@@ -710,6 +804,8 @@ export function RunTheater({
   const primaryConversationOpen =
     primaryNode?.data.kind === "agent" &&
     sessionConversationNodeId === primaryNode.id;
+  const inspectorBlockedByWidth =
+    stageWidth > 0 && fitInspectorWidth(MIN_INSPECTOR_WIDTH, stageWidth) < 1;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -745,27 +841,33 @@ export function RunTheater({
         onShowResultAct={
           isTerminalRunStatus(run.status) ? onClearFocus : undefined
         }
+        reserveReviewControls={reserveReviewControls}
       />
 
-      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-        <div className="relative min-h-0 flex-1 overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--wf-surface-canvas)]">
+        <div
+          ref={stageRef}
+          data-slot="theater-stage"
+          className="relative min-h-0 flex-1 overflow-hidden"
+        >
           <div
+            data-slot="theater-stage-content"
             className={cn(
-              "absolute inset-0 flex flex-col p-6",
-              primaryConversationOpen ? "overflow-hidden" : "overflow-auto",
+              "absolute inset-0 flex flex-col",
+              primaryConversationOpen
+                ? "overflow-hidden px-4 py-3"
+                : // Folding a card can remove the scrollbar. Keep the same
+                  // wrapping width for the instruction observer either way.
+                  "overflow-auto px-6 pt-5 pb-10 [scrollbar-gutter:stable] [scrollbar-color:color-mix(in_oklab,var(--muted-foreground)_45%,transparent)_transparent] [scrollbar-width:thin] dark:scheme-dark",
             )}
             style={{ right: inspectorVisualWidth }}
           >
-            <div
-              className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_50%_30%,color-mix(in_oklch,var(--muted)_55%,transparent),transparent_65%)]"
-              aria-hidden
-            />
             <div
               className={cn(
                 "relative w-full",
                 primaryConversationOpen
                   ? "flex h-full min-h-0 max-w-none flex-1 flex-col"
-                  : "mx-auto my-auto max-w-xl shrink-0",
+                  : "mx-auto w-full max-w-4xl shrink-0",
               )}
             >
               {showResultAct ? (
@@ -825,19 +927,36 @@ export function RunTheater({
                 <div
                   key={primaryNode.id}
                   className={cn(
-                    "animate-in fade-in zoom-in-95 slide-in-from-bottom-2 duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] fill-mode-both motion-reduce:animate-none",
+                    // duration-300 also sets transition-duration. Do not tween flex-grow
+                    // from zero when the mounted summary becomes a full-height session.
+                    "transition-none animate-in fade-in zoom-in-95 slide-in-from-bottom-2 duration-300 ease-[var(--wf-ease-out)] fill-mode-both motion-reduce:animate-none",
                     primaryConversationOpen &&
                       "flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden",
                   )}
                 >
                   {primaryLoopId !== null && primaryLoopRound !== undefined && (
-                    <p className="mb-2 text-xs text-muted-foreground">
-                      {nodeById.get(primaryLoopId)?.data.title} /{" "}
-                      {t("workflowRun.loopRounds.round", {
-                        round: primaryLoopRound.roundIndex,
-                      })}{" "}
-                      / {primaryNode.data.title}
-                    </p>
+                    <nav
+                      aria-label={t("workflowRun.theater.executionContext")}
+                      className="mb-2.5 flex min-w-0 items-center gap-1.5 overflow-hidden px-1 text-[11.5px] leading-snug text-muted-foreground"
+                    >
+                      <span className="truncate">
+                        {nodeById.get(primaryLoopId)?.data.title}
+                      </span>
+                      <span aria-hidden className="text-muted-foreground/50">
+                        /
+                      </span>
+                      <span className="shrink-0 tabular-nums">
+                        {t("workflowRun.loopRounds.round", {
+                          round: primaryLoopRound.roundIndex,
+                        })}
+                      </span>
+                      <span aria-hidden className="text-muted-foreground/50">
+                        /
+                      </span>
+                      <span className="truncate font-medium text-foreground">
+                        {primaryNode.data.title}
+                      </span>
+                    </nav>
                   )}
                   {primaryRegion !== null &&
                     primaryRegionNode !== undefined &&
@@ -909,30 +1028,35 @@ export function RunTheater({
                 </p>
               )}
 
-              {!showResultAct && !primaryConversationOpen && (
-                <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
-                  {parallel && primaryNode?.parentId === undefined && (
+              {!showResultAct &&
+                !primaryConversationOpen &&
+                parallel &&
+                primaryNode?.parentId === undefined &&
+                !showParallelCarousel && (
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                     <Badge variant="secondary" className="tabular-nums">
                       {t("workflowRun.theater.parallelCount", {
                         count: focus.activeIds.length,
                       })}
                     </Badge>
-                  )}
-                </div>
-              )}
+                  </div>
+                )}
               {!showResultAct && !primaryConversationOpen && (
-                <p className="mt-3 text-center text-[10px] text-muted-foreground/70">
+                <p className="mt-3 text-center text-[11px] text-muted-foreground/75">
                   {hitlExpanded
                     ? t("workflowRun.theater.hitlHint")
-                    : inspectorCollapsed
-                      ? t("workflowRun.theater.inspectorHint")
-                      : t("workflowRun.theater.returnOverviewHint")}
+                    : inspectorBlockedByWidth
+                      ? t("workflowRun.theater.inspectorNarrowHint")
+                      : inspectorCollapsed
+                        ? t("workflowRun.theater.inspectorHint")
+                        : t("workflowRun.theater.returnOverviewHint")}
                 </p>
               )}
             </div>
           </div>
 
           <aside
+            data-slot="theater-inspector"
             className={cn(
               "absolute inset-y-0 right-0 z-30 flex",
               inspectorVisualWidth < 1 && "pointer-events-none",
@@ -947,9 +1071,9 @@ export function RunTheater({
               title={t("workflowRun.inspector.resize")}
               tabIndex={inspectorCollapsed ? -1 : 0}
               className={cn(
-                "relative z-20 flex w-px shrink-0 cursor-col-resize items-center justify-center bg-transparent transition-colors",
+                "relative z-20 flex w-px shrink-0 cursor-col-resize items-center justify-center bg-border/80 transition-colors",
                 "after:absolute after:inset-y-0 after:left-1/2 after:w-3 after:-translate-x-1/2",
-                "hover:bg-ring/60 focus-visible:bg-ring focus-visible:outline-none",
+                "hover:bg-[var(--wf-accent)] focus-visible:bg-[var(--wf-accent)] focus-visible:outline-none",
                 "hover:[&>span]:opacity-100 focus-visible:[&>span]:opacity-100",
                 inspectorVisualWidth < 1 && "opacity-0",
               )}
@@ -960,34 +1084,46 @@ export function RunTheater({
               onDoubleClick={() => {
                 cancelOverlayWidthAnimation(inspectorAnimationRef);
                 inspectorWidthRef.current = DEFAULT_INSPECTOR_WIDTH;
+                const resetWidth = fitInspectorWidth(
+                  DEFAULT_INSPECTOR_WIDTH,
+                  stageWidthRef.current,
+                );
+                inspectorOpenIntentRef.current =
+                  resetWidth >= MIN_INSPECTOR_WIDTH;
                 animateOverlayWidth({
                   animationRef: inspectorAnimationRef,
                   duration: PANEL_SETTLE_DURATION,
                   fromWidth: inspectorCurrentWidthRef.current,
                   onCollapsed: () => setInspectorCollapsed(true),
-                  onFrame: applyInspectorWidth,
-                  targetWidth: DEFAULT_INSPECTOR_WIDTH,
+                  onFrame: (width) => applyInspectorWidth(width),
+                  targetWidth: resetWidth,
                 });
               }}
               onKeyDown={(event) => {
                 if (event.key === "ArrowLeft") {
                   event.preventDefault();
-                  applyInspectorWidth(inspectorCurrentWidthRef.current + 16);
+                  applyInspectorWidth(
+                    inspectorCurrentWidthRef.current + 16,
+                    true,
+                  );
                 }
                 if (event.key === "ArrowRight") {
                   event.preventDefault();
-                  applyInspectorWidth(inspectorCurrentWidthRef.current - 16);
+                  applyInspectorWidth(
+                    inspectorCurrentWidthRef.current - 16,
+                    true,
+                  );
                   settleInspectorAfterUserResize();
                 }
               }}
             >
               <span
-                className="pointer-events-none z-10 h-5 w-0.5 rounded-full bg-muted-foreground/35 opacity-0 transition-opacity"
+                className="pointer-events-none z-10 h-5 w-0.5 rounded-full bg-muted-foreground/45 opacity-0 transition-opacity"
                 aria-hidden
               />
             </div>
             <div
-              className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background"
+              className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--wf-surface-card)] shadow-[-6px_0_24px_-8px_rgba(15,23,42,0.10)] dark:shadow-[-8px_0_28px_-6px_rgba(0,0,0,0.45)]"
               style={{
                 opacity: Math.max(
                   0,
@@ -999,102 +1135,110 @@ export function RunTheater({
                 ),
               }}
             >
-              <RunActInspector
-                archived={archived}
-                onDebugSessionChange={setDebugSessionOpen}
-                runId={run.id}
-                pendingPosition={
-                  primaryDisplayState?.nodeRunId
-                    ? undefined
-                    : pendingDebugPosition(
-                        run,
-                        primaryNode,
-                        primaryLoopRound,
-                        effectiveRegionRound,
-                      )
-                }
-                roundStates={run.roundStates}
-                selectedRound={effectiveRegionRound}
-                onRoundChange={setSelectedRound}
-                showRoundSelector={primaryNode?.parentId === undefined}
-                nodeId={primaryId}
-                data={primaryNode?.data ?? null}
-                state={primaryDisplayState ?? null}
-                artifacts={primaryArtifacts}
-                revealedArtifactId={revealedArtifactId}
-                runStatus={run.status}
-                runSnapshotId={run.snapshotId}
-                loopRounds={
-                  primaryNode?.data.kind === "loop"
-                    ? (run.rounds ?? []).filter(
-                        (round) => round.parentLoopNodeId === primaryNode.id,
-                      )
-                    : undefined
-                }
-                loopChildTitles={
-                  primaryNode?.data.kind === "loop"
-                    ? Object.fromEntries(
-                        run.definitionSnapshot.nodes
-                          .filter(
-                            (node) => node.data.containerId === primaryNode.id,
-                          )
-                          .map((node) => [node.id, node.data.title]),
-                      )
-                    : undefined
-                }
-                selectedLoopRoundId={
-                  primaryNode?.data.kind === "loop"
-                    ? (primaryLoopRound?.id ?? null)
-                    : undefined
-                }
-                onSelectedLoopRoundChange={
-                  primaryNode?.data.kind === "loop"
-                    ? selectLoopRound
-                    : undefined
-                }
-                editable={isEditableStart}
-                onPatchNode={
-                  isEditableStart
-                    ? (patch) => {
-                        // The start node's input is the run's kickoff input; the backend has no
-                        // way to edit other nodes of the frozen snapshot, so description patches are
-                        // intentionally ignored. Edits stay in a local draft until save.
-                        if (patch.input != null) {
-                          setInstructionDraft(patch.input);
+              <StageProvider
+                raw={run.definitionSnapshot.stageLayout}
+                nodes={run.definitionSnapshot.nodes}
+              >
+                <RunActInspector
+                  archived={archived}
+                  onDebugSessionChange={setDebugSessionOpen}
+                  runId={run.id}
+                  pendingPosition={
+                    primaryDisplayState?.nodeRunId
+                      ? undefined
+                      : pendingDebugPosition(
+                          run,
+                          primaryNode,
+                          primaryLoopRound,
+                          effectiveRegionRound,
+                        )
+                  }
+                  roundStates={run.roundStates}
+                  selectedRound={effectiveRegionRound}
+                  onRoundChange={setSelectedRound}
+                  showRoundSelector={primaryNode?.parentId === undefined}
+                  nodeId={primaryId}
+                  data={primaryNode?.data ?? null}
+                  state={primaryDisplayState ?? null}
+                  artifacts={primaryArtifacts}
+                  revealedArtifactId={revealedArtifactId}
+                  runStatus={run.status}
+                  runSnapshotId={run.snapshotId}
+                  loopRounds={
+                    primaryNode?.data.kind === "loop"
+                      ? (run.rounds ?? []).filter(
+                          (round) => round.parentLoopNodeId === primaryNode.id,
+                        )
+                      : undefined
+                  }
+                  loopChildTitles={
+                    primaryNode?.data.kind === "loop"
+                      ? Object.fromEntries(
+                          run.definitionSnapshot.nodes
+                            .filter(
+                              (node) =>
+                                node.data.containerId === primaryNode.id,
+                            )
+                            .map((node) => [node.id, node.data.title]),
+                        )
+                      : undefined
+                  }
+                  selectedLoopRoundId={
+                    primaryNode?.data.kind === "loop"
+                      ? (primaryLoopRound?.id ?? null)
+                      : undefined
+                  }
+                  onSelectedLoopRoundChange={
+                    primaryNode?.data.kind === "loop"
+                      ? selectLoopRound
+                      : undefined
+                  }
+                  editable={isEditableStart}
+                  onPatchNode={
+                    isEditableStart
+                      ? (patch) => {
+                          // The start node's input is the run's kickoff input; the backend has no
+                          // way to edit other nodes of the frozen snapshot, so description patches are
+                          // intentionally ignored. Edits stay in a local draft until save.
+                          if (patch.input != null) {
+                            setInstructionDraft(patch.input);
+                          }
                         }
-                      }
-                    : undefined
-                }
-                instructionDraft={isEditableStart ? instructionDraft : null}
-                variableDraft={isEditableStart ? variableDraft : null}
-                onInstructionDraftChange={
-                  isEditableStart ? setInstructionDraft : undefined
-                }
-                onVariableDraftChange={
-                  isEditableStart
-                    ? (name, value) =>
-                        setVariableDraft((current) => ({
-                          ...(current ?? {}),
-                          [name]: value,
-                        }))
-                    : undefined
-                }
-                onSaveInstruction={
-                  isEditableStart ? saveInstructionDraft : undefined
-                }
-                onDiscardInstructionDraft={
-                  isEditableStart
-                    ? () => {
-                        setInstructionDraft(null);
-                        setVariableDraft(null);
-                      }
-                    : undefined
-                }
-                instructionSavePending={
-                  isEditableStart ? updateInput.isPending : false
-                }
-                onClose={primaryNode === undefined ? closeInspector : undefined}
-              />
+                      : undefined
+                  }
+                  instructionDraft={isEditableStart ? instructionDraft : null}
+                  variableDraft={isEditableStart ? variableDraft : null}
+                  onInstructionDraftChange={
+                    isEditableStart ? setInstructionDraft : undefined
+                  }
+                  onVariableDraftChange={
+                    isEditableStart
+                      ? (name, value) =>
+                          setVariableDraft((current) => ({
+                            ...(current ?? {}),
+                            [name]: value,
+                          }))
+                      : undefined
+                  }
+                  onSaveInstruction={
+                    isEditableStart ? saveInstructionDraft : undefined
+                  }
+                  onDiscardInstructionDraft={
+                    isEditableStart
+                      ? () => {
+                          setInstructionDraft(null);
+                          setVariableDraft(null);
+                        }
+                      : undefined
+                  }
+                  instructionSavePending={
+                    isEditableStart ? updateInput.isPending : false
+                  }
+                  onClose={
+                    primaryNode === undefined ? closeInspector : undefined
+                  }
+                />
+              </StageProvider>
             </div>
           </aside>
         </div>

@@ -364,6 +364,7 @@ fn revoke_cancelled_attempt_tokens(
     for node_run_id in cancelled_ids {
         agent_signals.revoke_node(node_run_id);
         agent_signals.handoffs.revoke_node(node_run_id);
+        agent_signals.checklists.revoke_node(node_run_id);
     }
 }
 

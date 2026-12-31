@@ -331,7 +331,9 @@ where
         }
     }
 
-    /// Re-checks the token when the main window regains focus, at most once per interval.
+    /// Re-checks the token when the main window regains focus, at most once per interval. While
+    /// signed out, or after the token was rejected, it re-reads the secure store instead: another
+    /// local client of the same server may have signed in and written the shared entry.
     pub(crate) fn window_focused(&self) {
         let due = self.with_state(|state| {
             let now = Instant::now();
@@ -347,7 +349,7 @@ where
             let service = self.clone();
             self.inner
                 .runtime
-                .spawn(async move { service.check().await });
+                .spawn(async move { service.refresh().await });
         }
     }
 

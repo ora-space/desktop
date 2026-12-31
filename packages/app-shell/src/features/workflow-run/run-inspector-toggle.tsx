@@ -24,10 +24,10 @@ export function RunInspectorToggle({
       variant="ghost"
       size="icon-sm"
       className={cn(
-        "size-9 shrink-0 rounded-full border shadow-sm",
+        "size-8 shrink-0 cursor-pointer rounded-[var(--wf-radius-control)] border shadow-xs transition-[background-color,border-color,color] duration-150",
         open
-          ? "border-primary/40 bg-primary/10 text-primary hover:bg-primary/15"
-          : "border-border/80 bg-background hover:border-primary/30 hover:bg-primary/5",
+          ? "border-[color:var(--wf-accent)]/40 bg-[var(--wf-accent-soft)] text-[var(--wf-accent)] hover:bg-[var(--wf-accent-soft)]"
+          : "border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-card)] text-muted-foreground hover:border-[color:var(--wf-border-hover)] hover:bg-[var(--wf-surface-inset)] hover:text-foreground",
       )}
       aria-label={label}
       title={label}

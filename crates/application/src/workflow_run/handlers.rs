@@ -201,6 +201,7 @@ where
                 start_node_id,
                 variable_pool,
             )
+            .with_preferred_agent(request.preferred_agent, request.allow_agent_switch)
             .with_inject_last_failure(request.inject_last_failure.unwrap_or(true)),
         )
         .map_err(|error| ApplicationError::WorkflowRunStartFailed {
@@ -318,8 +319,24 @@ where
             .nodes
             .iter()
             .any(|node_run| node_run.status == WorkflowNodeStatus::Pending);
-        let (variables, condition_decisions) =
-            project_variable_pool(detail.run.payload.as_deref())?;
+        let projection = project_variable_pool(detail.run.payload.as_deref())?;
+        // The repository excludes superseded attempts. Bind each decision to its live
+        // physical row so another item or a historical retry cannot inherit it.
+        let iteration_condition_decisions = detail
+            .nodes
+            .iter()
+            .filter_map(|row| {
+                if row.scope_id != detail.root_scope_id
+                    || row.node_type != "condition"
+                    || row.status != WorkflowNodeStatus::Succeeded
+                {
+                    return None;
+                }
+                let key = WorkflowRunPayload::iteration_decision_key(&row.node_id, row.iteration?);
+                let branch = projection.iteration_condition_decisions.get(&key)?;
+                Some((row.id.to_string(), branch.clone()))
+            })
+            .collect();
         Ok(GetWorkflowRunResponse {
             workflow_deleted: detail.workflow_deleted,
             cancel_teardown: None,
@@ -331,8 +348,9 @@ where
             nodes: detail.nodes.into_iter().map(map_node_run).collect(),
             iteration_total_items: Some(detail.iteration_total_items),
             scopes: Some(detail.scopes.into_iter().map(map_execution_scope).collect()),
-            variables,
-            condition_decisions,
+            variables: projection.variables,
+            condition_decisions: projection.condition_decisions,
+            iteration_condition_decisions: Some(iteration_condition_decisions),
             failed_attempts: Some(
                 detail
                     .failed_attempts
@@ -344,12 +362,19 @@ where
     }
 }
 
+#[derive(Default)]
+struct RunProjection {
+    variables: Vec<WorkflowRunVariable>,
+    condition_decisions: BTreeMap<String, String>,
+    iteration_condition_decisions: BTreeMap<String, String>,
+}
+
 /// Projects the internal payload into stable variable and branch-decision contracts.
 fn project_variable_pool(
     serialized_payload: Option<&str>,
-) -> Result<(Vec<WorkflowRunVariable>, BTreeMap<String, String>), ApplicationError> {
+) -> Result<RunProjection, ApplicationError> {
     let Some(serialized_payload) = serialized_payload else {
-        return Ok((Vec::new(), BTreeMap::new()));
+        return Ok(RunProjection::default());
     };
     let payload: WorkflowRunPayload =
         serde_json::from_str(serialized_payload).map_err(|error| {
@@ -378,7 +403,11 @@ fn project_variable_pool(
             value,
         });
     }
-    Ok((variables, condition_decisions))
+    Ok(RunProjection {
+        variables,
+        condition_decisions,
+        iteration_condition_decisions: payload.iteration_condition_decisions,
+    })
 }
 
 /// Handles listing of visible workflow runs for one project.

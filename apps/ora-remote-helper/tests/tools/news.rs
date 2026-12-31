@@ -124,14 +124,14 @@ async fn a_listed_change_outside_the_project_is_still_pointed_out() -> TestResul
     assert_eq!(
         inside.text,
         format!(
-            "[Ora] Operation {}: done. Get the rest with remote_wait.",
+            "[Ora] Operation {}: written. Get the rest with remote_wait.",
             operation(inside)?.0.id
         )
     );
     assert_eq!(
         outside.text,
         format!(
-            "[Ora] Operation {}: done, outside the project directory. Get the rest with \
+            "[Ora] Operation {}: written, outside the project directory. Get the rest with \
              remote_wait.",
             operation(outside)?.0.id
         )

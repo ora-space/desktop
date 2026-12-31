@@ -155,6 +155,7 @@ fn stream_drop_cancels_the_actor_and_delete_cleans_its_history() -> TestResult {
         assert_eq!(
             sessions
                 .delete(DeleteSessionRequest {
+                    expected_versions: None,
                     session_id: session_id.clone()
                 })
                 .await?,
@@ -543,6 +544,8 @@ fn start_interactive_workflow(
             snapshot_id: None,
             kickoff_input: None,
             name: None,
+            allow_agent_switch: None,
+            preferred_agent: None,
             inject_last_failure: None,
         })?
         .run;
