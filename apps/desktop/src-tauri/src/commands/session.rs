@@ -37,6 +37,13 @@ async_backend_command!(
     "Executes get_session_options through the session-owned interface."
 );
 async_backend_command!(
+    steer_session,
+    SteerSessionRequest,
+    SteerSessionResponse,
+    sessions.steer,
+    "Executes steer_session through the session-owned interface."
+);
+async_backend_command!(
     set_session_config,
     SetSessionConfigRequest,
     SetSessionConfigResponse,

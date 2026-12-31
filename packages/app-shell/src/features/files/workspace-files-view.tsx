@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   WorkspaceSearchKind,
@@ -34,12 +34,11 @@ import { localizeContractError } from "../../i18n/contract-error";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
 import { useContractsClient } from "../../contracts-client-context";
 import { displayPath } from "../chat/turn-diff-files";
-import { MarkdownDocument } from "../chat/markdown-message";
+import { FileMarkdownPreview } from "./file-markdown-preview";
 import {
-  fitsMarkdownPreview,
+  markdownPreviewLimit,
   MAX_HIGHLIGHT_BYTES,
 } from "./workspace-file-viewer-utils";
-import type { Components } from "react-markdown";
 import {
   isAbsoluteWorkspacePath,
   normalizeDiffPath,
@@ -114,41 +113,6 @@ export interface WorkspaceDirectoryRequest {
 export type WorkspaceArtifactRequest = WorkspaceFileRequest;
 
 const MAX_VISIBLE_SEARCH_RESULTS = 500;
-
-// Workspace documents must not navigate the webview or fetch external images.
-const fileMarkdownComponents: Components = {
-  a: ({ children }) => <span className="underline">{children}</span>,
-  img: ({ alt }) => <span>{alt}</span>,
-};
-
-// File filtering and tree navigation must not reparse an unchanged document.
-const FileMarkdownPreview = memo(function FileMarkdownPreview({
-  content,
-}: {
-  content: string;
-}) {
-  // Keep YAML metadata literal instead of treating the closing delimiter as a heading.
-  const header =
-    /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(content);
-  const metadata =
-    header && /^[\w.-]+[ \t]*:/m.test(header[1]) ? header[0] : "";
-  return (
-    <div className="p-4">
-      {metadata && (
-        <pre
-          className="mb-3 overflow-x-auto rounded bg-muted p-3 text-xs"
-          data-selectable
-        >
-          {metadata}
-        </pre>
-      )}
-      <MarkdownDocument
-        content={content.slice(metadata.length)}
-        components={fileMarkdownComponents}
-      />
-    </div>
-  );
-});
 
 /** Leave absolute requests pending until the checkout resolves. A relative
  * path may already start with the checkout's own directory name. */
@@ -660,11 +624,17 @@ export function WorkspaceFilesView({
     fileQuery.data.sizeBytes <= MAX_HIGHLIGHT_BYTES
       ? fileQuery.data.content
       : undefined;
-  const canPreview = useMemo(
-    () => markdown !== undefined && fitsMarkdownPreview(markdown),
+  const limit = useMemo(
+    () => (markdown === undefined ? null : markdownPreviewLimit(markdown)),
     [markdown],
   );
-  const preview = canPreview && markdown !== undefined && selection === null;
+  // A new read must recover automatically without retrying a broken preview
+  // on every filter keystroke. React Query preserves unchanged data identity.
+  const [failedFile, setFailedFile] = useState<typeof fileQuery.data>();
+  if (failedFile && failedFile !== fileQuery.data) setFailedFile(undefined);
+  const failed = failedFile !== undefined && failedFile === fileQuery.data;
+  const canPreview = markdown !== undefined && limit === null && !failed;
+  const preview = canPreview && selection === null;
 
   const body = (
     <div className="min-h-0 flex-1">
@@ -712,7 +682,9 @@ export function WorkspaceFilesView({
                 <div className="flex min-h-0 flex-1 flex-col">
                   {markdown !== undefined && !canPreview && (
                     <p className="shrink-0 border-b border-border bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground">
-                      {t("files.largeMarkdownSource")}
+                      {failed
+                        ? t("files.markdownFailed")
+                        : t("files.largeMarkdownSource")}
                     </p>
                   )}
                   {fileQuery.isLoading ? (
@@ -727,11 +699,15 @@ export function WorkspaceFilesView({
                     </ViewerMessage>
                   ) : preview ? (
                     <ScrollArea key={selectedPath} className="min-h-0 flex-1">
-                      <FileMarkdownPreview content={markdown} />
+                      <FileMarkdownPreview
+                        content={markdown}
+                        onFailure={() => setFailedFile(fileQuery.data)}
+                      />
                     </ScrollArea>
                   ) : (
                     <WorkspaceFileViewer
                       key={selectedPath}
+                      plainText={failed || limit === "complexity"}
                       content={fileQuery.data?.content ?? ""}
                       path={selectedPath}
                       target={selectedTarget}

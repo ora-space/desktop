@@ -69,6 +69,8 @@ export interface WorkspaceFileMatchTarget {
 }
 
 interface WorkspaceFileViewerProps {
+  /** Avoid sending a failed or pathological Markdown document to another parser. */
+  plainText?: boolean;
   content: string;
   path: string;
   target: WorkspaceFileMatchTarget | null;
@@ -92,6 +94,7 @@ interface HighlightedFile {
 
 /** Renders UTF-8 text with stable line numbers and scrolls selected search matches into view. */
 export function WorkspaceFileViewer({
+  plainText = false,
   content,
   path,
   target,
@@ -131,7 +134,7 @@ export function WorkspaceFileViewer({
     return () => clearTimeout(timer);
   }, [deferred]);
   const highlightKey =
-    highlightEnabled && language !== "text"
+    highlightEnabled && !plainText && language !== "text"
       ? `${language}${HIGHLIGHT_KEY_SEPARATOR}${content}`
       : null;
   const [highlighted, setHighlighted] = useState<HighlightedFile | null>(null);

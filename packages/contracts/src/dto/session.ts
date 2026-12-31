@@ -626,6 +626,33 @@ export type StartSessionResponse = {
 };
 
 /**
+ * A null input queries eligibility without sending provider traffic.
+ */
+export type SteerSessionRequest = {
+  sessionId: string;
+  input: SteeringInput | null;
+};
+
+export type SteerSessionResponse = {
+  target: SteeringTarget | null;
+  outcome: SteeringOutcome | null;
+};
+
+export type SteeringInput = {
+  target: SteeringTarget;
+  messageId: string;
+  text: string;
+};
+
+export type SteeringOutcome =
+  | "injected"
+  | "not_sent"
+  | "unknown"
+  | "record_failed";
+
+export type SteeringTarget = { turnId: string; attemptId: string };
+
+/**
  * Identifies a running session whose child process should be stopped.
  */
 export type StopSessionRequest = { sessionId: string };

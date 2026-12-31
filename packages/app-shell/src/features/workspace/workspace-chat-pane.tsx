@@ -29,6 +29,7 @@ import { useStore } from "zustand";
 import { useChatStore } from "../../chat-store-context";
 import type { AgentReadiness } from "../../state/hooks/use-target-agent-readiness";
 import type { RemoteWorkspace } from "../../state/hooks/use-remote-workspace";
+import { useSteering } from "./use-steering";
 import { ChatView } from "../chat/chat-view";
 import { BranchBar } from "../chat/branch-bar";
 import { inheritedTurnCount } from "../chat/branch-helpers";
@@ -194,6 +195,12 @@ export function WorkspaceChatPane({
     chatStore,
     (state) => sessionId !== null && state.queues[sessionId]?.paused === true,
   );
+  const onSteer = useSteering(
+    sessionId,
+    conversation?.isResponding && !conversation.pendingPermissions.length
+      ? conversation.activeTurnId
+      : undefined,
+  );
   const queueTarget =
     session &&
     session.id === sessionId &&
@@ -283,7 +290,15 @@ export function WorkspaceChatPane({
   // whole-composer hint does not, so the two bubbles never compete.
   // A missing folder outranks every agent-side reason: none of them can clear while the
   // checkout is gone, and they would point the user at the agent instead of the folder.
+  const guidance = useStore(chatStore, (s) =>
+    sessionId ? s.guidance[sessionId]?.status : undefined,
+  );
   const sendDisabledHint =
+    (guidance === "unknown"
+      ? t("chat.steer.unknown")
+      : guidance === "pending" && !conversation?.isResponding
+        ? t("chat.steer.pending")
+        : undefined) ??
     sendBlock ??
     (targetAgentCli === null
       ? t("chat.pickAgent")
@@ -495,6 +510,7 @@ export function WorkspaceChatPane({
         // Failures land in chatError; the rejection also lets the composer
         // restore unsent text when the surface never left the draft.
         queueTarget={queueTarget}
+        onSteer={onSteer}
         onQueue={
           queueTarget &&
           sessionId &&

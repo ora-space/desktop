@@ -93,6 +93,20 @@ pub enum HistoryRecord {
     Gap { reason: String },
 }
 
+impl HistoryRecord {
+    /// Normalizes both ends of a switch with the same catalog as the session row.
+    pub fn qualify_task_bindings(&mut self) {
+        match self {
+            Self::Meta(meta) => meta.agent_ref.qualify_legacy(),
+            Self::AgentSwitched(change) => {
+                change.from.qualify_legacy();
+                change.to.qualify_legacy();
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Opens a history file with the identity and binding the session started with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -100,7 +114,9 @@ pub struct SessionMeta {
     pub schema_version: u32,
     pub session_id: String,
     /// The execution scope of the conversation; sessions are owned by workspaces rather than Tasks.
+    #[serde(alias = "taskId")]
     pub workspace_id: String,
+    #[serde(alias = "agentCli")]
     pub agent_ref: AgentRef,
     pub agent_session_id: String,
     pub cwd: PathBuf,
@@ -188,4 +204,33 @@ pub struct TurnFailure {
     pub attempts: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<TurnFailureAnswer>,
+}
+
+/// Task-era headers stay readable without rewriting the append-only log.
+#[test]
+fn reads_task_metadata_and_writes_workspace_fields() {
+    let record: HistoryLine = serde_json::from_str(r#"{"at":"2026-01-01T00:00:00Z","seq":0,"type":"meta","schemaVersion":1,"sessionId":"s","taskId":"task","agentCli":"ora-space.opencode","agentSessionId":"remote","cwd":"/repo"}"#).unwrap();
+    let encoded = serde_json::to_value(record).unwrap();
+    assert_eq!(encoded["workspaceId"], "task");
+    assert_eq!(encoded["agentRef"], "ora-space.opencode");
+    assert!(encoded.get("taskId").is_none());
+    assert!(encoded.get("agentCli").is_none());
+}
+
+/// Task-era CodeAgent changed its package name when providers became namespaced.
+#[test]
+fn task_codeagent_matches_the_installed_plugin_across_switches() {
+    let mut meta: HistoryRecord = serde_json::from_str(r#"{"type":"meta","schemaVersion":1,"sessionId":"s","taskId":"task","agentCli":"ora-space.codeagentcli","agentSessionId":"remote","cwd":"/repo"}"#).unwrap();
+    let mut switch: HistoryRecord = serde_json::from_str(r#"{"type":"agentSwitched","from":"ora-space.codeagentcli","to":"custom/provider","agentSessionId":"next"}"#).unwrap();
+    for record in [&mut meta, &mut switch] {
+        record.qualify_task_bindings();
+        record.qualify_task_bindings();
+    }
+    let switch = serde_json::to_value(switch).unwrap();
+    assert_eq!(switch["from"], "official/ora-space.codeagent");
+    assert_eq!(
+        switch["from"],
+        serde_json::to_value(meta).unwrap()["agentRef"]
+    );
+    assert_eq!(switch["to"], "custom/provider");
 }

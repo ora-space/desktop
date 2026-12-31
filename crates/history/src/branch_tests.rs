@@ -555,3 +555,39 @@ fn damaged_history_marks_integrity_damaged_for_handoff_reason() {
         Some(HandoffReason::Branch)
     );
 }
+
+#[test]
+fn confirmed_guidance_is_ordered_and_never_an_edit_anchor() {
+    let mut history = sample_history();
+    let mut guidance = user_chunk(3, "change direction");
+    if let HistoryRecord::Update { update, .. } = &mut guidance.record
+        && let SessionUpdate::UserMessageChunk(chunk) = update.as_mut()
+    {
+        chunk.message_id = Some(agent_client_protocol_schema::v1::MessageId::new(
+            "ora.steer.v1/[]",
+        ));
+    }
+    history.lines = vec![
+        meta("parent", "provider-parent"),
+        user_chunk(1, "initial"),
+        assistant_chunk(2, "before guidance"),
+        guidance.clone(),
+        assistant_chunk(4, "after guidance"),
+        turn_end(5),
+    ];
+    history.next_seq = 6;
+    assert_eq!(crate::branch::user_message_start_seqs(&history), vec![1]);
+    assert!(user_message_blocks_at(&history, 3).is_none());
+    let transcript = render_branch_transcript(&history, BRANCH_TRANSCRIPT_MAX_BYTES)
+        .unwrap()
+        .unwrap()
+        .text;
+    assert!(
+        transcript.find("before guidance").unwrap() < transcript.find("change direction").unwrap()
+    );
+    assert!(
+        transcript.find("change direction").unwrap() < transcript.find("after guidance").unwrap()
+    );
+    history.lines.remove(2);
+    assert_eq!(user_message_blocks_at(&history, 1).unwrap().len(), 1);
+}

@@ -1815,6 +1815,7 @@ async fn run_direct_attach_reset_scenario() {
     let (commands, command_receiver) = mpsc::unbounded_channel();
     let command_sender = commands.downgrade();
     let mut actor = crate::RuntimeActor::<SkillTestHost> {
+        steering_port: Default::default(),
         managed_version: None,
         cleanup_outcomes: std::collections::HashMap::new(),
         session,

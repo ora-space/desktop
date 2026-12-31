@@ -7,6 +7,7 @@ import {
 } from "@tabler/icons-react";
 import type { AgentDiscoveryScope } from "../../state/data/agent-runtime";
 import type { DiscoveredCommands } from "./agent-commands";
+import { GuidanceNotice } from "./steering";
 import type { QueueTarget } from "@ora/chat";
 import { FollowUpList } from "./follow-up-list";
 import { Composer } from "./composer";
@@ -72,6 +73,7 @@ interface ChatViewProps {
     files?: { summary: string; payload: string; userImageCount?: number },
   ) => void;
   queueTarget?: QueueTarget;
+  onSteer?: (text: string) => boolean;
   onQueue?: (text: string) => boolean;
   onStop?: () => void;
   onRespondToPermission?: (
@@ -165,6 +167,7 @@ export function ChatView({
   composerVisible = true,
   onSend,
   queueTarget,
+  onSteer,
   onQueue,
   onStop,
   onRespondToPermission,
@@ -507,6 +510,12 @@ export function ChatView({
               {t("chat.queueWaiting")}
             </p>
           )}
+          {sessionId && (
+            <GuidanceNotice
+              sessionId={sessionId}
+              target={!disabled && !sendDisabledHint ? queueTarget : undefined}
+            />
+          )}
           {queueTarget && sessionId && (
             <FollowUpList
               target={queueTarget}
@@ -548,6 +557,7 @@ export function ChatView({
                   workspaceId={workspaceId}
                   autoFocus
                   onSend={onSend}
+                  onSteer={onSteer}
                   onQueue={onQueue}
                   onStop={onStop}
                   isResponding={isResponding}

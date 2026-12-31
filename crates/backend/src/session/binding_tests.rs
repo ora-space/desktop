@@ -410,3 +410,60 @@ fn binding_reads_fail_closed_on_history_without_a_verified_meta() {
         );
     });
 }
+
+/// V1 task IDs are acceptable only for the session and workspace proved by migration.
+#[test]
+fn task_history_checks_archived_ownership_and_switches() {
+    run_test(async {
+        let fixture = Fixture::stopped();
+        let mut header = meta(&fixture, "old-provider");
+        let db = rusqlite::Connection::open(&fixture.database).unwrap();
+        db.execute_batch(
+            "CREATE TABLE legacy_task_sessions(id,task_id);
+     CREATE TABLE legacy_task_tasks(id,project_id,worktree_id);
+     INSERT INTO legacy_task_sessions VALUES('session-1','original-task');",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO legacy_task_tasks VALUES('original-task',?,NULL)",
+            [&header.workspace_id],
+        )
+        .unwrap();
+        header.schema_version = 1;
+        header.workspace_id = "original-task".into();
+        header.agent_ref = AgentRef::parse("ora-space.opencode").unwrap();
+        let root = fixture._temporary.path().join("sessions");
+        let read =
+            || super::super::bindings::read(&fixture.sessions.repository, &root, "session-1");
+        history(
+            &fixture,
+            vec![
+                HistoryRecord::Meta(header.clone()),
+                HistoryRecord::AgentSwitched(AgentSwitch {
+                    from: header.agent_ref.clone(),
+                    to: AgentRef::parse("ora-space.codex").unwrap(),
+                    agent_session_id: "next".into(),
+                }),
+            ],
+        );
+        let SessionBindings::Available {
+            history: BindingHistoryState::Readable,
+            segments,
+            ..
+        } = read()
+        else {
+            panic!("legacy binding should be readable")
+        };
+        assert_eq!(segments[0].agent_ref, "official/ora-space.opencode");
+        assert_eq!(segments[1].agent_ref, "official/ora-space.codex");
+        header.workspace_id = "unrelated".into();
+        history(&fixture, vec![HistoryRecord::Meta(header)]);
+        assert!(matches!(
+            read(),
+            SessionBindings::Available {
+                history: BindingHistoryState::Incomplete,
+                ..
+            }
+        ));
+    });
+}

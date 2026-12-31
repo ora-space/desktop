@@ -62,6 +62,8 @@ pub(super) struct RuntimeConnection {
     pub load_session_supported: bool,
     /// Whether initialize advertised ACP HTTP MCP servers.
     pub http_mcp_supported: bool,
+    /// Verified support on this generation only.
+    pub steering_supported: bool,
     pub queue_safe: bool,
     pub image_prompt_supported: bool,
     /// Whether the agent advertises the bounded fallback used for first-title acquisition.
@@ -608,6 +610,7 @@ async fn run_supervisor<H: AgentRuntimeHost>(context: SupervisorContext<H>) {
                     generation,
                     load_session_supported: process.load_session_supported,
                     http_mcp_supported: process.http_mcp_supported,
+                    steering_supported: process.steering_supported,
                     queue_safe: process.queue_safe,
                     image_prompt_supported: process.image_prompt_supported,
                     list_session_supported: process.list_session_supported,
