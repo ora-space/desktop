@@ -252,6 +252,7 @@ export const chatTranslations = {
     "chat.steer.unknown":
       "引导结果未知，队列已暂停。请核对回复，避免重复发送。",
     "chat.steer.record_failed": "引导已提交，但历史记录保存失败。队列已暂停。",
+    "chat.steer.transfer_unverified": "请核对队列和历史，转入结果未完整保存。",
     "chat.steer.dismiss": "已核对，移除原文",
     "chat.queued": "排队中",
     "chat.queueManual": "当前 Agent 版本尚未验证自动接续。点击继续可发送一条。",
@@ -897,6 +898,8 @@ export const chatTranslations = {
       "Delivery unknown. Queue paused. Check the reply before sending again.",
     "chat.steer.record_failed":
       "Guidance submitted but history could not be saved. Queue paused.",
+    "chat.steer.transfer_unverified":
+      "Check the queue and history. The transfer receipt could not be saved.",
     "chat.steer.dismiss": "Reviewed, remove text",
     "chat.queued": "Queued",
     "chat.queueManual":

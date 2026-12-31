@@ -310,7 +310,7 @@ export function createFollowUps(
       const guidance = get().guidance[key];
       if (
         guidanceId !== undefined &&
-        (guidance?.status !== "not_sent" ||
+        (guidance?.status !== "transfer_unverified" ||
           guidance.messageId !== guidanceId ||
           guidance.text !== raw)
       )

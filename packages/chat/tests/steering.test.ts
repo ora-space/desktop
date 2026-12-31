@@ -110,12 +110,40 @@ for (const outcome of [
         assert.equal(state().enqueue("s", item.text, target), false);
         assert.equal(state().enqueue("s", item.text, target, "stale"), false);
         assert.equal(
+          state().enqueue(
+            "s",
+            item.text,
+            { ...target, ready: () => false },
+            item.messageId,
+          ),
+          false,
+        );
+        assert.equal(state().guidance.s?.status, "not_sent");
+        const write = options.steeringStorage.write;
+        options.steeringStorage.write = (v) => {
+          if (v === "{}") throw Error("cleanup failed");
+          write(v);
+        };
+        assert.equal(
           state().enqueue("s", item.text, target, item.messageId),
           true,
         );
         assert.ok(state().queues.s?.paused);
         assert.equal(state().queues.s?.items[0]?.text, "guide");
         assert.equal(calls, 2);
+        assert.equal(state().guidance.s?.status, "transfer_unverified");
+        assert.equal(
+          state().enqueue("s", item.text, target, item.messageId),
+          false,
+        );
+        assert.equal(state().queues.s?.items.length, 1);
+        // Even when the original queue is gone, restart must not allow another transfer.
+        const restored = createChatStore(client, options).getState();
+        assert.equal(
+          restored.enqueue("s", item.text, target, item.messageId),
+          false,
+        );
+        assert.equal(restored.queues.s, undefined);
       }
     },
   );

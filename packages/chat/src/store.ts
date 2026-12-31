@@ -585,6 +585,12 @@ export function createChatStore(
   const store: ChatStore = createStore<ChatState>((set, get) => ({
     ...followUps.state,
     ...steering.state,
+    enqueue: (key, text, target, id) => {
+      const enqueue = () => followUps.state.enqueue(key, text, target, id);
+      return id === undefined
+        ? enqueue()
+        : steering.transfer(key, id, text, enqueue);
+    },
     conversations: {},
 
     initializeSession: (oraSessionId) => {

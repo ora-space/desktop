@@ -6,7 +6,12 @@ import type { ChatTurn } from "./types.ts";
 type Target = { turnId: string; attemptId: string };
 export type Guidance = { target: Target; messageId: string; text: string };
 type Pending = Guidance & {
-  status: "pending" | "unknown" | "record_failed" | "not_sent";
+  status:
+    | "pending"
+    | "unknown"
+    | "record_failed"
+    | "not_sent"
+    | "transfer_unverified";
 };
 export interface SteeringState {
   guidance: Partial<Record<string, Pending>>;
@@ -62,7 +67,9 @@ export function createSteering(
         guidance[key] = {
           ...item,
           status:
-            item.status === "not_sent" || item.status === "record_failed"
+            item.status === "transfer_unverified" ||
+            item.status === "not_sent" ||
+            item.status === "record_failed"
               ? item.status
               : "unknown",
         };
@@ -185,6 +192,21 @@ export function createSteering(
   return {
     state,
     forget,
+    // Persist a one-way fence before the queue write. A crash or failed cleanup
+    // must never offer the same transfer again, even after that queue has drained.
+    transfer(key: string, id: string, text: string, enqueue: () => boolean) {
+      const item = get().guidance[key];
+      if (
+        item?.status !== "not_sent" ||
+        item.messageId !== id ||
+        item.text !== text
+      )
+        return false;
+      if (!save(key, { ...item, status: "transfer_unverified" })) return false;
+      const queued = enqueue();
+      save(key, queued ? undefined : item);
+      return queued;
+    },
     reconcile(key: string) {
       const item = get().guidance[key];
       if (

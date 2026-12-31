@@ -1,3 +1,4 @@
+import { toast } from "@ora/ui";
 import type { QueueTarget } from "@ora/chat";
 import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
@@ -27,11 +28,11 @@ export function GuidanceNotice({
           className="mr-4 underline"
           onClick={() => {
             if (
-              store
+              !store
                 .getState()
                 .enqueue(sessionId, item.text, target, item.messageId)
             )
-              dismiss();
+              toast.error(t("chat.queueInvalid"));
           }}
         >
           {t("chat.queue")}
