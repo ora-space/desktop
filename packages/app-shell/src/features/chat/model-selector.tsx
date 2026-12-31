@@ -378,22 +378,26 @@ export function ModelSelector({
       return;
     }
     if (activeSessionId !== null && modelOption !== null) {
-      setSessionConfig.mutate(
-        { sessionId: activeSessionId, configId: modelOption.id, value },
-        {
-          // The session lost its provider just before the pick reached it, so the pick is
-          // what the next attach applies, as if it had been made a moment later.
-          onSuccess: (outcome) => {
+      // The picker can unmount before the provider replies. Settle the captured session's
+      // intent on the request itself, independent of the mutation observer's lifetime.
+      void setSessionConfig
+        .mutateAsync({
+          sessionId: activeSessionId,
+          configId: modelOption.id,
+          value,
+        })
+        .then(
+          (outcome) => {
             if (intentKey === null) return;
             const intents = usePendingAgentStore.getState();
-            // An older reply must not retire a newer selection made during the request.
             if (intents.models[intentKey] !== pendingModel) return;
             if (outcome === "noProvider") setPendingModel(intentKey, value);
             else if (pendingModel !== undefined)
               intents.clearPendingModel(intentKey);
           },
-        },
-      );
+          // The chat store reports the failure and keeps the previous intent for retry.
+          () => undefined,
+        );
     }
   };
 
