@@ -15,6 +15,7 @@ export const filesTranslations = {
     "files.viewSource": "查看源码",
     "files.preview": "预览",
     "files.largeMarkdownSource": "文档较长或嵌套过深，已切换到源码以保持流畅。",
+    "files.markdownFailed": "无法预览此文档，已显示源码。",
     "files.loading": "正在加载…",
     "files.searching": "正在搜索…",
     "files.noResults": "没有搜索结果",
@@ -60,6 +61,7 @@ export const filesTranslations = {
     "files.preview": "Preview",
     "files.largeMarkdownSource":
       "Showing source to keep this long or deeply nested document responsive.",
+    "files.markdownFailed": "Could not preview this document. Showing source.",
     "files.loading": "Loading…",
     "files.searching": "Searching…",
     "files.noResults": "No search results",
