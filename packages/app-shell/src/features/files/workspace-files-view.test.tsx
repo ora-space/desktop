@@ -31,6 +31,7 @@ import "../../i18n/i18n-instance";
 import { createStubPlatform } from "../../test/stub-platform";
 import { WorkspaceFilesView } from "./workspace-files-view";
 import userEvent from "@testing-library/user-event";
+import * as markdown from "../chat/markdown-message";
 
 /** State for this test surface; no unrelated domain fixtures are initialized. */
 function createFixtureState() {
@@ -193,6 +194,34 @@ function renderRequestedFile(
 }
 
 describe("WorkspaceFilesView file requests", () => {
+  it("keeps YAML metadata literal and skips Markdown parsing while filtering files", async () => {
+    const user = userEvent.setup();
+    const parse = vi.spyOn(markdown, "MarkdownDocument");
+    try {
+      const { container } = renderRequestedFile(
+        ".env.md",
+        undefined,
+        undefined,
+        undefined,
+        "---\r\nname: **sample**\r\n---\r\n# Guide",
+      );
+      await screen.findByRole("heading", { name: "Guide" });
+      expect(container.querySelector("pre")).toHaveTextContent(
+        "name: **sample**",
+      );
+      expect(screen.getAllByRole("heading")).toHaveLength(1);
+      expect(parse).toHaveBeenCalled();
+      parse.mockClear();
+      await user.type(
+        screen.getByRole("textbox", { name: /筛选文件|Filter files/i }),
+        "test",
+      );
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
   it("resets source mode on a new document and keeps unknown extensions literal", async () => {
     const user = userEvent.setup();
     const { rerender, container } = renderRequestedFile(
@@ -297,6 +326,7 @@ describe("WorkspaceFilesView file requests", () => {
   it.each([
     ["many short rows", "- row\r\n".repeat(1500)],
     ["one long paragraph", "a".repeat(100001)],
+    ["a deeply nested quote", "> ".repeat(5000) + "end"],
   ])(
     "falls back to source for Markdown with %s below the byte limit",
     async (_, content) => {
