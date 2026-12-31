@@ -488,7 +488,11 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         });
         // Cleared only after the send returns: a prompt that never reached the agent leaves the
         // pick intact, so the retry still carries it into the attach that eventually succeeds.
-        if (boundModelKey !== null) {
+        if (
+          boundModelKey !== null &&
+          boundModel !== undefined &&
+          usePendingAgentStore.getState().models[boundModelKey] === boundModel
+        ) {
           usePendingAgentStore.getState().clearPendingModel(boundModelKey);
         }
       } finally {
@@ -662,6 +666,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
     const draftId = draftIdAtSend;
     const projectId = project.id;
     const taskId = selection.taskId;
+    let accepted = false;
     try {
       queryClient.setQueryData<Session[]>(sessionKeys.sessions, (current) =>
         upsertById(current, started.session),
@@ -684,6 +689,9 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       // pending one is released in the same synchronous stretch without a blank frame.
       const sent = chatStore.getState().sendMessage({
         oraSessionId: sessionId,
+        onPromptAccepted: () => {
+          accepted = true;
+        },
         text: displayText,
         agentText,
         images,
@@ -712,7 +720,16 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       await sent;
     } catch (error) {
       // The composer puts the message back on this session, wherever the user is by now.
-      noteFailedSendSession(error, sessionId);
+      const refused =
+        !accepted &&
+        (isSelectedSkillRefusal(error) ||
+          (error instanceof RemoteContractError &&
+            error.code === "session_busy"));
+      noteFailedSendSession(
+        error,
+        sessionId,
+        refused ? { projectId, taskId } : undefined,
+      );
       // `start` already persisted the session before this block began, so a
       // failure in the local setup under it cannot be answered by restoring the
       // draft the way a failed handshake is: that would leave a real session
@@ -720,7 +737,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       // instead and let the failure surface on the chat the user is now on.
       // A refused pick comes from the send itself, after the session was selected:
       // the composer puts the message back there, so a user who left stays put.
-      if (!isSelectedSkillRefusal(error)) {
+      if (!refused) {
         const selectionStore = useWorkspaceSelectionStore.getState();
         if (taskId === null) {
           selectionStore.selectSessionBeforeTask(sessionId, projectId);

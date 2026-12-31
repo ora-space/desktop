@@ -1,6 +1,6 @@
 import { create } from "zustand";
 
-// Explicit intent changes retire all earlier live requests, even a same-value pick.
+// A new explicit pick retires earlier requests. Consuming a prior intent does not.
 const livePicks = new Map<string, { latest: number; pending: number }>();
 
 /** Any confirmed live choice supersedes the old intent. Only the latest request
@@ -87,7 +87,6 @@ export const usePendingAgentStore = create<PendingAgentState>((set) => ({
   },
   clearPendingModel: (key) =>
     set((state) => {
-      livePicks.delete(key);
       const models = { ...state.models };
       delete models[key];
       return { models };

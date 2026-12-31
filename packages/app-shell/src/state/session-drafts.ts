@@ -26,19 +26,36 @@ export class DraftSendAbandonedError extends Error {
  * The composer puts the message back on that session, and the user may have left it by then. Keyed
  * per failure rather than per landing page, because two first sends from one page can overlap.
  */
-const sessionCreatedByFailedSend = new WeakMap<object, string>();
+const sessionCreatedByFailedSend = new WeakMap<
+  object,
+  { sessionId: string; refusedScope?: DraftScope }
+>();
 
 /** Records which session the first send that failed with `error` had created. */
-export function noteFailedSendSession(error: unknown, sessionId: string): void {
+export function noteFailedSendSession(
+  error: unknown,
+  sessionId: string,
+  refusedScope?: DraftScope,
+): void {
   if (typeof error === "object" && error !== null) {
-    sessionCreatedByFailedSend.set(error, sessionId);
+    sessionCreatedByFailedSend.set(error, {
+      sessionId,
+      ...(refusedScope ? { refusedScope } : {}),
+    });
   }
 }
 
 /** Session the failed first send had created, if it got that far. */
 export function failedSendSession(error: unknown): string | undefined {
   return typeof error === "object" && error !== null
-    ? sessionCreatedByFailedSend.get(error)
+    ? sessionCreatedByFailedSend.get(error)?.sessionId
+    : undefined;
+}
+
+/** Only a confirmed refusal before prompt acceptance permits a separate retry draft. */
+export function refusedFirstSendScope(error: unknown): DraftScope | undefined {
+  return typeof error === "object" && error !== null
+    ? sessionCreatedByFailedSend.get(error)?.refusedScope
     : undefined;
 }
 

@@ -792,7 +792,11 @@ describe("WorkspaceView", () => {
     ).toBeInTheDocument();
   });
 
-  it("edits and drains a queued follow-up without overwriting a newer draft", async () => {
+  it("hands over the next draft once, then edits and drains it without overwriting a newer draft", async () => {
+    let start!: () => void;
+    const startGate = new Promise<void>((r) => {
+      start = r;
+    });
     const user = userEvent.setup();
     const state = createFixtureState();
     state.projects = [{ id: "p1", name: "Ora" }];
@@ -807,6 +811,7 @@ describe("WorkspaceView", () => {
       ...baseClientHandlers,
       startSession: async (request, options) => {
         calls.push("start");
+        await startGate;
         return baseClient.session.start(request, options);
       },
       promptSession: async function* (request, options) {
@@ -839,9 +844,19 @@ describe("WorkspaceView", () => {
     await waitFor(() => expect(composer).toBeEnabled());
 
     await user.type(composer, "first{Enter}");
-    const queue = await screen.findByRole("button", { name: /^排队$|^Queue$/ });
+    await waitFor(() => expect(calls).toEqual(["start"]));
     await user.type(composer, "second");
+    await act(async () => {
+      start();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    const queue = await screen.findByRole("button", { name: /^排队$|^Queue$/ });
+    await waitFor(() => expect(composerText(composer)).toBe("second"));
+    expect(chatStore.getState().queues.s1?.items ?? []).toHaveLength(0);
     await user.click(queue);
+    expect(chatStore.getState().queues.s1?.items.map((i) => i.text)).toEqual([
+      "second",
+    ]);
     const list = within(
       await screen.findByRole("region", { name: /排队中|Queued/ }),
     );
@@ -1112,6 +1127,66 @@ describe("WorkspaceView", () => {
         selectedSkills,
       });
     });
+
+    it.each(["session_busy", "selected_skill_unavailable"] as const)(
+      "parks refused first documents separately after adoption: %s",
+      async (code) => {
+        const prompts: PromptSessionRequest[] = [];
+        let refuse!: () => void;
+        renderProject(
+          prompts,
+          () =>
+            new Promise((_, reject) => {
+              refuse = () =>
+                reject(
+                  code === "session_busy"
+                    ? new RemoteContractError(
+                        {
+                          code,
+                          params: {},
+                          requestId: "00000000-0000-4000-8000-000000000000",
+                        },
+                        null,
+                      )
+                    : skillRefusal(),
+                );
+            }),
+        );
+        const user = userEvent.setup();
+        const composer = await screen.findByRole("textbox");
+        await waitFor(() => expect(composer).toBeEnabled());
+        fireEvent.paste(composer, {
+          clipboardData: {
+            files: [new File(["original"], "first.txt")],
+            getData: () => "",
+          },
+        });
+        await screen.findByText("1: original");
+        await user.click(
+          screen.getByRole("button", { name: /发送消息|Send message/ }),
+        );
+        await waitFor(() => expect(prompts).toHaveLength(1));
+        await user.type(await screen.findByRole("textbox"), "later");
+        await act(async () => {
+          refuse();
+          await new Promise((r) => setTimeout(r, 0));
+        });
+        await waitFor(() => {
+          const inputs = useComposerInputStore.getState().byKey;
+          expect(inputs.s1?.text).toBe("later");
+          expect(inputs.s1?.documents).toBeUndefined();
+          expect(
+            useDraftSessionsStore
+              .getState()
+              .drafts.filter(
+                (d) =>
+                  inputs["draft:" + d.id]?.documents?.[0]?.name === "first.txt",
+              ),
+          ).toHaveLength(1);
+        });
+        expect(prompts).toHaveLength(1);
+      },
+    );
 
     it("leaves the user where they went when the first message is refused", async () => {
       const user = userEvent.setup();

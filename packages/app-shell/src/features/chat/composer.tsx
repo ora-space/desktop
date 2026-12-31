@@ -87,6 +87,7 @@ import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selecti
 import {
   DraftSendAbandonedError,
   failedSendSession,
+  refusedFirstSendScope,
 } from "../../state/session-drafts";
 import {
   PLUGIN_CATALOG,
@@ -795,13 +796,23 @@ export function Composer({
               }
             : item,
         );
-        if (
-          error instanceof DraftSendAbandonedError &&
-          error.recoveredDraftId
-        ) {
-          const key = "draft:" + error.recoveredDraftId;
+        const failedKey = failedSendSession(error) ?? sendConversationKey;
+        const existing = useComposerInputStore.getState().byKey[failedKey];
+        const scope = refusedFirstSendScope(error);
+        const recoveryId =
+          error instanceof DraftSendAbandonedError
+            ? error.recoveredDraftId
+            : scope && existing && composerInputHasContent(existing)
+              ? useDraftSessionsStore.getState().ensureEmptyDraft(scope)
+              : undefined;
+        if (recoveryId) {
+          const key = "draft:" + recoveryId;
+          if (scope)
+            useDraftSessionsStore
+              .getState()
+              .updateContent(recoveryId, { text, images: sentAttachments });
           const inputs = useComposerInputStore.getState();
-          const recovered = inputs.byKey[key];
+          const recovered = scope ? undefined : inputs.byKey[key];
           inputs.setInput(key, {
             ...(recovered ?? { text, images: sentAttachments }),
             ...(sentDoc ? { doc: sentDoc } : {}),
@@ -809,8 +820,6 @@ export function Composer({
           });
           return;
         }
-        const failedKey = failedSendSession(error) ?? sendConversationKey;
-        const existing = useComposerInputStore.getState().byKey[failedKey];
         // Check for newer input before restoring documents creates a fresh array.
         if (
           (sendSessionId !== null ||
@@ -839,7 +848,7 @@ export function Composer({
         // A refusal is a promise that nothing was sent, so it must not cost the user the message
         // when they have moved on: park it where they will find it. What they typed there since,
         // whether they left or not, is newer and wins.
-        if (isSelectedSkillRefusal(error)) {
+        if (scope || isSelectedSkillRefusal(error)) {
           const refusedKey = failedSendSession(error) ?? sendConversationKey;
           const inputs = useComposerInputStore.getState();
           if (conversationKeyFor(selection) !== refusedKey) {

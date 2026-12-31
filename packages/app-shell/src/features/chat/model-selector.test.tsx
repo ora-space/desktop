@@ -43,7 +43,10 @@ import {
   useSettingsStore,
   DEFAULT_SETTINGS,
 } from "../../state/stores/settings-store";
-import { usePendingAgentStore } from "../../state/stores/pending-agent-store";
+import {
+  beginModelPick,
+  usePendingAgentStore,
+} from "../../state/stores/pending-agent-store";
 import { useAgentModelPreferenceStore } from "../../state/stores/agent-model-preference-store";
 import { RemoteContractError, type AgentStatus } from "@ora/contracts";
 import { ModelSelector } from "./model-selector";
@@ -558,6 +561,16 @@ describe("ModelSelector for a session that lost its provider", () => {
       }
     },
   );
+
+  it("consuming an older model does not cancel an in-flight pick on disconnect", () => {
+    const key = "session:s1|agent:" + AGENT_REF.opencode;
+    const store = usePendingAgentStore.getState();
+    store.setPendingModel(key, "earlier");
+    const finish = beginModelPick(key, "newer");
+    store.clearPendingModel(key);
+    finish("noProvider");
+    expect(usePendingAgentStore.getState().models[key]).toBe("newer");
+  });
 
   it("keeps naming the last model in a read-only picker", async () => {
     const { discover, chatStore } = renderModelSelector(

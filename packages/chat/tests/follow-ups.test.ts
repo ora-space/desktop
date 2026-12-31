@@ -203,6 +203,27 @@ for (const text of ["busy", "accepted"]) {
   );
 }
 
+test("a failed claim write keeps the queued head off the wire", async () => {
+  let claimed = false;
+  const { state, enqueue, release, done, sent } = fixture("end_turn", {
+    read: () => null,
+    write: (value) => {
+      if (value.includes('"sending"')) {
+        claimed = true;
+        throw new Error("quota");
+      }
+    },
+  });
+  assert.equal(enqueue("B"), true);
+  release();
+  await done;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(claimed, true);
+  assert.deepEqual(sent, ["s:A"]);
+  assert.equal(state().queues.s?.items[0]?.text, "B");
+  assert.equal(state().queues.s?.paused, true);
+});
+
 test("a paused queue keeps idle Enter behind the head and requires explicit retargeting", async () => {
   const { state, enqueue, release, done, sent } = fixture();
   enqueue("B");
