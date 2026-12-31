@@ -26,7 +26,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::super::attention::{DeferredAttention, ParkAttention};
+use super::super::attention::ParkAttention;
+use super::super::auto_accept::DeferredPark;
 use super::super::completion_snapshot::{
     CompletionMeta, CompletionPolicy, CompletionSnapshot, StopCause, TurnOrigin,
     derive_completion_snapshot, exclude_non_sample_handoff, unknown_completion_snapshot,
@@ -35,7 +36,12 @@ use super::super::completion_snapshot::{
 use super::super::worktree::worktree_baseline_available;
 use super::CompletingNodeRuns;
 use super::agent_signal::AgentSignalStore;
-use super::task_verdict::{InteractiveVerdictPark, completion_payload_with_task_verdict};
+use super::checklist::{checklist_enabled, now_epoch_millis};
+use super::checklist_eval::seal_checklist_at_park;
+use super::checklist_store::PendingDeclaration;
+use super::task_verdict::{
+    InteractiveVerdictPark, completion_payload_with_task_verdict_and_declared,
+};
 use crate::workflow::run::transitions::WorkflowRunTransitions;
 
 /// How long cleanup waits for the dropped turn's durable `TurnEnded` before parking provisionally.
@@ -56,12 +62,14 @@ const TURN_END_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const TURN_END_POLL_MAX_INTERVAL: Duration = Duration::from_millis(400);
 
 /// A granted turn carries workflow policy only when it has a workflow owner.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum HumanTurnAdmission {
     Ordinary,
     Workflow {
         node_run_id: WorkflowNodeRunId,
         prompt_inactivity: PromptInactivityPolicy,
+        allow_rebuild: bool,
         /// The localized step boundary this turn's prompt must carry, rendered from the frozen
         /// graph so the recorded user message stays the user's own text.
         step_boundary: String,
@@ -81,6 +89,12 @@ pub(crate) enum HumanTurnAdmission {
         locale: WorkflowRunLocale,
         node_id: String,
         verdict_config: Option<(String, WorkspaceId)>,
+        /// Whether the frozen node opts into the runtime deliverable checklist.
+        checklist: bool,
+        /// Workspace owning this run, used to resolve the worktree for park observation.
+        workspace_id: WorkspaceId,
+        /// Node-run payload captured at admission, so the checklist instruction shows sealed state.
+        node_payload: Option<String>,
     },
 }
 
@@ -175,6 +189,7 @@ pub(crate) async fn begin_human_turn(
             return Err(node_not_awaiting(&node_run.node_id));
         }
         let prompt_inactivity = config.prompt_inactivity;
+        let allow_rebuild = config.retry.enabled && config.retry.max_retries > 0;
         let completion_policy = match config.completion_signal {
             ora_application::AgentCompletionSignal::Agent => CompletionPolicy::Agent,
             ora_application::AgentCompletionSignal::EndTurn => CompletionPolicy::EndTurn,
@@ -206,8 +221,15 @@ pub(crate) async fn begin_human_turn(
         } else {
             None
         };
-        let agent_cli = config.executor.agent_cli.clone();
+        let agent_cli = ora_application::AgentExecutor::from_attempt(node_run.payload.as_deref())
+            .unwrap_or_else(|| config.executor.clone())
+            .agent_cli;
         let locale = run_locale(context.run.payload.as_deref());
+        let node_payload = node_run.payload.clone();
+        let checklist = config
+            .completion
+            .as_ref()
+            .is_some_and(|completion| completion.checklist);
         // Render the boundary while the frozen graph is at hand: the prompt path must not re-read
         // scheduling state, and the turn must always carry the step it was admitted for.
         let step_boundary = super::super::prompt::render_step_boundary(
@@ -228,6 +250,7 @@ pub(crate) async fn begin_human_turn(
             .map_err(repository_error)?
         {
             AdvanceWorkflowRunResult::Advanced => Ok(HumanTurnAdmission::Workflow {
+                allow_rebuild,
                 node_run_id: node_run.id,
                 prompt_inactivity,
                 step_boundary,
@@ -242,7 +265,10 @@ pub(crate) async fn begin_human_turn(
                 verdict_config: config
                     .failure_block_criteria
                     .clone()
-                    .map(|criteria| (criteria, context.workspace.id)),
+                    .map(|criteria| (criteria, context.workspace.id.clone())),
+                checklist,
+                workspace_id: context.workspace.id,
+                node_payload,
             }),
             AdvanceWorkflowRunResult::NotRunning | AdvanceWorkflowRunResult::NotFound => {
                 Err(node_not_awaiting(&node_run.node_id))
@@ -333,6 +359,8 @@ pub(crate) async fn end_human_turn(
         None,
         None,
         ParkAttention::Publish,
+        None,
+        None,
     )
     .await
     .map(|_deferred| ())
@@ -357,7 +385,9 @@ pub(crate) async fn end_human_turn_with_signal(
     handoff: Option<HandoffRecord>,
     verdict: Option<InteractiveVerdictPark>,
     attention: ParkAttention,
-) -> Result<Option<DeferredAttention>, BackendError> {
+    checklist: Option<PendingDeclaration>,
+    worktree_root: Option<std::path::PathBuf>,
+) -> Result<Option<DeferredPark>, BackendError> {
     let context = {
         let pool = pool.clone();
         let baselines_root = baselines_root.to_path_buf();
@@ -404,6 +434,9 @@ pub(crate) async fn end_human_turn_with_signal(
     });
     if let (Some(store), Some(attempt)) = (agent_signals.as_deref(), attempt_id.as_deref()) {
         store.revoke_attempt(&format!("{node_run_id}"), attempt);
+        store
+            .checklists
+            .revoke_attempt(node_run_id.as_ref(), attempt);
     }
     let completion_meta = CompletionMeta {
         policy: completion_policy,
@@ -414,22 +447,70 @@ pub(crate) async fn end_human_turn_with_signal(
     let transitions = transitions.clone();
     let node_run_id = node_run_id.clone();
     let run_id = context.run_id.clone();
+    let baselines_root = baselines_root.to_path_buf();
+    let attempt_for_seal = attempt_id.clone();
+    let existing_payload = context.payload.clone();
     tokio::task::spawn_blocking(move || {
-        let mut completion = completion_payload_with_task_verdict(
-            snapshot.clone(),
+        let checklist_outcome = seal_checklist_at_park(
+            existing_payload.as_deref(),
+            checklist,
+            attempt_for_seal.as_deref(),
+            &snapshot,
+            now_epoch_millis(),
+            context.completion.as_ref(),
+            &node_run_id,
+            &baselines_root,
+            worktree_root.as_deref(),
+        );
+        let declared_files_override = checklist_enabled(context.completion.as_ref()).then(|| {
+            if checklist_outcome.current.is_some() {
+                checklist_outcome.declared_digests.clone()
+            } else {
+                None
+            }
+        });
+        let mut payload_snapshot = snapshot.clone();
+        for warning in &checklist_outcome.warnings {
+            if !payload_snapshot
+                .warnings
+                .iter()
+                .any(|existing| existing == warning)
+            {
+                payload_snapshot.warnings.push(warning.clone());
+            }
+        }
+        let mut completion = completion_payload_with_task_verdict_and_declared(
+            payload_snapshot,
             &completion_meta,
             verdict.as_ref(),
             context.completion.as_ref(),
+            declared_files_override,
         );
+        if let Some(patch) = checklist_outcome.payload_patch
+            && let (Some(payload), serde_json::Value::Object(patch)) =
+                (completion.as_object_mut(), patch)
+        {
+            payload.extend(patch);
+        }
         if snapshot.turn_key.is_some() {
             let mut observations = context.handoff_observations;
             let handoff = handoff.map(|record| exclude_non_sample_handoff(record, &snapshot));
             merge_handoff_observation(&mut completion, &mut observations, handoff.as_ref());
         }
+        // Register before the commit can wake a concurrent list or detail reader.
+        let attempt = transitions.auto_accepts.begin(
+            &run_id,
+            &node_run_id,
+            attention,
+            &completion_meta,
+            &completion,
+        );
         let parked = transitions
             .park_node_run(&run_id, &node_run_id, &completion, attention)
             .map_err(repository_error)?;
-        Ok(parked.deferred)
+        Ok(parked
+            .deferred
+            .map(|attention| DeferredPark::new(attention, attempt)))
     })
     .await
     .map_err(|source| BackendError::internal("repository operation did not complete", source))?
@@ -492,6 +573,8 @@ struct TurnEndContext {
     baseline_available: bool,
     /// Earlier settled turns' per-attempt handoff observations kept on the parked payload.
     handoff_observations: Vec<serde_json::Value>,
+    /// Existing node-run payload before this park, used to seal the runtime checklist.
+    payload: Option<String>,
 }
 
 impl TurnEndContext {
@@ -531,6 +614,7 @@ impl TurnEndContext {
                     .and_then(|value| value.as_array().cloned())
             })
             .unwrap_or_default();
+        let payload = node_run.payload.clone();
         Ok(Some(Self {
             run_id: node_run.run_id,
             session_id: node_run.session_id,
@@ -538,6 +622,7 @@ impl TurnEndContext {
             completion,
             baseline_available: worktree_baseline_available(baselines_root, node_run_id),
             handoff_observations,
+            payload,
         }))
     }
 }
@@ -1149,6 +1234,8 @@ mod tests {
                 Some(first),
                 None,
                 ParkAttention::Publish,
+                None,
+                None,
             )
             .await
             .unwrap();
@@ -1178,6 +1265,8 @@ mod tests {
                 Some(HandoffRecord::missing("claude_code", 1, "turn-2")),
                 None,
                 ParkAttention::Publish,
+                None,
+                None,
             )
             .await
             .unwrap();
@@ -1283,6 +1372,8 @@ mod tests {
                 Some(HandoffRecord::missing("claude_code", 2, "turn-1")),
                 None,
                 ParkAttention::Publish,
+                None,
+                None,
             )
             .await
             .unwrap();

@@ -16,14 +16,19 @@ use crate::host::SessionStore;
 use ora_contracts::{
     EmptyErrorParams, PublicError, ResumeSessionHistoryRequest, ResumeSessionHistoryResponse,
 };
-use ora_domain::{HistoryState, Session, SessionId};
-use ora_history::{HandoffReason, HistoryIntegrity, pending_handoff_reason, read_session_history};
+use ora_domain::{HistoryState, Session, SessionId, SessionLineage};
+use ora_history::{
+    HandoffReason, HistoryIntegrity, HistoryRecord, pending_handoff_reason_for_session,
+    read_session_history,
+};
 use ora_logging::ora_warn;
 
 /// One session's opened recorder together with what reading its file revealed.
 pub(super) struct OpenedRecorder<E> {
     pub recorder: SessionRecorder<E>,
     pub handoff_reason: Option<HandoffReason>,
+    /// Whether the history contains any prompt/activity beyond an inherited branch prefix.
+    pub has_own_activity: bool,
     /// Set when the history could not be read, which degrades the session.
     ///
     /// A history Ora cannot read is one it cannot safely extend: appending
@@ -112,9 +117,24 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 .map_err(|source| {
                     RuntimeError::internal("failed to open session history", source)
                 })?;
+                let prefix_end = session
+                    .lineage
+                    .as_ref()
+                    .map_or(0, SessionLineage::prefix_end_seq);
+                let has_own_activity = history.lines.iter().any(|line| {
+                    line.seq > prefix_end
+                        && !matches!(
+                            line.record,
+                            HistoryRecord::Meta(_) | HistoryRecord::Gap { .. }
+                        )
+                });
                 Ok(OpenedRecorder {
                     recorder,
-                    handoff_reason: pending_handoff_reason(&history),
+                    handoff_reason: pending_handoff_reason_for_session(
+                        &history,
+                        session.has_inherited_prefix(),
+                    ),
+                    has_own_activity,
                     failure: None,
                 })
             }
@@ -137,6 +157,8 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 Ok(OpenedRecorder {
                     recorder,
                     handoff_reason: None,
+                    // An unreadable branch history cannot prove no prompt was accepted.
+                    has_own_activity: true,
                     failure: Some(failure),
                 })
             }

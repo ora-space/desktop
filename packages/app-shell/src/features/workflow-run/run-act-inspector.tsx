@@ -1,3 +1,5 @@
+import { StageBadge } from "../workflow-editor/workflow-stage-navigation";
+import { needsExecutorChoice } from "../../state/data/workflow-executor";
 import { useEffect, useState } from "react";
 import { hashKey } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -17,6 +19,7 @@ import {
   junctionWaitStrategyLabel,
 } from "../workflow-node-chrome";
 import { resolveAgentRetryDisplay } from "./agent-config-display";
+import { isAwaitingExecutor } from "./agent-config-display";
 import { RunActAgentConfig } from "./run-act-agent-config";
 import { RunTaskVerdict } from "./run-task-verdict";
 import { RunActArtifacts } from "./run-act-artifacts";
@@ -216,7 +219,7 @@ function Inspector({
     return (
       <aside
         aria-label={t("workflowRun.inspector.label")}
-        className="min-w-0 flex-1 overflow-y-auto bg-background p-4"
+        className="min-w-0 flex-1 overflow-y-auto bg-[var(--wf-surface-card)] p-4 [scrollbar-color:color-mix(in_oklab,var(--muted-foreground)_45%,transparent)_transparent] [scrollbar-width:thin] dark:scheme-dark"
       >
         <RunDebugEdit
           key={session.id}
@@ -231,7 +234,7 @@ function Inspector({
   if (nodeId === null || data === null || state === null) {
     return (
       <aside
-        className="flex min-h-0 min-w-0 flex-1 flex-col bg-background"
+        className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--wf-surface-card)]"
         aria-label={t("workflowRun.inspector.label")}
       >
         <InspectorHeader
@@ -395,6 +398,10 @@ function RunActInspectorPanel({
   // A recorded contract is rendered as-is: `normalizeWorkflowAgentConfig` reads JSON `null` as
   // "no bindings", so this only decides whether the node has a section to show.
   const agentConfig = data.agentConfig;
+  const unavailable =
+    state.executorRoute?.reason === "unavailable" &&
+    !state.effectiveExecutor &&
+    !state.executorRoute.skipped.some((item) => item.reason === "capability");
   // An agent whose retry policy is on failed at once: say that this kind of failure is not
   // retried, so the policy does not look broken. Rows without the recorded flag say nothing.
   const failureKindNotRetried =
@@ -421,7 +428,7 @@ function RunActInspectorPanel({
 
   return (
     <aside
-      className="flex min-h-0 min-w-0 flex-1 flex-col bg-background"
+      className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--wf-surface-card)]"
       aria-label={t("workflowRun.inspector.label")}
     >
       {showRoundSelector && rounds.length > 1 && (
@@ -470,17 +477,17 @@ function RunActInspectorPanel({
           })}
         </div>
       )}
-      <div className="border-b border-border px-4 py-3">
+      <div className="border-b border-border/70 px-4 py-3">
         <div className="flex items-center gap-2.5">
           <span
             className={cn(
-              "flex size-8 shrink-0 items-center justify-center rounded-lg",
+              "flex size-8 shrink-0 items-center justify-center rounded-[8px]",
               metadata.tone,
             )}
           >
             <Icon className="size-4" />
           </span>
-          <h3 className="min-w-0 flex-1 truncate font-sans text-base font-semibold">
+          <h3 className="min-w-0 flex-1 truncate font-sans text-[14px] font-semibold">
             {data.title}
           </h3>
           <RunStatusBadge status={state.status} quiet className="shrink-0" />
@@ -497,70 +504,116 @@ function RunActInspectorPanel({
             </Button>
           )}
         </div>
-        <p className="mt-1 truncate text-[11px] text-muted-foreground">
-          {data.description}
-        </p>
+        {nodeId && (
+          <div className="mt-1.5 empty:hidden">
+            <StageBadge inline id={nodeId} />
+          </div>
+        )}
+        {data.description.trim() !== "" && (
+          <p className="mt-1.5 truncate text-[11.5px] text-muted-foreground">
+            {data.description}
+          </p>
+        )}
         {state.status === "retry_waiting" && state.retryWait !== undefined && (
-          <p className="mt-1 text-[11px] font-medium text-orange-700 dark:text-orange-300">
+          <p className="mt-1.5 text-[11.5px] font-medium tabular-nums text-orange-700 dark:text-orange-300">
             <RunRetryWaitLabel wait={state.retryWait} />
           </p>
         )}
         {state.snapshotId != null &&
           runSnapshotId != null &&
           state.snapshotId !== runSnapshotId && (
-            <p className="mt-1 text-[11px] text-muted-foreground">
+            <p className="mt-1.5 text-[11px] text-muted-foreground">
               {t("workflowRun.nodeFromOlderSnapshotHint")}
             </p>
           )}
       </div>
 
       {hasHandoffTab && (
-        <div
-          role="tablist"
-          aria-label={t("workflowRun.inspector.title")}
-          className="flex items-center gap-1 border-b border-border px-4 py-2"
-        >
-          <button
-            type="button"
-            role="tab"
-            data-testid="inspector-tab-details"
-            aria-selected={inspectorTab === "details"}
-            className={cn(
-              "rounded-md px-2 py-1 text-[11px] font-medium",
-              inspectorTab === "details"
-                ? "bg-muted text-foreground"
-                : "text-muted-foreground hover:bg-muted",
-            )}
-            onClick={() => setInspectorTab("details")}
+        <div className="border-b border-border/70 px-4 py-2">
+          <div
+            role="tablist"
+            aria-label={t("workflowRun.inspector.title")}
+            className="inline-flex items-center rounded-[var(--wf-radius-control)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] p-0.5"
           >
-            {t("workflowRun.handoff.detailsTab")}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            data-testid="inspector-tab-handoff"
-            aria-selected={inspectorTab === "handoff"}
-            className={cn(
-              "rounded-md px-2 py-1 text-[11px] font-medium",
-              inspectorTab === "handoff"
-                ? "bg-muted text-foreground"
-                : "text-muted-foreground hover:bg-muted",
-            )}
-            onClick={() => setInspectorTab("handoff")}
-          >
-            {t("workflowRun.handoff.tab")}
-          </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="inspector-tab-details"
+              aria-selected={inspectorTab === "details"}
+              className={cn(
+                "cursor-pointer rounded-[var(--wf-radius-chip)] px-2.5 py-1 text-[11.5px] font-medium transition-colors",
+                inspectorTab === "details"
+                  ? "bg-[var(--wf-surface-card)] text-foreground shadow-2xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+              onClick={() => setInspectorTab("details")}
+            >
+              {t("workflowRun.handoff.detailsTab")}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="inspector-tab-handoff"
+              aria-selected={inspectorTab === "handoff"}
+              className={cn(
+                "cursor-pointer rounded-[var(--wf-radius-chip)] px-2.5 py-1 text-[11.5px] font-medium transition-colors",
+                inspectorTab === "handoff"
+                  ? "bg-[var(--wf-surface-card)] text-foreground shadow-2xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+              onClick={() => setInspectorTab("handoff")}
+            >
+              {t("workflowRun.handoff.tab")}
+            </button>
+          </div>
         </div>
       )}
       {hasHandoffTab && inspectorTab === "handoff" ? (
-        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        <div className="min-h-0 flex-1 overflow-y-auto p-4 [scrollbar-color:color-mix(in_oklab,var(--muted-foreground)_45%,transparent)_transparent] [scrollbar-width:thin] dark:scheme-dark">
           <RunActHandoff handoff={state.handoff} />
         </div>
       ) : (
-        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 [scrollbar-color:color-mix(in_oklab,var(--muted-foreground)_45%,transparent)_transparent] [scrollbar-width:thin] dark:scheme-dark">
           <InspectorSection>
             {nodeType.configFields.includes("agent") && agentConfig != null && (
-              <RunActAgentConfig config={agentConfig} />
+              <RunActAgentConfig
+                unbound={isAwaitingExecutor(state)}
+                config={
+                  state.effectiveExecutor
+                    ? { ...agentConfig, executor: state.effectiveExecutor }
+                    : agentConfig
+                }
+              />
+            )}
+            {state.executorRoute && (
+              <details className="rounded-[var(--wf-radius-control)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-inset)]/60 px-3 py-2 text-xs text-muted-foreground">
+                <summary className="cursor-pointer font-medium text-foreground/85 hover:text-foreground">
+                  {t("workflowRun.modelRoute")}
+                </summary>
+                <div className="mt-2 space-y-1 border-t border-border/50 pt-2 text-[11.5px]">
+                  <p className="break-all">
+                    {t("workflowRun.modelRequested")} ·{" "}
+                    {needsExecutorChoice(state.executorRoute.requested)
+                      ? "—"
+                      : state.executorRoute.requested.agentCli +
+                        " · " +
+                        state.executorRoute.requested.modelId}
+                  </p>
+                  <p>
+                    {t("workflowRun.route." + state.executorRoute.reason, {
+                      defaultValue: "—",
+                    })}
+                  </p>
+                  {state.executorRoute.skipped.map((item, index) => (
+                    <p className="break-all" key={index}>
+                      {item.agent} ·{" "}
+                      {t("workflowRun.route." + item.reason, {
+                        defaultValue: "—",
+                      })}
+                    </p>
+                  ))}
+                </div>
+              </details>
             )}
             {state.taskVerdict && (
               <RunTaskVerdict
@@ -789,9 +842,14 @@ function RunActInspectorPanel({
                 />
               )}
             {timingRange !== null && (
-              <p className="text-[10px] tabular-nums text-muted-foreground/80">
-                {timingRange}
-              </p>
+              <div className="flex items-center justify-between gap-2 rounded-[var(--wf-radius-control)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-inset)]/60 px-3 py-2 text-[11px]">
+                <span className="text-muted-foreground">
+                  {t("workflowRun.theater.timing")}
+                </span>
+                <span className="font-mono tabular-nums text-foreground/90">
+                  {timingRange}
+                </span>
+              </div>
             )}
             {state.retryAbandoned === true && (
               <p className="text-[11px] leading-5 text-muted-foreground">
@@ -815,12 +873,16 @@ function RunActInspectorPanel({
                       {KNOWN_NODE_FAILURE_KINDS.has(state.errorDetail.kind) && (
                         <p>
                           {t(
-                            injectionSwitchedOff &&
-                              HINT_PROMISES_INJECTION_KINDS.has(
-                                state.errorDetail.kind,
-                              )
-                              ? `workflowRun.errorHintWithoutInjection.${state.errorDetail.kind}`
-                              : `workflowRun.errorHint.${state.errorDetail.kind}`,
+                            unavailable &&
+                              state.errorDetail.kind ===
+                                "workflow_model_not_found"
+                              ? "workflowRun.route.recover"
+                              : injectionSwitchedOff &&
+                                  HINT_PROMISES_INJECTION_KINDS.has(
+                                    state.errorDetail.kind,
+                                  )
+                                ? `workflowRun.errorHintWithoutInjection.${state.errorDetail.kind}`
+                                : `workflowRun.errorHint.${state.errorDetail.kind}`,
                           )}
                         </p>
                       )}
@@ -830,7 +892,13 @@ function RunActInspectorPanel({
                         })}
                       </p>
                       {failureKindNotRetried && (
-                        <p>{t("workflowRun.retry.kindNotRetried")}</p>
+                        <p>
+                          {t(
+                            state.effectiveExecutor
+                              ? "workflowRun.retry.bound"
+                              : "workflowRun.retry.kindNotRetried",
+                          )}
+                        </p>
                       )}
                       {state.errorDetail.resumable === false &&
                         state.errorDetail.injectsPreviousFailure === true && (
@@ -851,7 +919,11 @@ function RunActInspectorPanel({
                   <RunTextBlock
                     label={t("workflowRun.text.error")}
                     showLabel={false}
-                    text={state.errorMessage}
+                    text={
+                      unavailable && state.errorMessage.includes("@auto")
+                        ? t("workflowRun.route.unavailable")
+                        : state.errorMessage
+                    }
                     className="max-h-80"
                   />
                 </div>
@@ -876,18 +948,21 @@ function RunActInspectorPanel({
               )}
             {state.injectedFailureContext !== undefined &&
               state.injectedFailureContext !== "" && (
-                <details>
-                  <summary>{t("workflowRun.injectedFailure.title")}</summary>
+                <details className="rounded-[var(--wf-radius-control)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-inset)]/60 px-3 py-2">
+                  <summary className="cursor-pointer text-[11.5px] font-medium text-foreground/85 hover:text-foreground">
+                    {t("workflowRun.injectedFailure.title")}
+                  </summary>
                   <RunTextBlock
                     label={t("workflowRun.injectedFailure.title")}
                     showLabel={false}
                     text={state.injectedFailureContext}
-                    className="max-h-80 font-mono text-[11px] leading-5"
+                    className="mt-2 max-h-80 font-mono text-[11px] leading-5"
                   />
                 </details>
               )}
             {state.status === "failed" &&
             data.kind === "agent" &&
+            (!state.executorRoute || state.effectiveExecutor) &&
             runId != null ? (
               <div className="space-y-2">
                 {state.aiDiagnosis != null ? (
@@ -1024,9 +1099,9 @@ function InspectorSection({
   children: React.ReactNode;
 }) {
   return (
-    <section className="space-y-2.5">
+    <section className="space-y-2.5 border-t border-border/60 pt-4 first:border-t-0 first:pt-0">
       {title !== undefined && (
-        <h4 className="text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground">
+        <h4 className="text-[12px] font-semibold text-foreground/85">
           {title}
         </h4>
       )}
@@ -1085,7 +1160,7 @@ function ReadOnlyField({
   multiline?: boolean;
 }) {
   const fieldClass = cn(
-    "rounded-lg border border-border/70 bg-muted/25 px-3 py-2 text-xs text-foreground/90",
+    "rounded-[var(--wf-radius-control)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-inset)]/70 px-3 py-2 text-xs text-foreground/90",
     mono && "font-mono text-[11px]",
   );
 

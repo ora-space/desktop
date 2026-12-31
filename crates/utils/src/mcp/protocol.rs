@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 use url::Url;
 
-/// Default hard timeout for one probe. Must stay well below a typical 30s session-setup budget.
-pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+/// Handshake deadline per attempt. Forced reclamation and diagnostics may finish later.
+pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Maximum stderr bytes retained from a stdio probe child process.
 pub const MAX_STDERR_BYTES: usize = 8 * 1024;
@@ -118,6 +118,8 @@ pub struct ProbeDiagnostics {
     pub io_error_kind: Option<std::io::ErrorKind>,
     /// Result of non-blocking `try_wait()` immediately when the handshake failed, before teardown.
     pub process_exited: Option<bool>,
+    /// A successful wait confirms exit even on Unix where a signal has no exit code.
+    pub child_reaped: bool,
     /// Final process exit code observed at failure or after reclamation.
     pub exit_code: Option<i32>,
     /// Whether teardown had to kill the child after the deadline elapsed.
@@ -280,11 +282,10 @@ mod tests {
         assert!(initialized_notification().get("id").is_none());
     }
 
-    /// The hard timeout must stay far below a session-setup budget, so a probe can never pose as
-    /// setup and block the path that owns the 30s window.
+    /// Two attempts must fit the Desktop health budget.
     #[test]
-    fn default_probe_timeout_stays_well_below_a_session_setup_budget() {
+    fn default_probe_attempt_uses_half_the_health_budget() {
         let budget = std::time::Duration::from_secs(30);
-        assert!(super::DEFAULT_PROBE_TIMEOUT < budget / 3);
+        assert_eq!(super::DEFAULT_PROBE_TIMEOUT * 2, budget);
     }
 }

@@ -60,9 +60,11 @@ error.
 writer. `invoke_until` stops at an instant the caller chose, so any wait for the writer
 counts and the plugin can be told the same moment. Notifications carry payloads whose
 own protocol owns correlation and cancellation — ACP traffic streams for minutes, which
-a control-call timeout would sever. Plugin-originated notifications arrive on the
-unbounded receiver returned by `launch`; connection-wide backpressure would let one
-noisy stream stall unrelated traffic, so bounded queues belong to each consumer.
+a control-call timeout would sever. The plugin reader offers claimed notifications directly to their
+owner after checking the emits whitelist. ACP admission precedes all shared queueing.
+Other notifications use the receiver returned by `launch`. Required replies reserve a
+separate ordered lane of 256 frames and 32 MiB, including the in-flight write. Exhaustion
+terminates the affected generation.
 
 When an `invoke` times out, its request id moves from the active correlation table into a
 bounded 256-entry tombstone queue. A late, otherwise valid response to that known request is

@@ -6,6 +6,7 @@ import {
 
 interface TaskChangesNavigationProviderProps {
   children: ReactNode;
+  workspaceCwd?: string;
   onOpenDiff: (path: string, location?: FileNavigationLocation) => void;
   onOpenWorkspaceFile: (
     path: string,
@@ -22,6 +23,7 @@ interface TaskChangesNavigationProviderProps {
 /** Shares Diff and Files navigation actions with nested conversation content. */
 export function TaskChangesNavigationProvider({
   children,
+  workspaceCwd,
   onOpenDiff,
   onOpenWorkspaceFile,
   onOpenWorkspaceDirectory,
@@ -30,6 +32,7 @@ export function TaskChangesNavigationProvider({
   return (
     <TaskChangesNavigationContext.Provider
       value={{
+        workspaceCwd,
         openDiff: onOpenDiff,
         openWorkspaceFile: onOpenWorkspaceFile,
         openWorkspaceDirectory: onOpenWorkspaceDirectory,

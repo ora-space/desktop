@@ -12,23 +12,30 @@ use super::super::completion_snapshot::{
     parse_completion_snapshot, trailing_assistant_text, unknown_completion_snapshot,
     with_file_check_warning,
 };
+mod checklist_gate;
+mod contract_mapping;
 mod repairs;
 use super::super::executor::apply_output_contract;
 use super::super::worktree::worktree_baseline_available;
 use super::CompletingNodeRuns;
 use super::blocked_completion::{ensure_debug_inactive, prepare_blocked_completion};
+use super::checklist::checklist_enabled;
 use super::completion_files::declared_file_blockers;
 use super::task_verdict::{interactive_verdict_blocker, is_interactive_verdict_turn};
 use crate::error::{BackendError, ErrorClassification};
 use crate::git_cleanup::KeyedResourceLocks;
+use checklist_gate::{
+    evaluate_live_checklist, force_initial_combination_invalid, merge_observation_patch,
+    validate_first_turn_force_confirmation,
+};
+use contract_mapping::{to_contract_blocker, to_contract_turn_key};
 use ora_application::{
     ApplicationError, BlockedTaskVerdict, FileChange, WorkflowGraph, WorkflowRunEngineRepository,
 };
 use ora_contracts::{
-    EmptyErrorParams, NodeCompletionRequester, PublicError, WorkflowNodeCompletionBlocker,
-    WorkflowNodeCompletionBlockerKind, WorkflowNodeCompletionBlockerParams,
-    WorkflowNodeIncompleteParams, WorkflowNodeOutputChangedParams, WorkflowNodeSignalChangedParams,
-    WorkflowNodeTurnChangedParams, WorkflowNodeTurnKey,
+    EmptyErrorParams, NodeCompletionRequester, PublicError, WorkflowNodeIncompleteParams,
+    WorkflowNodeOutputChangedParams, WorkflowNodeSignalChangedParams,
+    WorkflowNodeTurnChangedParams,
 };
 use ora_db::{RepositoryPool, SqliteWorkflowRunEngineRepository};
 use ora_domain::{
@@ -201,11 +208,14 @@ pub(crate) fn claim_node_for_completion(
     if approval.force && approval.confirm_initial_turn {
         let graph =
             effective_graph_for_attempt(&repository, run_id, &node_run.id, &context.graph_json)?;
-        let requires_verdict = graph
+        let config = graph
             .execution_node(&node_run.node_id)
-            .and_then(|node| node.agent_config.as_ref())
+            .and_then(|node| node.agent_config.as_ref());
+        let requires_verdict = config
             .is_some_and(|config| config.interactive && config.failure_block_criteria.is_some());
-        validate_first_turn_force_confirmation(&node_run, requires_verdict)?;
+        let checklist_enabled =
+            checklist_enabled(config.and_then(|config| config.completion.as_ref()));
+        validate_first_turn_force_confirmation(&node_run, requires_verdict, checklist_enabled)?;
     }
     // `insert` returns false when the node is already being completed, so a second concurrent
     // complete cannot both claim the same awaiting node and prepare against it.
@@ -221,7 +231,7 @@ pub(crate) fn claim_node_for_completion(
 
 /// Loads the effective graph for an attempt, preferring an applied debug revision over the
 /// frozen run snapshot graph.
-fn effective_graph_for_attempt(
+pub(in crate::workflow::run) fn effective_graph_for_attempt(
     repository: &SqliteWorkflowRunEngineRepository,
     run_id: &WorkflowRunId,
     attempt: &WorkflowNodeRunId,
@@ -247,34 +257,6 @@ fn completion_is_fenced(
         .debug_dispatch_fence(run_id)
         .map_err(repository_error)?
         .is_some_and(|fence| fence.affected_attempts.contains(attempt)))
-}
-
-/// Rejects a combined first-turn confirmation and force before the node is claimed.
-///
-/// The combination is only meaningful for an `agent` policy node whose opening turn is still
-/// unconfirmed. Without a signal, force covers the signal gate. An interactive verdict-enabled
-/// node with a signal is admitted to prepare, where live verdict expiry can be decided.
-fn validate_first_turn_force_confirmation(
-    node_run: &ora_domain::WorkflowNodeRun,
-    requires_verdict: bool,
-) -> Result<(), BackendError> {
-    let meta = CompletionMeta::from_payload(node_run.payload.as_deref());
-    let snapshot = parse_completion_snapshot(node_run.payload.as_deref());
-    let has_unconfirmed = snapshot.as_ref().is_some_and(|snapshot| {
-        snapshot
-            .blockers
-            .iter()
-            .any(|blocker| blocker.kind == CompletionBlockerKind::TurnUnconfirmed)
-    });
-    if meta.policy != CompletionPolicy::Agent
-        || !has_unconfirmed
-        || (meta.agent_signal.is_some() && !requires_verdict)
-    {
-        return Err(completion_rejected(PublicError::InvalidRequest(
-            EmptyErrorParams {},
-        )));
-    }
-    Ok(())
 }
 
 /// Re-validates under the per-run gate that the run is still `Running` and the node still
@@ -445,6 +427,7 @@ pub(crate) fn prepare_completion(
     // whether the baseline can actually attribute changes.
     let baseline_available = worktree_baseline_available(baselines_root, &node_run.id);
     let completion = agent_config.and_then(|config| config.completion.as_ref());
+    let checklist_enabled = checklist_enabled(completion);
     let (history, derived) = match node_run.session_id.as_ref() {
         Some(session_id) => {
             let history = read_session_history(sessions_root, session_id.as_ref())
@@ -509,15 +492,35 @@ pub(crate) fn prepare_completion(
         &node_run.id,
         baselines_root,
         worktree_root,
-        requires_verdict,
+        requires_verdict && !checklist_enabled,
     );
+    let snapshot_for_turn = settle_snapshot(&repository, &node_run.id, stored.as_ref(), derived);
+    // Checklist evaluation is a live completion gate like static files: its blockers and
+    // undecidable-path warnings are computed here and never written into the completion snapshot.
+    let checklist_gate = evaluate_live_checklist(
+        &repository,
+        &node_run.id,
+        node_run.payload.as_deref(),
+        completion,
+        checklist_enabled,
+        baselines_root,
+        worktree_root,
+        requires_verdict,
+        snapshot_for_turn.turn_key,
+    );
+    let mut extra_warnings = file_check.warnings.clone();
+    for warning in &checklist_gate.eval.warnings {
+        if !extra_warnings.iter().any(|existing| existing == warning) {
+            extra_warnings.push(warning.clone());
+        }
+    }
     let snapshot = persist_file_warnings(
         &repository,
         &node_run.id,
-        settle_snapshot(&repository, &node_run.id, stored.as_ref(), derived),
+        snapshot_for_turn,
         completion,
         baseline_available,
-        &file_check.warnings,
+        &extra_warnings,
     );
     let stop_reason = snapshot.stop_reason.clone();
     // A forced completion without a settled turn takes the last assistant reply as its output and
@@ -533,8 +536,15 @@ pub(crate) fn prepare_completion(
     let mut effective_blockers =
         snapshot.live_output_blockers(retry_blocker, output_contract, raw_output.as_deref());
 
-    // File blockers join the same list as the turn and output-contract checks.
+    // File blockers join the same list as the turn and output-contract checks; runtime checklist
+    // blockers follow static files so their source stays distinguishable in audit and UI.
     effective_blockers.extend(file_check.blockers);
+    effective_blockers.extend(checklist_gate.eval.blockers.iter().cloned());
+    let declared_file_digests = if checklist_enabled {
+        checklist_gate.eval.declared_digests.clone()
+    } else {
+        file_check.declared_file_digests
+    };
     // The agent signal gate only applies to an otherwise normally settled turn. Precise stop or
     // output blockers describe the turn itself; a signal cannot change their outcome.
     let mut agent_confirmed = false;
@@ -595,7 +605,7 @@ pub(crate) fn prepare_completion(
             && let Some(kind) = interactive_verdict_blocker(
                 node_run.payload.as_deref(),
                 &snapshot,
-                file_check.declared_file_digests.as_ref(),
+                declared_file_digests.as_ref(),
             )
         {
             effective_blockers.push(CompletionBlocker::new(kind));
@@ -624,11 +634,12 @@ pub(crate) fn prepare_completion(
         let had_unconfirmed = effective_blockers
             .iter()
             .any(|blocker| blocker.kind == CompletionBlockerKind::TurnUnconfirmed);
-        let signaled_without_verdict_blocker = signal_matches
-            && !unfulfilled
-                .iter()
-                .any(|blocker| blocker.kind.is_task_verdict());
-        if !had_unconfirmed || unfulfilled.is_empty() || signaled_without_verdict_blocker {
+        if force_initial_combination_invalid(
+            checklist_enabled,
+            had_unconfirmed,
+            &unfulfilled,
+            signal_matches,
+        ) {
             return Err(completion_rejected(PublicError::InvalidRequest(
                 EmptyErrorParams {},
             )));
@@ -695,12 +706,15 @@ pub(crate) fn prepare_completion(
         structured_output,
         stop_reason,
         session_id: node_run.session_id,
-        payload_patch: with_parked_handoff(
-            completion_payload_patch(
-                &snapshot,
-                forced.then(|| forced_completion_audit(&snapshot, &unfulfilled)),
+        payload_patch: merge_observation_patch(
+            with_parked_handoff(
+                completion_payload_patch(
+                    &snapshot,
+                    forced.then(|| forced_completion_audit(&snapshot, &unfulfilled)),
+                ),
+                node_run.payload.as_deref(),
             ),
-            node_run.payload.as_deref(),
+            checklist_gate.observation_patch,
         ),
         completion: completion.cloned(),
         confirmation,
@@ -754,63 +768,6 @@ fn completion_payload_patch(
     (!patch.is_empty()).then_some(serde_json::Value::Object(patch))
 }
 
-/// Maps one persisted blocker onto the contract shape carried by the rejection.
-fn to_contract_blocker(blocker: &CompletionBlocker) -> WorkflowNodeCompletionBlocker {
-    let kind = match blocker.kind {
-        CompletionBlockerKind::TurnStopped => WorkflowNodeCompletionBlockerKind::TurnStopped,
-        CompletionBlockerKind::TurnTruncated => WorkflowNodeCompletionBlockerKind::TurnTruncated,
-        CompletionBlockerKind::TurnRefused => WorkflowNodeCompletionBlockerKind::TurnRefused,
-        CompletionBlockerKind::TurnUnknown => WorkflowNodeCompletionBlockerKind::TurnUnknown,
-        CompletionBlockerKind::TurnUnconfirmed => {
-            WorkflowNodeCompletionBlockerKind::TurnUnconfirmed
-        }
-        CompletionBlockerKind::AgentSignalPending => {
-            WorkflowNodeCompletionBlockerKind::AgentSignalPending
-        }
-        CompletionBlockerKind::AgentConfirmationPending => {
-            WorkflowNodeCompletionBlockerKind::AgentConfirmationPending
-        }
-        CompletionBlockerKind::StructuredInvalid => {
-            WorkflowNodeCompletionBlockerKind::StructuredInvalid
-        }
-        CompletionBlockerKind::OutputMissing => WorkflowNodeCompletionBlockerKind::OutputMissing,
-        CompletionBlockerKind::FileMissing => WorkflowNodeCompletionBlockerKind::FileMissing,
-        CompletionBlockerKind::FileUnchanged => WorkflowNodeCompletionBlockerKind::FileUnchanged,
-        CompletionBlockerKind::TaskVerdictFailed => {
-            WorkflowNodeCompletionBlockerKind::TaskVerdictFailed
-        }
-        CompletionBlockerKind::TaskVerdictMissing => {
-            WorkflowNodeCompletionBlockerKind::TaskVerdictMissing
-        }
-        CompletionBlockerKind::TaskVerdictExpired => {
-            WorkflowNodeCompletionBlockerKind::TaskVerdictExpired
-        }
-    };
-    WorkflowNodeCompletionBlocker {
-        kind,
-        message: blocker
-            .params
-            .get("message")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string),
-        params: blocker
-            .params
-            .get("path")
-            .and_then(serde_json::Value::as_str)
-            .map(|path| WorkflowNodeCompletionBlockerParams {
-                path: Some(path.to_string()),
-            }),
-    }
-}
-
-/// Maps one persisted turn key onto the contract shape carried by a conflict.
-fn to_contract_turn_key(key: super::super::completion_snapshot::TurnKey) -> WorkflowNodeTurnKey {
-    WorkflowNodeTurnKey {
-        user_seq: key.user_seq,
-        ended_seq: key.ended_seq,
-    }
-}
-
 /// Maps a workflow engine repository failure onto the public backend error.
 fn repository_error(source: ora_application::RepositoryError) -> BackendError {
     BackendError::from(ApplicationError::WorkflowRunRepository { source })
@@ -830,7 +787,7 @@ fn incomplete(node_id: &str, blockers: &[CompletionBlocker]) -> BackendError {
 }
 
 /// Rejects a completion whose snapshot no longer supports it, without exposing history details.
-pub(super) fn completion_rejected(public: PublicError) -> BackendError {
+pub(crate) fn completion_rejected(public: PublicError) -> BackendError {
     BackendError::new(
         ErrorClassification::Conflict,
         public,

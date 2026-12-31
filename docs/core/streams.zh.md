@@ -6,7 +6,13 @@
 
 ## 流的生命周期
 
-流使用共享的 `stream_contract` 命令，通过 Tauri Channel 按顺序转发 `data`、`error` 和 `end` 帧。私有的 call id 让 `AbortSignal` 只取消这一条流，另一个 request id 则为日志关联整条流。
+流使用共享的 `stream_contract` 命令，通过 Tauri Channel 按顺序转发 `data`、`batch`、`error` 和 `end` 帧。高吞吐突发时，转发任务会把已就绪的事件贪心合批为 `batch` 帧（每帧最多 64 条事件且不超过 256 KiB，单条超大事件独立发送），同时不对低速率实时流引入额外延迟。
+
+`loadSession`、`watchAppEvents` 和 `promptSession` 的初始发送信用各为 512 条事件。前端消费后通过 `ack_contract_stream` 补充信用。确认调用失败时，前端处理完已收到的帧后报告错误。
+
+WebView 暂停期间，`promptSession` 仍可从 actor 读取输出并暂存到内存队列，恢复后按顺序和信用窗口发送。积压按实际字节计费，每流最多 16 MiB，进程总计 64 MiB；帧送达后归还预算。容量耗尽时，先清理事件源，随后在已保留的帧之后报告错误。显式取消时，先丢弃尚未送达的帧，再确认清理完成。
+
+原生 Project 和 Workspace 监听器直接转发防抖后的文件变更。私有的 call id 让 `AbortSignal` 只取消这一条流，另一个 request id 则关联这条流的日志。
 
 流注册表（`apps/desktop/src-tauri/src/stream_registry.rs`）在领域启动之前认领 call id，并保留到拥有它的注册被丢弃为止；取消是通知所有者，而不是释放这个 id。已经在进行的启动会被允许完成，因为放弃任意的领域工作可能让 actor 的副作用失去归属；取消之后才创建出来的资源会立即丢弃。前端即使在启动尚未完成时也会发出取消，并在启动完成后再做一次清理。应用退出时取消所有正在启动或运行的注册，并拒绝新的注册。领域模块只提供事件源，从不重复实现转发或请求完成。
 

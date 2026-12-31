@@ -19,6 +19,8 @@ enum Script {
     RefuseReplacement,
     /// Rejects the prompt as a stale session and answers the replacement only when released.
     HoldReplacement,
+    /// Fill the owner's output with plans, which do not prevent a stale-session rebuild.
+    FullAtReplacement,
 }
 
 /// A provider following `script`.
@@ -69,13 +71,31 @@ async fn scripted_agent(
                 released.notified().await;
                 json!({"id":std::mem::take(&mut held), "result":PromptResponse::new(StopReason::Cancelled)})
             }
-            (Script::RefuseReplacement | Script::HoldReplacement, Some("session/prompt")) => {
+            (
+                Script::RefuseReplacement | Script::HoldReplacement | Script::FullAtReplacement,
+                Some("session/prompt"),
+            ) => {
+                if matches!(script, Script::FullAtReplacement) {
+                    // Options, TurnStarted and PromptAccepted already occupy three slots.
+                    for _ in 3..crate::CONTRACT_QUEUE_CAPACITY {
+                        let plan = json!({"jsonrpc":"2.0","method":"session/update","params":{
+                            "sessionId":frame["params"]["sessionId"],
+                            "update":{"sessionUpdate":"plan","entries":[]}
+                        }});
+                        write_message(
+                            &mut writer,
+                            &json!({"jsonrpc":"2.0","method":"agent/acp","params":plan}),
+                        )
+                        .await
+                        .unwrap();
+                    }
+                }
                 json!({"id":id, "error":{"code":-32603, "message":"stale session"}})
             }
             (Script::RefuseReplacement, Some("session/new")) => {
                 json!({"id":id, "error":{"code":-32603, "message":"cannot create"}})
             }
-            (Script::HoldReplacement, Some("session/new")) => {
+            (Script::HoldReplacement | Script::FullAtReplacement, Some("session/new")) => {
                 released.notified().await;
                 json!({"id":id, "result":{"sessionId":"replacement"}})
             }
@@ -114,7 +134,9 @@ async fn scripted(script: Script) -> (ReviewDrainFixture, Arc<Notify>) {
                 LiveMcpState::Active(crate::SessionMcpRevision::default()),
             );
         }
-        Script::RefuseReplacement | Script::HoldReplacement => fixture.add_session("restored"),
+        Script::RefuseReplacement | Script::HoldReplacement | Script::FullAtReplacement => {
+            fixture.add_session("restored")
+        }
     }
     (fixture, released)
 }
@@ -252,6 +274,52 @@ fn a_failed_rebuild_records_the_failure_its_owner_is_told() {
         };
         assert_eq!(error.turn_failure(), Some(&failure));
         assert_eq!(turn_records(&fixture), vec![failed(failure)]);
+        fixture.shutdown().await;
+    });
+}
+
+/// A full owner is still listening and must learn why the recorded turn failed.
+#[test]
+fn rebuilt_setup_overflow_reports_one_internal_failure_without_resending() {
+    run_case(async {
+        let (mut fixture, released) = scripted(Script::FullAtReplacement).await;
+        let mut stream = fixture
+            .manager
+            .prompt_session(prompt("restored"))
+            .await
+            .unwrap();
+        for method in ["session/load", "session/prompt", "session/new"] {
+            assert_eq!(fixture.next_frame().await["method"], method);
+        }
+        released.notify_one();
+        // Serialize behind the rebuild without draining any owner output.
+        fixture
+            .manager
+            .stop_session(ora_contracts::StopSessionRequest {
+                session_id: "restored".to_string(),
+            })
+            .await
+            .unwrap();
+        for _ in 0..crate::CONTRACT_QUEUE_CAPACITY {
+            stream.recv().await.expect("admitted prefix").unwrap();
+        }
+        let error = stream
+            .recv()
+            .await
+            .expect("overflow before EOF")
+            .unwrap_err();
+        let internal = TurnFailure {
+            code: TurnFailureCode::Internal,
+            ..unavailable()
+        };
+        assert_eq!(error.turn_failure(), Some(&internal));
+        assert_eq!(error.to_string(), "prompt output queue overflowed");
+        assert_eq!(stream.end_cause(), Some(crate::PromptEndCause::Unknown));
+        assert!(stream.recv().await.is_none());
+        assert_eq!(turn_records(&fixture), vec![failed(internal)]);
+        while let Ok(frame) = fixture.frames.try_recv() {
+            assert_ne!(frame["method"], "session/prompt", "no replacement prompt");
+        }
         fixture.shutdown().await;
     });
 }

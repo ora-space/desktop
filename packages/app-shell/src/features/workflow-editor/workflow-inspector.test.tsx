@@ -18,6 +18,8 @@ import {
 } from "@ora/workflow-mock";
 import { appI18n } from "../../i18n/i18n-instance";
 import { AppI18nProvider } from "../../i18n/i18n";
+import { LocalModelPreview } from "./local-model-preview";
+import { AgentExecutionFields } from "./workflow-agent-execution-fields";
 import { WorkflowInspector } from "./workflow-inspector";
 import { AGENT_REF } from "../../test/agent-identity";
 
@@ -126,6 +128,142 @@ function renderNarrowInspector(): HTMLElement {
 }
 
 describe("WorkflowInspector layout", () => {
+  it("prefers the declared default when changing an explicit Agent without a shared model", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    const user = userEvent.setup();
+    const agentCli = "local/other";
+    const updates: unknown[] = [];
+    render(
+      <AppI18nProvider>
+        <AgentExecutionFields
+          allowAgentRestriction
+          config={{
+            executor: { agentCli: "local/original", modelId: "old" },
+            prompt: "review",
+          }}
+          capabilities={{
+            agentModels: ["first", "preferred"].map((modelId) => ({
+              agentCli,
+              modelId,
+              label: "Other · " + modelId,
+            })),
+          }}
+          agents={[{ agentRef: agentCli, label: "Other", logo: null }]}
+          cliStatus={{
+            [agentCli]: {
+              isLoading: false,
+              isError: false,
+              defaultId: "preferred",
+            },
+          }}
+          variableCatalog={[]}
+          onChange={(patch) => {
+            if (patch.executor) updates.push(patch.executor);
+          }}
+        />
+      </AppI18nProvider>,
+    );
+    await user.click(screen.getByLabelText("Agent 模型"));
+    await user.click(await screen.findByRole("option", { name: "Other" }));
+    expect(updates).toEqual([{ agentCli, modelId: "preferred" }]);
+  });
+  it.each(["", "@auto"])(
+    "only saves a repaired executor after choosing a model (%s)",
+    async (modelId) => {
+      await appI18n.changeLanguage("zh-CN");
+      const updates: unknown[] = [];
+      const user = userEvent.setup();
+      const agentCli = "local/other";
+      const agentModels = ["first", "second"].map((id) => ({
+        agentCli,
+        modelId: id,
+        label: "Other · " + id,
+      }));
+      render(
+        <AppI18nProvider>
+          <AgentExecutionFields
+            allowAgentRestriction
+            config={{
+              executor: { agentCli: "local/original", modelId },
+              prompt: "",
+            }}
+            capabilities={{ agentModels }}
+            agents={[{ agentRef: agentCli, label: "Other", logo: null }]}
+            variableCatalog={[]}
+            onChange={(patch) => {
+              if (patch.executor) updates.push(patch);
+            }}
+          />
+        </AppI18nProvider>,
+      );
+      const browse = async () => {
+        await user.click(screen.getByLabelText("Agent 模型"));
+        await user.click(await screen.findByRole("option", { name: "Other" }));
+      };
+      await browse();
+      await user.keyboard("{Escape}");
+      expect(updates).toEqual([]);
+      await browse();
+      await user.click(await screen.findByRole("option", { name: "second" }));
+      expect(updates).toEqual([{ executor: { agentCli, modelId: "second" } }]);
+    },
+  );
+  it("keeps the original executor when restricting an agent with a local preview", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    const node = createAgentNode();
+    const updates: unknown[] = [];
+    render(
+      <AppI18nProvider>
+        <LocalModelPreview.Provider
+          value={() => ({ agentCli: "other", modelId: "new", label: "Other" })}
+        >
+          <WorkflowInspector
+            variableCatalog={[]}
+            node={node}
+            capabilities={createMockWorkflowCapabilities("zh-CN", [])}
+            onUpdate={(patch) => updates.push(patch)}
+            onDelete={() => undefined}
+            onCloseNode={() => undefined}
+          />
+        </LocalModelPreview.Provider>
+      </AppI18nProvider>,
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("switch", { name: /仅限原 Agent/ }));
+    expect(updates.at(-1)).toMatchObject({
+      data: {
+        agentConfig: {
+          executor: { ...node.data.agentConfig?.executor, onlyAgent: true },
+        },
+      },
+    });
+  });
+
+  it("never offers an automatic executor for an empty catalog", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    const user = userEvent.setup();
+    const updates: unknown[] = [];
+    render(
+      <AppI18nProvider>
+        <WorkflowInspector
+          variableCatalog={[]}
+          node={createAgentNode()}
+          capabilities={createMockWorkflowCapabilities("zh-CN", [])}
+          onUpdate={(patch) => updates.push(patch)}
+          onDelete={() => undefined}
+          onCloseNode={() => undefined}
+        />
+      </AppI18nProvider>,
+    );
+    await user.click(screen.getByRole("switch", { name: "仅限此 Agent" }));
+    expect(updates.at(-1)).toMatchObject({
+      data: { agentConfig: { executor: { onlyAgent: true } } },
+    });
+    await user.click(screen.getByLabelText("Agent 模型"));
+    expect(screen.queryByRole("option", { name: /自动/ })).toBeNull();
+    expect(JSON.stringify(updates)).not.toContain("@auto");
+  });
+
   it("keeps picker chevrons and skill controls inside a narrow clipped rail", async () => {
     await appI18n.changeLanguage("zh-CN");
     const host = renderNarrowInspector();
@@ -181,7 +319,7 @@ describe("WorkflowInspector layout", () => {
       screen.getByText("允许的 MCP"),
       screen.getByText("交互模式"),
       screen.getByText("结构化输出"),
-      screen.getByText("失败自动重试"),
+      screen.getByText("发送前失败自动重试"),
     ];
     for (let index = 1; index < orderedSections.length; index += 1) {
       expect(
@@ -247,6 +385,168 @@ describe("WorkflowInspector layout", () => {
         name: `移除 ${name} · 本地 · 读取失败`,
       }),
     ).toBeInTheDocument();
+  });
+});
+
+describe("WorkflowInspector Agent model check mark", () => {
+  const opencode = AGENT_REF.opencode;
+  const other = "local/other";
+
+  /** Builds the three-model catalog offered under one Agent CLI. */
+  function offeredModels(agentCli: string, agentName: string) {
+    return ["first", "selected", "third"].map((modelId) => ({
+      agentCli,
+      modelId,
+      label: `${agentName} · ${modelId}`,
+    }));
+  }
+
+  it("marks only the configured Agent model as checked", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    const user = userEvent.setup();
+    const models = offeredModels(opencode, "OpenCode");
+    render(
+      <AppI18nProvider>
+        <WorkflowInspector
+          variableCatalog={[]}
+          node={{
+            ...createAgentNode(),
+            data: {
+              ...createAgentNode().data,
+              agentConfig: {
+                ...createAgentNode().data.agentConfig!,
+                executor: { agentCli: opencode, modelId: "selected" },
+              },
+            },
+          }}
+          capabilities={createMockWorkflowCapabilities("zh-CN", [])}
+          agents={[{ agentRef: opencode, label: "OpenCode", logo: null }]}
+          modelsByCli={new Map([[opencode, models]])}
+          cliStatus={{ [opencode]: { isLoading: false, isError: false } }}
+          onUpdate={() => undefined}
+          onDelete={() => undefined}
+          onCloseNode={() => undefined}
+        />
+      </AppI18nProvider>,
+    );
+
+    await user.click(screen.getByLabelText("Agent 模型"));
+    expect(
+      await screen.findByRole("option", { name: "selected" }),
+    ).toHaveAttribute("data-checked", "true");
+    for (const modelId of ["first", "third"]) {
+      expect(screen.getByRole("option", { name: modelId })).not.toHaveAttribute(
+        "data-checked",
+      );
+    }
+  });
+
+  it("marks the local preview model when its Agent CLI is the one being browsed", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    const user = userEvent.setup();
+    const models = offeredModels(other, "Other");
+    render(
+      <AppI18nProvider>
+        <LocalModelPreview.Provider
+          value={() => ({
+            agentCli: other,
+            modelId: "selected",
+            label: "Other · selected",
+          })}
+        >
+          <WorkflowInspector
+            variableCatalog={[]}
+            node={{
+              ...createAgentNode(),
+              data: {
+                ...createAgentNode().data,
+                agentConfig: {
+                  ...createAgentNode().data.agentConfig!,
+                  executor: { agentCli: "local/original", modelId: "original" },
+                },
+              },
+            }}
+            capabilities={createMockWorkflowCapabilities("zh-CN", [])}
+            agents={[{ agentRef: other, label: "Other", logo: null }]}
+            modelsByCli={new Map([[other, models]])}
+            cliStatus={{ [other]: { isLoading: false, isError: false } }}
+            onUpdate={() => undefined}
+            onDelete={() => undefined}
+            onCloseNode={() => undefined}
+          />
+        </LocalModelPreview.Provider>
+      </AppI18nProvider>,
+    );
+
+    expect(await screen.findByText(/本机自动匹配.*original/)).toBeVisible();
+    await user.click(screen.getByLabelText("Agent 模型"));
+    expect(
+      await screen.findByRole("option", { name: "selected" }),
+    ).toHaveAttribute("data-checked", "true");
+    for (const modelId of ["first", "third"]) {
+      expect(screen.getByRole("option", { name: modelId })).not.toHaveAttribute(
+        "data-checked",
+      );
+    }
+  });
+
+  it("does not mark a local preview model offered by another Agent CLI", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    const user = userEvent.setup();
+    const openCodeModels = offeredModels(opencode, "OpenCode");
+    const otherModels = offeredModels(other, "Other");
+    render(
+      <AppI18nProvider>
+        <LocalModelPreview.Provider
+          value={() => ({
+            agentCli: opencode,
+            modelId: "selected",
+            label: "OpenCode · selected",
+          })}
+        >
+          <WorkflowInspector
+            variableCatalog={[]}
+            node={{
+              ...createAgentNode(),
+              data: {
+                ...createAgentNode().data,
+                agentConfig: {
+                  ...createAgentNode().data.agentConfig!,
+                  executor: { agentCli: other, modelId: "retired" },
+                },
+              },
+            }}
+            capabilities={createMockWorkflowCapabilities("zh-CN", [])}
+            agents={[
+              { agentRef: opencode, label: "OpenCode", logo: null },
+              { agentRef: other, label: "Other", logo: null },
+            ]}
+            modelsByCli={
+              new Map([
+                [opencode, openCodeModels],
+                [other, otherModels],
+              ])
+            }
+            cliStatus={{
+              [opencode]: { isLoading: false, isError: false },
+              [other]: { isLoading: false, isError: false },
+            }}
+            onUpdate={() => undefined}
+            onDelete={() => undefined}
+            onCloseNode={() => undefined}
+          />
+        </LocalModelPreview.Provider>
+      </AppI18nProvider>,
+    );
+
+    expect(await screen.findByText(/本机自动匹配.*retired/)).toBeVisible();
+    await user.click(screen.getByLabelText("Agent 模型"));
+    await screen.findByRole("option", { name: "selected" });
+    for (const modelId of ["first", "selected", "third"]) {
+      expect(screen.getByRole("option", { name: modelId })).not.toHaveAttribute(
+        "data-checked",
+      );
+    }
   });
 });
 

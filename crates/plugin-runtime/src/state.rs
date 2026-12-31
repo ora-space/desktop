@@ -96,8 +96,10 @@ pub(crate) struct RuntimeInner {
     pub status_tx: watch::Sender<RuntimeStatus>,
     /// Flips to `true` once the supervisor confirms the child process tree has fully exited.
     pub exited_tx: watch::Sender<bool>,
-    pub writer_tx: mpsc::Sender<Value>,
+    pub writer_tx: crate::outbound::OrderedSender<Value>,
+    pub settlements: crate::settlement::SettlementSender,
     pub supervisor_tx: mpsc::UnboundedSender<SupervisorCommand>,
+    pub admission: std::sync::Mutex<Option<crate::protocol::Admission>>,
     pub inbound: Mutex<Option<mpsc::UnboundedSender<PluginNotification>>>,
     pub pending: Mutex<PendingRequests>,
     pub next_request_id: AtomicU64,
@@ -119,6 +121,11 @@ pub(crate) async fn fail_runtime(inner: &Arc<RuntimeInner>, reason: String) {
 /// Closes the plugin-originated notification stream so upper layers observe process loss.
 pub(crate) async fn close_inbound(inner: &RuntimeInner) {
     inner.inbound.lock().await.take();
+    inner
+        .admission
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
 }
 
 /// Completes all pending requests with the same terminal runtime failure.

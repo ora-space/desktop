@@ -176,11 +176,23 @@ pub struct InstalledPlugin {
     pub runtime: PluginRuntimeStatus,
 }
 
+/// Relative order of a listing and the installation in the same namespace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export_to = "plugin.ts")]
+pub enum PluginUpdateStatus {
+    NotInstalled,
+    UpdateAvailable,
+    UpToDate,
+    LocalNewer,
+}
+
 /// Describes one marketplace plugin listed by the cached registry index.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "plugin.ts")]
 pub struct AvailablePlugin {
+    pub update_status: PluginUpdateStatus,
     pub id: String,
     pub name: String,
     /// Human-readable display title declared by the manifest; falls back to `name` when a cached
@@ -719,6 +731,7 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     PluginLogo::export(config)?;
     InstalledPlugin::export(config)?;
     PluginHostCompatibility::export(config)?;
+    PluginUpdateStatus::export(config)?;
     AvailablePlugin::export(config)?;
     export_pack_status(config)?;
     export_pack_install(config)?;
@@ -991,6 +1004,7 @@ mod tests {
             serde_json::to_value(ListAvailablePluginsResponse {
                 updated_at: 1_776_244_428,
                 plugins: vec![AvailablePlugin {
+                    update_status: super::PluginUpdateStatus::NotInstalled,
                     id: "official/weather".to_string(),
                     name: "weather".to_string(),
                     title: "Weather".to_string(),
@@ -1013,6 +1027,7 @@ mod tests {
             json!({
                 "updatedAt": 1_776_244_428,
                 "plugins": [{
+                    "updateStatus": "not_installed",
                     "id": "official/weather",
                     "name": "weather",
                     "title": "Weather",

@@ -24,6 +24,29 @@ describe("OverflowText", () => {
     vi.restoreAllMocks();
   });
 
+  it.each(["hover", "focus"])(
+    "wraps unbroken URL segments on %s without changing the address",
+    async (action) => {
+      const url =
+        "https://ora-ui-test.invalid/" +
+        "abcdefghijklmnopqrstuvwxyz0123456789".repeat(4) +
+        "/verify-end.git";
+      setAllWidths(1400, 300);
+      const user = userEvent.setup();
+      render(
+        <TooltipProvider>
+          <OverflowText text={url} keyboardReachable />
+        </TooltipProvider>,
+      );
+      if (action === "hover") await user.hover(screen.getByText(url));
+      else await user.tab();
+      const tooltip = await screen.findByRole("tooltip");
+      expect(tooltip.textContent).toBe(url);
+      // jsdom cannot measure line wrapping. The flex popup needs breaks inside long path segments.
+      expect(tooltip).toHaveClass("wrap-anywhere");
+    },
+  );
+
   it("reveals the full text on hover once it is cut off", async () => {
     const user = userEvent.setup();
     render(

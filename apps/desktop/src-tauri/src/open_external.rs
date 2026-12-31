@@ -91,15 +91,21 @@ fn open_external_url_os_error(
 /// in-process skips that.
 #[cfg(target_os = "windows")]
 pub(crate) fn open_external_url_blocking(url: &str) -> Result<(), BackendError> {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-    use std::ptr;
-
     if !is_browser_url(url) {
         return Err(open_external_url_scheme_error(std::io::Error::other(
             "URL scheme is not allowed",
         )));
     }
+
+    open_registered_target(url).map_err(open_external_url_os_error)
+}
+
+/// Only for validated web URLs or local documents approved by the host.
+#[cfg(windows)]
+pub(super) fn open_registered_target(target: &str) -> std::io::Result<()> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
 
     #[link(name = "shell32")]
     unsafe extern "system" {
@@ -115,10 +121,10 @@ pub(crate) fn open_external_url_blocking(url: &str) -> Result<(), BackendError> 
 
     const SW_SHOWNORMAL: i32 = 1;
     let operation: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
-    let file: Vec<u16> = OsStr::new(url).encode_wide().chain(Some(0)).collect();
+    let file: Vec<u16> = OsStr::new(target).encode_wide().chain(Some(0)).collect();
     // SAFETY: `operation` and `file` are live null-terminated UTF-16 buffers for
     // the duration of this call; hwnd/params/dir are optional per ShellExecuteW.
-    // The call returns after handing the URL to the registered handler; values
+    // The call returns after handing the target to the registered handler; values
     // 0..=32 are documented error codes rather than a real HINSTANCE.
     let result = unsafe {
         ShellExecuteW(
@@ -131,9 +137,9 @@ pub(crate) fn open_external_url_blocking(url: &str) -> Result<(), BackendError> 
         )
     };
     if result <= 32 {
-        return Err(open_external_url_os_error(std::io::Error::other(format!(
+        return Err(std::io::Error::other(format!(
             "ShellExecuteW failed with code {result}"
-        ))));
+        )));
     }
     Ok(())
 }

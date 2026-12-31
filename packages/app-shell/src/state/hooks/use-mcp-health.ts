@@ -1,5 +1,10 @@
 import type { McpHealthEntry } from "@ora/contracts";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  hashKey,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useContractsClient } from "../../contracts-client-context";
 import { invalidateMcpHealth, mcpHealthKeys } from "../data/mcp-health";
 
@@ -37,16 +42,15 @@ export function useProbeMcpHealth(pluginId: string, cwd: string | null) {
     mutationFn: () => client.plugin.probeMcpHealth({ pluginId, cwd }),
     onSuccess: (response) => {
       const entry: McpHealthEntry = response.entry;
+      // A configuration save can replace the identity while this probe is in flight.
+      const identity = hashKey([entry.identity]);
       queryClient.setQueryData(
         mcpHealthKeys.view(cwd),
         (previous: McpHealthEntry[] | undefined) =>
           previous === undefined
             ? previous
             : previous.map((candidate) =>
-                candidate.identity.pluginId === entry.identity.pluginId &&
-                candidate.identity.cwd === entry.identity.cwd
-                  ? entry
-                  : candidate,
+                hashKey([candidate.identity]) === identity ? entry : candidate,
               ),
       );
       return invalidateMcpHealth(queryClient);

@@ -12,6 +12,12 @@ export type AppEvent =
   | { "type": "agent_models_invalidated"; agent_ref: string }
   | { "type": "mcp_health_changed"; plugin_id: string }
   | { "type": "workflow_run_invalidated"; run_id: string }
+  | {
+    "type": "workflow_model_switched";
+    run_id: string;
+    agent_ref: string;
+    model_id: string;
+  }
   | { "type": "scheduled_task" } & ScheduledTaskEvent
   | { "type": "attention_required" } & AttentionFact;
 

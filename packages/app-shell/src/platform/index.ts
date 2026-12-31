@@ -20,6 +20,7 @@ export {
   type ManualUpdateReason,
   type LocationTarget,
   type PathSelectionKind,
+  type NativeChatDrop,
   type OsDroppedTextFile,
   type PlatformAdapter,
   type SaveTextFileOptions,

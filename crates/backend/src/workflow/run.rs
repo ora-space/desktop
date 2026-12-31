@@ -5,6 +5,7 @@ mod admission;
 mod aggregator_persistence_tests;
 mod api;
 pub(crate) mod attention;
+mod auto_accept;
 mod checkpoint;
 mod completion_snapshot;
 #[cfg(test)]

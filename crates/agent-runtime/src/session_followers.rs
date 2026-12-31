@@ -5,9 +5,11 @@ use agent_client_protocol_schema::v1::{SessionUpdate, StopReason};
 use ora_contracts::{LoadSessionEvent, ToolCallTiming};
 use ora_history::{AssembledRecord, read_session_history_up_to};
 use ora_logging::ora_warn;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::io;
 use std::path::{Path, PathBuf};
-use tokio::sync::mpsc;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 
 /// Extends a loaded session conversation with the updates from its active prompt.
 ///
@@ -16,6 +18,7 @@ use tokio::sync::mpsc;
 /// turn, matching the behavior of reopening any ordinary running conversation.
 pub(super) struct SessionFollowers {
     followers: HashMap<u64, SessionFollower>,
+    shared_budget: Arc<Semaphore>,
 }
 
 /// Keeps delivery and cleanup confirmation owned by the same relay task.
@@ -25,19 +28,127 @@ pub(super) struct FollowerOutput {
 }
 
 struct SessionFollower {
-    events: mpsc::Sender<Result<LoadSessionEvent, RuntimeError>>,
-    overflow: mpsc::UnboundedSender<()>,
+    queue: Arc<FollowerQueue>,
+    budget: Arc<Semaphore>,
     worker: tokio::task::JoinHandle<()>,
 }
 
-/// Separates live fan-out from the contract queue that may still contain the recorded history.
-const FOLLOWER_QUEUE_CAPACITY: usize = 256;
+/// The per-view and process budgets cover live updates until the contract queue reserves a slot.
+const FOLLOWER_BYTES: usize = 16 * 1024 * 1024;
+const ALL_FOLLOWERS_BYTES: usize = 64 * 1024 * 1024;
+static SHARED_BUDGET: OnceLock<Arc<Semaphore>> = OnceLock::new();
+
+struct PendingUpdate {
+    event: Arc<LoadSessionEvent>,
+    charges: (OwnedSemaphorePermit, OwnedSemaphorePermit),
+}
+
+enum FollowerEvent {
+    Update(Arc<LoadSessionEvent>),
+    End(FollowerEnd),
+}
+
+enum FollowerEnd {
+    Turn(StopReason, Box<Result<LoadSessionEvent, RuntimeError>>),
+    Overflow,
+    Closed,
+}
+
+/// Shares pending output and its terminal state between the actor and the single relay.
+#[derive(Default)]
+struct FollowerQueue {
+    state: Mutex<FollowerQueueState>,
+    ready: Notify,
+}
+
+#[derive(Default)]
+struct FollowerQueueState {
+    pending: VecDeque<PendingUpdate>,
+    end: Option<FollowerEnd>,
+}
+
+impl FollowerQueue {
+    /// Keeps all queue transitions short and free of async work.
+    fn state(&self) -> MutexGuard<'_, FollowerQueueState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Appends a charged update unless the follower has already stopped.
+    fn push(&self, update: PendingUpdate) -> bool {
+        let mut state = self.state();
+        if state.end.is_some() {
+            return false;
+        }
+        state.pending.push_back(update);
+        self.ready.notify_one();
+        true
+    }
+
+    /// Seals the queue while preserving all previously accepted updates.
+    fn finish(&self, stop: StopReason, result: Result<LoadSessionEvent, RuntimeError>) {
+        let mut state = self.state();
+        if state.end.is_none() {
+            state.end = Some(FollowerEnd::Turn(stop, Box::new(result)));
+            self.ready.notify_one();
+        }
+    }
+
+    /// Discards the live backlog and returns its charges synchronously before notifying the relay.
+    fn discard(&self, end: FollowerEnd) {
+        let discarded = {
+            let mut state = self.state();
+            state.end = Some(end);
+            std::mem::take(&mut state.pending)
+        };
+        drop(discarded);
+        self.ready.notify_one();
+    }
+
+    /// Transfers an update after downstream reserves space, or observes the sealed terminal.
+    async fn next(&self) -> FollowerEvent {
+        loop {
+            {
+                let mut state = self.state();
+                if let Some(PendingUpdate { event, charges }) = state.pending.pop_front() {
+                    drop(charges);
+                    if state.pending.is_empty() {
+                        state.pending = VecDeque::new();
+                    }
+                    return FollowerEvent::Update(event);
+                }
+                if let Some(end) = state.end.take() {
+                    state.end = Some(FollowerEnd::Closed);
+                    return FollowerEvent::End(end);
+                }
+            }
+            // There is a single relay, so notify_one retains a permit if it has yet to wait.
+            self.ready.notified().await;
+        }
+    }
+}
+
+/// Measures live payloads without allocating an encoded copy or round-tripping their values.
+struct UpdateSize(usize);
+
+impl io::Write for UpdateSize {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 impl SessionFollowers {
     /// Creates an empty follower set for one prompt operation.
     pub(super) fn new() -> Self {
         Self {
             followers: HashMap::new(),
+            shared_budget: SHARED_BUDGET
+                .get_or_init(|| Arc::new(Semaphore::new(ALL_FOLLOWERS_BYTES)))
+                .clone(),
         }
     }
 
@@ -62,69 +173,34 @@ impl SessionFollowers {
             events: contract_sender,
             completion,
         } = output;
-        let (events, mut event_receiver) = mpsc::channel(FOLLOWER_QUEUE_CAPACITY);
-        // Overflow travels independently from the bounded event queue so a slow view receives an
-        // explicit failure instead of an ambiguous end-of-stream after it falls behind.
-        let (overflow, mut overflow_receiver) = mpsc::unbounded_channel();
+        let queue = Arc::new(FollowerQueue::default());
+        let relay_queue = queue.clone();
         let worker = tokio::spawn(async move {
-            async {
-                if !send_replay_prefix(
-                    &contract_sender,
-                    &sessions_root,
-                    &session_id,
-                    cutoff,
-                    pending,
-                )
-                .await
-                {
-                    return;
-                }
-                if contract_sender
+            if send_replay_prefix(
+                &contract_sender,
+                &sessions_root,
+                &session_id,
+                cutoff,
+                pending,
+            )
+            .await
+                && contract_sender
                     .send(Ok(LoadSessionEvent::TurnStarted {
                         turn_id: active_turn_id,
                     }))
                     .await
-                    .is_err()
-                {
-                    return;
-                }
-                let mut overflow_open = true;
-                loop {
-                    tokio::select! {
-                        // Both senders close on drop. A pending overflow must win over event EOF.
-                        biased;
-                        signal = overflow_receiver.recv(), if overflow_open => {
-                            match signal {
-                                Some(()) => {
-                                    let _ = contract_sender
-                                        .send(Err(session_event_overflow(
-                                            "session load follower fell behind the active prompt",
-                                        )))
-                                        .await;
-                                    break;
-                                }
-                                None => overflow_open = false,
-                            }
-                        }
-                        event = event_receiver.recv() => {
-                            let Some(event) = event else {
-                                break;
-                            };
-                            if contract_sender.send(event).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
+                    .is_ok()
+            {
+                send_live_events(&contract_sender, &relay_queue).await;
             }
-            .await;
+            relay_queue.discard(FollowerEnd::Closed);
             let _ = completion.send(Ok(()));
         });
         self.followers.insert(
             operation_id,
             SessionFollower {
-                events,
-                overflow,
+                queue,
+                budget: Arc::new(Semaphore::new(FOLLOWER_BYTES)),
                 worker,
             },
         );
@@ -133,7 +209,11 @@ impl SessionFollowers {
     /// Detaches a closed view without affecting the prompt that owns the turn.
     #[cfg(test)]
     pub(super) fn remove(&mut self, operation_id: u64) -> bool {
-        self.followers.remove(&operation_id).is_some()
+        let Some(follower) = self.followers.remove(&operation_id) else {
+            return false;
+        };
+        follower.queue.discard(FollowerEnd::Closed);
+        true
     }
 
     /// Identifies a follower before transferring its worker into asynchronous cleanup.
@@ -146,16 +226,12 @@ impl SessionFollowers {
         &mut self,
         operation_id: u64,
     ) -> impl std::future::Future<Output = Result<(), RuntimeError>> + Send + 'static {
-        let follower = self.followers.remove(&operation_id);
+        let worker = self.followers.remove(&operation_id).map(|follower| {
+            follower.queue.discard(FollowerEnd::Closed);
+            follower.worker
+        });
         async move {
-            if let Some(SessionFollower {
-                events,
-                overflow,
-                worker,
-            }) = follower
-            {
-                drop(events);
-                drop(overflow);
+            if let Some(worker) = worker {
                 worker.await.map_err(|error| {
                     RuntimeError::internal("load follower cleanup failed", error)
                 })?;
@@ -166,20 +242,36 @@ impl SessionFollowers {
 
     /// Mirrors one provider update to every view that still has the session open.
     pub(super) fn send_update(&mut self, update: &SessionUpdate, timing: Option<ToolCallTiming>) {
+        if self.followers.is_empty() {
+            return;
+        }
+        let event = Arc::new(LoadSessionEvent::SessionUpdate {
+            update: update.clone(),
+            recorded_at: None,
+            tool_timing: timing,
+            seq: None,
+        });
+        let mut size = UpdateSize(
+            std::mem::size_of::<PendingUpdate>() + std::mem::size_of::<LoadSessionEvent>(),
+        );
+        let charge = serde_json::to_writer(&mut size, event.as_ref())
+            .ok()
+            .and_then(|()| u32::try_from(size.0).ok());
         self.followers.retain(|_, follower| {
-            let event = LoadSessionEvent::SessionUpdate {
-                update: update.clone(),
-                recorded_at: None,
-                tool_timing: timing.clone(),
-            };
-            match follower.events.try_send(Ok(event)) {
-                Ok(()) => true,
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    let _ = follower.overflow.send(());
-                    false
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => false,
+            if follower.worker.is_finished() {
+                return false;
             }
+            if let Some(charge) = charge
+                && let Ok(view) = follower.budget.clone().try_acquire_many_owned(charge)
+                && let Ok(shared) = self.shared_budget.clone().try_acquire_many_owned(charge)
+            {
+                return follower.queue.push(PendingUpdate {
+                    event: event.clone(),
+                    charges: (view, shared),
+                });
+            }
+            follower.queue.discard(FollowerEnd::Overflow);
+            false
         });
     }
 
@@ -195,17 +287,7 @@ impl SessionFollowers {
         result: Result<LoadSessionEvent, RuntimeError>,
     ) {
         for follower in std::mem::take(&mut self.followers).into_values() {
-            let result = result.clone();
-            tokio::spawn(async move {
-                if follower
-                    .events
-                    .send(Ok(LoadSessionEvent::turn_ended(stop_reason)))
-                    .await
-                    .is_ok()
-                {
-                    let _ = follower.events.send(result).await;
-                }
-            });
+            follower.queue.finish(stop_reason, result.clone());
         }
     }
 }
@@ -224,20 +306,36 @@ impl Drop for SessionFollowers {
             follower_count = self.followers.len(),
             "closing prompt followers without an explicit finish"
         );
-        for follower in std::mem::take(&mut self.followers).into_values() {
-            match follower.events.try_reserve_many(2) {
-                Ok(mut permits) => {
-                    if let Some(permit) = permits.next() {
-                        permit.send(Ok(LoadSessionEvent::turn_ended(StopReason::Cancelled)));
-                    }
-                    if let Some(permit) = permits.next() {
-                        permit.send(Ok(LoadSessionEvent::Completed));
-                    }
-                }
-                Err(_) => {
-                    let _ = follower.overflow.send(());
-                }
+        self.finish(StopReason::Cancelled);
+    }
+}
+
+/// Reserves downstream capacity before taking an item so evicted bytes remain reclaimable.
+async fn send_live_events(
+    output: &mpsc::Sender<Result<LoadSessionEvent, RuntimeError>>,
+    queue: &FollowerQueue,
+) {
+    while let Ok(permit) = output.reserve().await {
+        let event = tokio::select! {
+            () = output.closed() => return,
+            event = queue.next() => event,
+        };
+        match event {
+            FollowerEvent::Update(update) => {
+                permit.send(Ok(Arc::unwrap_or_clone(update)));
             }
+            FollowerEvent::End(FollowerEnd::Turn(stop, result)) => {
+                permit.send(Ok(LoadSessionEvent::turn_ended(stop)));
+                let _ = output.send(*result).await;
+                return;
+            }
+            FollowerEvent::End(FollowerEnd::Overflow) => {
+                permit.send(Err(session_event_overflow(
+                    "session load follower fell behind the active prompt",
+                )));
+                return;
+            }
+            FollowerEvent::End(FollowerEnd::Closed) => return,
         }
     }
 }
@@ -277,7 +375,7 @@ async fn send_replay_prefix(
 
 #[cfg(test)]
 mod tests {
-    use super::{FOLLOWER_QUEUE_CAPACITY, SessionFollowers};
+    use super::{FOLLOWER_BYTES, SessionFollowers};
     use agent_client_protocol_schema::v1::{SessionUpdate, StopReason};
     use ora_contracts::LoadSessionEvent;
     use pretty_assertions::assert_eq;
@@ -338,18 +436,15 @@ mod tests {
         );
     }
 
-    /// A single free slot cannot represent the complete two-event terminal sequence.
+    /// The terminal pair needs no live budget and cannot be split by its exhaustion.
     #[tokio::test]
-    async fn dropping_with_one_free_slot_reports_overflow_without_a_partial_terminal() {
+    async fn dropping_without_live_budget_delivers_the_complete_terminal() {
         let (sender, mut receiver) = mpsc::channel(2);
         let mut followers = SessionFollowers::new();
         insert_idle(&mut followers, 1, sender);
-        // Holding permits keeps exactly one slot free without depending on relay scheduling.
-        let queue = followers.followers[&1].events.clone();
-        let held = queue.try_reserve_many(FOLLOWER_QUEUE_CAPACITY - 1).unwrap();
+        let budget = followers.followers[&1].budget.clone();
+        let _held = budget.try_acquire_many(FOLLOWER_BYTES as u32).unwrap();
         drop(followers);
-        drop(held);
-        drop(queue);
         assert_eq!(
             receiver.recv().await.unwrap().unwrap(),
             LoadSessionEvent::TurnStarted {
@@ -357,8 +452,12 @@ mod tests {
             }
         );
         assert_eq!(
-            receiver.recv().await.unwrap().unwrap_err().to_string(),
-            "session load follower fell behind the active prompt"
+            receiver.recv().await.unwrap().unwrap(),
+            LoadSessionEvent::turn_ended(StopReason::Cancelled)
+        );
+        assert_eq!(
+            receiver.recv().await.unwrap().unwrap(),
+            LoadSessionEvent::Completed
         );
         assert!(receiver.recv().await.is_none());
     }
@@ -429,8 +528,12 @@ mod tests {
     #[tokio::test]
     async fn reports_follower_queue_overflow_explicitly() {
         let (sender, mut receiver) = mpsc::channel(1);
+        let (healthy_sender, mut healthy) = mpsc::channel(4);
         let mut followers = SessionFollowers::new();
         insert_idle(&mut followers, 1, sender);
+        insert_idle(&mut followers, 2, healthy_sender);
+        let budget = followers.followers[&1].budget.clone();
+        let _held = budget.try_acquire_many(FOLLOWER_BYTES as u32).unwrap();
         let parsed: Result<SessionUpdate, _> = serde_json::from_value(json!({
             "sessionUpdate": "agent_message_chunk",
             "content": { "type": "text", "text": "hello" }
@@ -440,9 +543,19 @@ mod tests {
             Err(error) => panic!("valid session update: {error}"),
         };
 
-        for _ in 0..=FOLLOWER_QUEUE_CAPACITY {
-            followers.send_update(&update, None);
-        }
+        followers.send_update(&update, None);
+        assert!(followers.contains(2));
+        assert_eq!(
+            healthy.recv().await.unwrap().unwrap(),
+            LoadSessionEvent::TurnStarted {
+                turn_id: "turn-1".to_string(),
+            }
+        );
+        assert_eq!(
+            healthy.recv().await.unwrap().unwrap(),
+            LoadSessionEvent::session_update(update)
+        );
+        followers.finish(StopReason::EndTurn);
 
         let terminal_error = tokio::time::timeout(std::time::Duration::from_secs(1), async {
             while let Some(event) = receiver.recv().await {
@@ -460,5 +573,175 @@ mod tests {
                 "session load follower fell behind the active prompt".to_string()
             )),
         );
+    }
+
+    /// Exhaustion returns a blocked view's live bytes to a distinct turn before replay resumes.
+    #[tokio::test]
+    async fn overflow_releases_shared_budget_while_history_is_still_blocked() {
+        let limit = 4096;
+        let shared = std::sync::Arc::new(tokio::sync::Semaphore::new(limit));
+        let mut slow = SessionFollowers::new();
+        slow.shared_budget = shared.clone();
+        let mut other_turn = SessionFollowers::new();
+        other_turn.shared_budget = shared.clone();
+        let (sender, mut receiver) = mpsc::channel(1);
+        // Fill the contract output so the relay cannot even emit its turn boundary yet.
+        sender.try_send(Ok(LoadSessionEvent::Completed)).unwrap();
+        insert_idle(&mut slow, 1, sender);
+        let update = serde_json::from_value(json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": "shared budget" }
+        }))
+        .unwrap();
+        slow.send_update(&update, None);
+        let charge = limit - shared.available_permits();
+        assert!(charge > 0);
+        let held = shared
+            .try_acquire_many(shared.available_permits() as u32)
+            .unwrap();
+        slow.send_update(&update, None);
+        assert!(!slow.contains(1));
+
+        let (other_output, mut other_receiver) = mpsc::channel(3);
+        insert_idle(&mut other_turn, 2, other_output);
+        other_turn.send_update(&update, None);
+        assert!(
+            other_turn.contains(2),
+            "another view must reuse the budget before either relay runs"
+        );
+        other_receiver.recv().await.unwrap().unwrap();
+        assert_eq!(
+            other_receiver.recv().await.unwrap().unwrap(),
+            LoadSessionEvent::session_update(update)
+        );
+        drop(held);
+        assert_eq!(
+            receiver.recv().await.unwrap().unwrap(),
+            LoadSessionEvent::Completed
+        );
+        assert!(matches!(
+            receiver.recv().await.unwrap().unwrap(),
+            LoadSessionEvent::TurnStarted { .. }
+        ));
+        assert!(receiver.recv().await.unwrap().is_err());
+        assert!(receiver.recv().await.is_none());
+        other_turn.finish(StopReason::EndTurn);
+    }
+
+    /// Normal delivery returns both budgets while the turn and its follower are still active.
+    #[tokio::test]
+    async fn delivered_updates_return_both_budgets_before_turn_end() {
+        let limit = 4096;
+        let mut followers = SessionFollowers::new();
+        followers.shared_budget = std::sync::Arc::new(tokio::sync::Semaphore::new(limit));
+        let (output, mut receiver) = mpsc::channel(1);
+        insert_idle(&mut followers, 1, output);
+        let view = followers.followers[&1].budget.clone();
+        let update = serde_json::from_value(json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": "handoff" }
+        }))
+        .unwrap();
+        followers.send_update(&update, None);
+        assert!(followers.shared_budget.available_permits() < limit);
+        assert!(view.available_permits() < FOLLOWER_BYTES);
+        assert_eq!(
+            receiver.recv().await.unwrap().unwrap(),
+            LoadSessionEvent::TurnStarted {
+                turn_id: "turn-1".to_owned(),
+            }
+        );
+        assert_eq!(
+            receiver.recv().await.unwrap().unwrap(),
+            LoadSessionEvent::session_update(update)
+        );
+        assert_eq!(
+            (
+                followers.shared_budget.available_permits(),
+                view.available_permits()
+            ),
+            (limit, FOLLOWER_BYTES)
+        );
+        assert!(followers.contains(1));
+        followers.finish(StopReason::EndTurn);
+    }
+
+    /// A relay blocked by a full contract queue must leave its pending charge reclaimable.
+    #[tokio::test]
+    async fn overflow_refunds_pending_delivery_at_a_full_contract_queue() {
+        let limit = 4096;
+        let mut followers = SessionFollowers::new();
+        let shared = std::sync::Arc::new(tokio::sync::Semaphore::new(limit));
+        followers.shared_budget = shared.clone();
+        let (output, mut receiver) = mpsc::channel(1);
+        insert_idle(&mut followers, 1, output);
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while receiver.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        let update = serde_json::from_value(json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": "blocked by the turn boundary" }
+        }))
+        .unwrap();
+        followers.send_update(&update, None);
+        tokio::task::yield_now().await;
+        let charge = limit - shared.available_permits();
+        assert!(charge > 0);
+        let _held = shared
+            .try_acquire_many(shared.available_permits() as u32)
+            .unwrap();
+        followers.send_update(&update, None);
+        assert!(!followers.contains(1));
+        assert_eq!(shared.available_permits(), charge);
+        assert!(matches!(
+            receiver.recv().await.unwrap().unwrap(),
+            LoadSessionEvent::TurnStarted { .. }
+        ));
+        assert_eq!(
+            receiver
+                .recv()
+                .await
+                .unwrap()
+                .unwrap_err()
+                .public_error()
+                .code(),
+            "internal_error"
+        );
+        assert!(receiver.recv().await.is_none());
+    }
+
+    /// Parks the relay on an empty live queue, then retires its last producer with an overflow.
+    #[tokio::test]
+    async fn overflow_published_concurrently_with_live_eof_is_not_lost() {
+        use std::future::{Future, poll_fn};
+        use std::sync::Arc;
+        use std::task::Poll;
+
+        let producer = Arc::new(super::FollowerQueue::default());
+        let relay_queue = producer.clone();
+        let (output, mut stream) = mpsc::channel(1);
+        {
+            let mut relay = std::pin::pin!(super::send_live_events(&output, &relay_queue));
+            assert!(
+                poll_fn(|context| Poll::Ready(relay.as_mut().poll(context)))
+                    .await
+                    .is_pending()
+            );
+            producer.discard(super::FollowerEnd::Overflow);
+            drop(producer);
+            relay.await;
+        }
+        drop(output);
+        let overflow = stream.recv().await.unwrap().unwrap_err();
+        assert_eq!(
+            overflow.to_string(),
+            "session load follower fell behind the active prompt"
+        );
+        assert!(stream.recv().await.is_none());
     }
 }

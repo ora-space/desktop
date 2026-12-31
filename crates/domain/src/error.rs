@@ -33,6 +33,10 @@ pub enum DomainModelError {
     InvalidSessionStatus(i64),
     #[error("invalid session host capabilities value: {0}")]
     InvalidSessionHostCapabilities(String),
+    #[error("invalid session fork mode value: {0}")]
+    InvalidSessionForkMode(String),
+    #[error("invalid session fork kind value: {0}")]
+    InvalidSessionForkKind(String),
     #[error("invalid agent reference: {0}")]
     InvalidAgentRef(String),
     #[error("invalid session title: {0}")]

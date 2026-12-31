@@ -46,6 +46,20 @@ impl MemorySessionStore {
 impl SessionStore for MemorySessionStore {
     type Error = MissingSession;
 
+    fn accept_version(
+        &self,
+        session: &Session,
+        title: Option<&SessionTitle>,
+    ) -> Result<Session, MissingSession> {
+        self.update(&session.id, |mut row| {
+            row.edit_accepted = Some(true);
+            if row.title.is_none() {
+                row.title = title.cloned();
+            }
+            row
+        })
+    }
+
     fn create_session(&self, session: Session) -> Result<Session, MissingSession> {
         self.rows
             .lock()
@@ -139,19 +153,76 @@ impl SessionStore for MemorySessionStore {
 #[derive(Clone)]
 pub struct NoSessionMcp {
     selection: SessionMcpSelection,
+    #[cfg(test)]
+    on_demand: bool,
+    #[cfg(test)]
+    revisions: Option<(
+        tokio::sync::watch::Receiver<u64>,
+        tokio::sync::watch::Sender<u64>,
+    )>,
 }
 
 impl Default for NoSessionMcp {
     fn default() -> Self {
         Self {
             selection: SessionMcpSelection::Automatic,
+            #[cfg(test)]
+            on_demand: false,
+            #[cfg(test)]
+            revisions: None,
         }
     }
 }
 
+#[cfg(test)]
+impl NoSessionMcp {
+    /// Track the Desktop attachment policy with a revision-specific wire server.
+    pub(crate) fn on_demand(mut self) -> Self {
+        self.on_demand = true;
+        self
+    }
+
+    /// Exercise identity-preserving refresh with independently observable
+    /// Desired and Active generations, keeping the effective server set empty.
+    pub(crate) fn tracked() -> (
+        Self,
+        tokio::sync::watch::Sender<u64>,
+        tokio::sync::watch::Receiver<u64>,
+    ) {
+        let (desired, source) = tokio::sync::watch::channel(0);
+        let (sink, active) = tokio::sync::watch::channel(0);
+        (
+            Self {
+                revisions: Some((source, sink)),
+                ..Self::default()
+            },
+            desired,
+            active,
+        )
+    }
+}
+
 impl SessionSetup for NoSessionMcp {
+    #[cfg(test)]
+    fn preserve_provider_identity(&self) -> bool {
+        self.revisions.is_some() && !self.on_demand
+    }
+
+    #[cfg(test)]
+    fn mcp_loaded(&self, revision: &SessionMcpRevision) {
+        if let Some((_, active)) = &self.revisions {
+            active.send_replace(revision.generation());
+        }
+    }
+
     fn with_selection(&self, selection: SessionMcpSelection) -> Self {
-        Self { selection }
+        Self {
+            selection,
+            #[cfg(test)]
+            revisions: self.revisions.clone(),
+            #[cfg(test)]
+            on_demand: self.on_demand,
+        }
     }
 
     fn selection(&self) -> &SessionMcpSelection {
@@ -159,6 +230,23 @@ impl SessionSetup for NoSessionMcp {
     }
 
     fn desired_mcp_revision(&self) -> Result<SessionMcpRevision, RuntimeError> {
+        #[cfg(test)]
+        if let Some((desired, _)) = &self.revisions {
+            let generation = *desired.borrow();
+            let mut members = Vec::new();
+            if self.on_demand && generation != 0 {
+                use crate::session_setup::{SessionMcpMemberRevision, SessionMcpTransportKind};
+                members.push(SessionMcpMemberRevision {
+                    plugin_id: PluginId::parse("official/tracked").unwrap(),
+                    package_version: semver::Version::new(
+                        /*major*/ 1, /*minor*/ 0, /*patch*/ 0,
+                    ),
+                    configuration_revision: generation,
+                    transport: SessionMcpTransportKind::Stdio,
+                });
+            }
+            return Ok(SessionMcpRevision::for_generation(generation, members));
+        }
         Ok(SessionMcpRevision::default())
     }
 
@@ -167,9 +255,25 @@ impl SessionSetup for NoSessionMcp {
         _cwd: &Path,
         _capabilities: AgentSessionMcpCapabilities,
     ) -> Result<SessionMcpSnapshot, RuntimeError> {
+        #[cfg(test)]
+        if self.on_demand {
+            use agent_client_protocol_schema::v1::{McpServer, McpServerStdio};
+            let revision = self.desired_mcp_revision()?;
+            let servers = revision
+                .members()
+                .iter()
+                .map(|member| {
+                    McpServer::Stdio(McpServerStdio::new(
+                        member.plugin_id.canonical(),
+                        format!("server-{}", member.configuration_revision),
+                    ))
+                })
+                .collect();
+            return Ok(SessionMcpSnapshot::new(servers, revision, Vec::new()));
+        }
         Ok(SessionMcpSnapshot::new(
             Vec::new(),
-            SessionMcpRevision::default(),
+            self.desired_mcp_revision()?,
             Vec::new(),
         ))
     }

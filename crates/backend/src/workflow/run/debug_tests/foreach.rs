@@ -684,3 +684,96 @@ fn foreach_debug_replays_from_the_selected_member_without_repeating_its_predeces
         );
     });
 }
+
+/// An unreadable debug revision graph leaves run detail readable and treats the container's
+/// effective input total as unknown instead of failing the whole request.
+#[test]
+fn unreadable_revised_graph_leaves_run_detail_readable() {
+    run_test(async {
+        let (temp, pool) = bootstrap();
+        let config = json!({
+            "prompt": "run",
+            "executor": {"agentCli": "c", "modelId": "m"},
+            "retry": {"enabled": false, "maxRetries": 0, "initialDelaySeconds": 0}
+        });
+        let graph = json!({
+            "nodes": [
+                {"id": "start", "data": {"kind": "start", "inputVariables": [
+                    {"name": "items", "valueType": "array[string]"}
+                ]}},
+                {"id": "iter", "data": {"kind": "iteration", "iterationConfig": {
+                    "iteratorSelector": ["start", "items"],
+                    "collectSelector": ["member", "output"],
+                    "errorStrategy": "continue"
+                }}},
+                {"id": "member", "parentId": "iter", "data": {"kind": "agent", "agentConfig": config}}
+            ],
+            "edges": [
+                {"source": "start", "target": "iter"},
+                {"source": "iter", "target": "member"}
+            ]
+        })
+        .to_string();
+        let run = seeded_pending_run(&temp, &pool, &graph);
+        let repo = SqliteWorkflowRunEngineRepository::new(pool.clone());
+        repo.update_run_input(&run, None, [("items".into(), json!(["a", "b"]))].into(), 35)
+            .unwrap();
+        let engine = Arc::new(WorkflowRunEngine::new(
+            repo.clone(),
+            RecordingExecutor::default(),
+            UuidWorkflowNodeRunIdGenerator::new(),
+            SystemClock,
+        ));
+        engine.start(&run).unwrap();
+        let container = node_runs(&pool, &run)
+            .into_iter()
+            .find(|row| row.node_id == "iter")
+            .unwrap();
+        let snapshot_id = repo
+            .find_execution_context(&run)
+            .unwrap()
+            .unwrap()
+            .run
+            .snapshot_id
+            .to_string();
+        let db = rusqlite::Connection::open(temp.path().join("repository.sqlite3")).unwrap();
+        let raw: String = db
+            .query_row(
+                "SELECT graph FROM workflow_snapshots WHERE id = ?1",
+                [&snapshot_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mut doc: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        for node in doc["nodes"].as_array_mut().unwrap() {
+            if node["id"] == "member" {
+                node["data"]["agentConfig"]["schemaVersion"] = json!(99);
+            }
+        }
+        db.execute(
+            "UPDATE workflow_snapshots SET graph = ?1 WHERE id = ?2",
+            rusqlite::params![doc.to_string(), snapshot_id],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO workflow_debug_attempts(node_run_id, snapshot_id, revision) VALUES (?1, ?2, 1)
+             ON CONFLICT(node_run_id) DO UPDATE SET snapshot_id = excluded.snapshot_id, revision = 1",
+            rusqlite::params![container.id.as_ref(), snapshot_id],
+        )
+        .unwrap();
+
+        let detail = GetWorkflowRunHandler::new(Arc::new(SqliteWorkflowRunRepository::new(pool)))
+            .handle(GetWorkflowRunRequest {
+                run_id: run.to_string(),
+            })
+            .expect("unreadable debug revision must not fail run detail");
+        assert!(
+            detail
+                .iteration_total_items
+                .as_ref()
+                .is_none_or(|totals| !totals.contains_key("iter")),
+            "unreadable revision graph must leave the container total unknown: {:?}",
+            detail.iteration_total_items
+        );
+    });
+}

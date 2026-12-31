@@ -325,7 +325,8 @@ fn map_call_error(error: PluginRuntimeError) -> PluginCallError {
         PluginRuntimeError::MethodNotRegistered(_) => PluginCallError::MethodNotRegistered,
         PluginRuntimeError::CallTimeout => PluginCallError::Timeout,
         PluginRuntimeError::Remote { code, message } => PluginCallError::Remote { code, message },
-        PluginRuntimeError::RequestChannelClosed
+        PluginRuntimeError::SettlementQueueFull
+        | PluginRuntimeError::RequestChannelClosed
         | PluginRuntimeError::MissingEntrypoint(_)
         | PluginRuntimeError::Spawn(_)
         | PluginRuntimeError::MissingStdio

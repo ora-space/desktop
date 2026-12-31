@@ -12,6 +12,10 @@ pub(super) const BINDINGS: &[Binding] = &[
         permission: Permission::MainWebview,
     },
     Binding::Native {
+        handler: "commands::stream::ack_contract_stream",
+        permission: Permission::MainWebview,
+    },
+    Binding::Native {
         handler: "commands::workspace::get_worktree_root",
         permission: Permission::MainWebview,
     },
@@ -25,6 +29,10 @@ pub(super) const BINDINGS: &[Binding] = &[
     },
     Binding::Native {
         handler: "commands::workspace::resolve_workspace_cwd",
+        permission: Permission::MainWebview,
+    },
+    Binding::Native {
+        handler: "chat_document::chat_document",
         permission: Permission::MainWebview,
     },
     Binding::Native {

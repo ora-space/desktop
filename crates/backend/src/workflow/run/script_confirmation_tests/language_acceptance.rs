@@ -90,6 +90,8 @@ async fn accepts_lifecycle(runtime: ScriptRuntime, failure: &str, slow: &str) {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap()
@@ -244,6 +246,8 @@ async fn accepts_language(runtime: ScriptRuntime, extension: &str, inline: &str,
                 snapshot_id: None,
                 kickoff_input: Some(TEXT.to_string()),
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .expect("create real workflow run")

@@ -97,6 +97,12 @@ fn constructs_schema_backed_entities() {
             history_state: HistoryState::Writable,
             mcp_selection: SessionMcpSelection::Automatic,
             host_capabilities: SessionHostCapabilities::None,
+            lineage: None,
+            entry_id: None,
+            edited_from_id: None,
+            branch_number: None,
+            edit_accepted: None,
+            manual_title: None,
             audit_fields: audit_fields.clone(),
         }
     );
@@ -427,7 +433,7 @@ fn session_host_capabilities_compose_and_round_trip() {
         both.database_value(),
         "workflow_completion,workflow_handoff"
     );
-    for encoded in [
+    let encoded_values = [
         "none",
         "workflow_completion",
         "workflow_handoff",
@@ -436,18 +442,37 @@ fn session_host_capabilities_compose_and_round_trip() {
         "workflow_completion,workflow_task_verdict",
         "workflow_handoff,workflow_task_verdict",
         "workflow_completion,workflow_handoff,workflow_task_verdict",
-    ] {
+        "workflow_checklist",
+        "workflow_completion,workflow_checklist",
+        "workflow_handoff,workflow_checklist",
+        "workflow_completion,workflow_handoff,workflow_checklist",
+        "workflow_task_verdict,workflow_checklist",
+        "workflow_completion,workflow_task_verdict,workflow_checklist",
+        "workflow_handoff,workflow_task_verdict,workflow_checklist",
+        "workflow_completion,workflow_handoff,workflow_task_verdict,workflow_checklist",
+    ];
+    let mut decoded = Vec::new();
+    for encoded in encoded_values {
+        let capabilities = SessionHostCapabilities::from_database_value(encoded).unwrap();
+        assert_eq!(capabilities.database_value(), encoded);
+        assert!(!decoded.contains(&capabilities));
+        decoded.push(capabilities);
+        let wire = serde_json::to_string(&capabilities).unwrap();
         assert_eq!(
-            SessionHostCapabilities::from_database_value(encoded)
-                .unwrap()
-                .database_value(),
-            encoded
+            serde_json::from_str::<SessionHostCapabilities>(&wire).unwrap(),
+            capabilities
         );
     }
+    assert_eq!(decoded.len(), 16);
+    let checklist_automatic = SessionHostCapabilities::WorkflowChecklist
+        | SessionHostCapabilities::WorkflowCompletion
+        | SessionHostCapabilities::RuntimeOnly;
+    assert_eq!(checklist_automatic.database_value(), "none");
     for unknown in [
         "",
         "workflow_task_verdict,workflow_completion",
         "workflow_handoff,workflow_completion",
+        "workflow_checklist,workflow_completion",
     ] {
         assert!(
             SessionHostCapabilities::from_database_value(unknown).is_err(),

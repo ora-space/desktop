@@ -8,6 +8,8 @@ and installs packs of plugins together. Source checkouts and the index live unde
 `ora-plugin-registry`; source configuration, sync and installation are composed in `ora-backend`.
 The package model is in [Plugin system](plugin-system.md).
 
+The marketplace previews up to four plugins per category. Expand or collapse individual categories, or select a category above the list to focus on it. Search covers the whole marketplace. Clearing the search restores the original groups. The Installed tab previews up to six entries. Use Show all or Collapse list at the bottom of a long list. Search covers all installed plugins.
+
 ## Sources
 
 A source is an HTTPS Git URL, a branch (default `main`), a proxy switch, an `enabled` flag and an
@@ -59,7 +61,7 @@ persisted retrieval configuration is an internal error.
 
 ### The source dialog
 
-In Settings → Plugins → Manage marketplace, **Add source** opens a dialog focused on the URL field.
+In Settings → Plugins → Sources, **Add source** opens a dialog focused on the URL field.
 Choosing S3 SigV4 reveals Endpoint, Bucket, Region and both credentials. The Backend validates
 repository identity, branch syntax, S3 fields and conflicts. Enter submits; Cancel, Escape and the
 close button discard the draft without closing Settings. While submitting, duplicate requests and
@@ -93,8 +95,7 @@ reads the cached index; `readPluginReadme` reads a listing's README.
 ### Automatic refresh
 
 Desktop refreshes the index on an `ora-scheduler` job 15 seconds after startup and then every six
-hours (`0 0 */6 * * *`) in local time, in development builds too because it never installs or
-updates anything. A failed refresh is logged and not retried until the next tick.
+hours (`0 0 */6 * * *`) in local time, including development builds. Refresh never updates existing plugins. A failed refresh is logged and not retried until the next tick.
 
 The backend admits one rebuild at a time. A caller that arrives during a rebuild, including a user
 pressing Sync, is answered from the cached index instead of queued. The shell disables Sync while an
@@ -102,7 +103,29 @@ automatic refresh runs, reported as the native event `marketplace-auto-sync-chan
 `finished`); admission is claimed before `started` is emitted. `finished` invalidates the listing
 query, which is why the shell mounts that bridge at its root.
 
+### Default plugins
+
+After manual or scheduled sync, Desktop can install a missing plugin in the background from an
+enabled source authorized by the application for that repository, branch and identifier.
+The Huawei yellow-zone source defaults to the latest compatible `ora-space.codeagent` release.
+Existing installations are preserved. Successful installation emits `default_installed` on
+`marketplace-auto-sync-changed` once. A later sync can retry temporary failures.
+
+A successful manual uninstall is remembered in this profile by namespace and identifier across
+restarts, source re-additions and version changes. You can still reinstall manually. Older profiles
+without an uninstall record qualify for an initial install if the plugin is missing.
+
 ## Installing and updating
+
+For individual plugins, cached and refreshed listings report `updateStatus` against the installed version in the same namespace.
+Only a higher marketplace version qualifies for an update. Desktop checks the installed version again
+before retiring the agent or stopping the plugin.
+
+For an installed pack, `updateStatus` can be `update_available` even at the same version. The host checks
+newly declared members against the installation journal and runs pack preflight. Only new members
+that match the installed agents, pass host checks and still need downloading trigger the update.
+Call `installPlugin` with the pack ID to add them. Existing members keep their versions.
+The single-plugin operation `updatePlugin` rejects packs.
 
 `installPlugin` and `updatePlugin` resolve the listing against the source that owns its namespace
 (so its retrieval mode and proxy apply), select the release for the host target, download through

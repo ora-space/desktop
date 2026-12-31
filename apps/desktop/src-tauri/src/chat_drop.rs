@@ -27,35 +27,41 @@ struct Notification {
     overflow: bool,
 }
 
-/// Only hand out leaf names. The renderer cannot supply an arbitrary path to read.
-pub(crate) fn capture<R: tauri::Runtime>(view: &tauri::Webview<R>, event: &tauri::WebviewEvent) {
-    if view.label() != "main" {
+#[derive(Debug, PartialEq)]
+enum Dropped {
+    File(PathBuf, u64),
+    Reference { path: String, kind: &'static str },
+}
+
+/// Broadcast leaf names only. A reference needs a one-use grant for the dropped item.
+/// Tauri delivers drops on the main window content as WindowEvent, not a child webview event.
+pub(crate) fn capture<R: tauri::Runtime>(window: &tauri::Window<R>, event: &tauri::WindowEvent) {
+    if window.label() != "main" || !matches!(event, tauri::WindowEvent::DragDrop(_)) {
         return;
     }
-    let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop {
-        paths, position, ..
-    }) = event
-    else {
-        return;
-    };
-    let state = view.state::<Drops>();
-    let Some((id, names)) = state.grant(paths) else {
-        return;
-    };
-    let _ = view.emit_to(
-        "main",
-        "chat-file-drop",
-        Notification {
+    if let Some(notification) = window.state::<Drops>().notification(event) {
+        let _ = window.emit_to("main", "chat-file-drop", notification);
+    }
+}
+
+impl Drops {
+    fn notification(&self, event: &tauri::WindowEvent) -> Option<Notification> {
+        let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
+            paths, position, ..
+        }) = event
+        else {
+            return None;
+        };
+        let (id, names) = self.grant(paths)?;
+        Some(Notification {
             id,
             x: position.x,
             y: position.y,
             names,
             overflow: paths.len() > 10,
-        },
-    );
-}
+        })
+    }
 
-impl Drops {
     fn grant(&self, paths: &[PathBuf]) -> Option<(u64, Vec<String>)> {
         let mut pending = self.0.lock().ok()?;
         let id = pending.as_ref().map_or(1, |old| old.id.wrapping_add(1));
@@ -78,7 +84,7 @@ impl Drops {
         drop(pending);
         Some((id, names))
     }
-    fn take(&self, id: u64, index: usize) -> Result<(PathBuf, u64), String> {
+    fn take(&self, id: u64, index: usize, reference_only: bool) -> Result<Dropped, String> {
         let mut pending = self.0.lock().map_err(|_| "unreadable")?;
         let batch = pending
             .as_mut()
@@ -90,15 +96,29 @@ impl Drops {
             .and_then(Option::take)
             .ok_or("unreadable")?;
         let metadata = fs::symlink_metadata(&path).map_err(|_| "unreadable")?;
-        if !metadata.is_file() || metadata.is_symlink() {
+        if metadata.is_symlink() || !(metadata.is_file() || metadata.is_dir()) {
             return Err("unreadable".into());
+        }
+        if reference_only || metadata.is_dir() {
+            let text = path.to_str().ok_or("unreadable")?;
+            if !path.is_absolute() || text.contains('`') || text.chars().any(char::is_control) {
+                return Err("unreadable".into());
+            }
+            return Ok(Dropped::Reference {
+                path: text.to_owned(),
+                kind: if metadata.is_dir() {
+                    "directory"
+                } else {
+                    "file"
+                },
+            });
         }
         let size = metadata.len();
         if size > 10 * MIB || size > batch.remaining {
             return Err("limit".into());
         }
         batch.remaining -= size;
-        Ok((path, size))
+        Ok(Dropped::File(path, size))
     }
 }
 
@@ -108,8 +128,15 @@ pub(crate) async fn read_chat_drop(
     state: tauri::State<'_, Drops>,
     id: u64,
     index: usize,
+    reference_only: Option<bool>,
 ) -> Result<tauri::ipc::Response, String> {
-    let (path, size) = state.take(id, index)?;
+    let (path, size) = match state.take(id, index, reference_only.unwrap_or(false))? {
+        Dropped::File(path, size) => (path, size),
+        Dropped::Reference { path, kind } => {
+            let json = serde_json::json!({ "path": path, "kind": kind });
+            return Ok(tauri::ipc::Response::new(json.to_string()));
+        }
+    };
     tauri::async_runtime::spawn_blocking(move || read_snapshot(&path, size))
         .await
         .map_err(|_| "unreadable")?
@@ -165,6 +192,56 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     #[test]
+    fn window_drop_reports_physical_position_and_bounded_leaf_names_only() {
+        use tauri::{DragDropEvent, PhysicalPosition, WindowEvent};
+
+        let drops = Drops::default();
+        let position = PhysicalPosition::new(871.0, 589.0);
+        let paths: Vec<_> = (0..11)
+            .map(|i| PathBuf::from(format!("private/{i}.txt")))
+            .collect();
+        let enter = WindowEvent::DragDrop(DragDropEvent::Enter {
+            paths: paths.clone(),
+            position,
+        });
+        assert!(drops.notification(&enter).is_none());
+        assert!(drops.0.lock().unwrap().is_none());
+        let event = WindowEvent::DragDrop(DragDropEvent::Drop { paths, position });
+        let notice = drops.notification(&event).unwrap();
+        assert_eq!((notice.x, notice.y), (871.0, 589.0));
+        assert_eq!(notice.names.len(), 10);
+        assert_eq!(notice.names[0], "0.txt");
+        assert_eq!(notice.names[9], "9.txt");
+        assert!(notice.overflow);
+        assert!(drops.take(notice.id, 10, false).is_err());
+    }
+
+    #[test]
+    fn references_consume_only_the_dropped_entry_without_reading_contents() {
+        let drops = Drops::default();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("example.bin");
+        fs::write(&file, b"ignored").unwrap();
+        let folder = dir.path().join("reports.pdf");
+        fs::create_dir(&folder).unwrap();
+        let (id, _) = drops.grant(&[file.clone(), folder.clone()]).unwrap();
+        for (index, path, kind) in [(0, file, "file"), (1, folder, "directory")] {
+            assert_eq!(
+                drops.take(id, index, index == 0).unwrap(),
+                Dropped::Reference {
+                    path: path.to_str().unwrap().to_owned(),
+                    kind
+                }
+            );
+            assert!(drops.take(id, index, false).is_err());
+        }
+        assert_eq!(
+            drops.0.lock().unwrap().as_ref().unwrap().remaining,
+            20 * MIB
+        );
+    }
+
+    #[test]
     fn grants_expire_and_are_replaced_and_consumed_once() {
         let drops = Drops::default();
         let dir = tempfile::tempdir().unwrap();
@@ -172,13 +249,16 @@ mod tests {
         fs::write(&paths[0], b"abc").unwrap();
         let (old, _) = drops.grant(&paths).unwrap();
         let (id, _) = drops.grant(&paths).unwrap();
-        assert!(drops.take(old, 0).is_err());
-        assert!(drops.take(id, 1).is_err());
-        assert_eq!(drops.take(id, 0).unwrap(), (paths[0].clone(), 3));
-        assert!(drops.take(id, 0).is_err());
+        assert!(drops.take(old, 0, false).is_err());
+        assert!(drops.take(id, 1, false).is_err());
+        assert_eq!(
+            drops.take(id, 0, false).unwrap(),
+            Dropped::File(paths[0].clone(), 3)
+        );
+        assert!(drops.take(id, 0, false).is_err());
         let (id, _) = drops.grant(&paths).unwrap();
         drops.0.lock().unwrap().as_mut().unwrap().created -= std::time::Duration::from_secs(60);
-        assert!(drops.take(id, 0).is_err());
+        assert!(drops.take(id, 0, false).is_err());
     }
 
     #[test]
@@ -189,9 +269,9 @@ mod tests {
         fs::write(&path, b"abc").unwrap();
         let (id, _) = drops.grant(&[path.clone(), path]).unwrap();
         drops.0.lock().unwrap().as_mut().unwrap().remaining = 5;
-        assert_eq!(drops.take(id, 0).unwrap().1, 3);
-        assert_eq!(drops.take(id, 1).unwrap_err(), "limit");
-        assert_eq!(drops.take(id, 1).unwrap_err(), "unreadable");
+        assert!(matches!(drops.take(id, 0, false), Ok(Dropped::File(_, 3))));
+        assert_eq!(drops.take(id, 1, false).unwrap_err(), "limit");
+        assert_eq!(drops.take(id, 1, false).unwrap_err(), "unreadable");
         assert_eq!(drops.0.lock().unwrap().as_ref().unwrap().remaining, 2);
     }
 

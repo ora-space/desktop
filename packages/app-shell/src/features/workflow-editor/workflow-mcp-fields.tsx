@@ -20,6 +20,10 @@ import type {
   WorkflowMcpChoice,
 } from "@ora/workflow-mock";
 import type { WorkflowMcpCatalogStatus } from "./mcp-catalog";
+import {
+  WORKFLOW_FIELD_HELPER_CLASS,
+  WORKFLOW_SWITCH_CLASS,
+} from "./workflow-form-fields";
 
 /** Edits node-local intent while preserving bindings whose installed plugin is unavailable. */
 export function WorkflowMcpFields({
@@ -71,11 +75,11 @@ export function WorkflowMcpFields({
   return (
     <fieldset className="min-w-0 space-y-2">
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-        <legend className="min-w-0 text-[11px] font-medium">
+        <legend className="min-w-0 text-[12.5px] font-medium text-foreground/90">
           {t("settings.workflow.field.mcps")}
         </legend>
-        <div className="flex shrink-0 items-center gap-1">
-          <span className="whitespace-nowrap text-[10px] text-muted-foreground">
+        <div className="flex shrink-0 items-center gap-1.5">
+          <span className="whitespace-nowrap text-[11px] tabular-nums text-muted-foreground">
             {t("settings.workflow.enabledMcpCount", {
               enabled: enabledMcpCount,
               total: config.mcps.length,
@@ -88,7 +92,7 @@ export function WorkflowMcpFields({
                   id="workflow-add-mcp"
                   type="button"
                   variant="ghost"
-                  size="icon-sm"
+                  size="icon-xs"
                   disabled={
                     choices.length === 0 ||
                     catalog?.isLoading === true ||
@@ -98,17 +102,20 @@ export function WorkflowMcpFields({
                 />
               }
             >
-              <IconPlus />
+              <IconPlus className="size-3.5" />
             </PopoverTrigger>
-            <PopoverContent align="end" className="w-72 p-0">
+            <PopoverContent
+              align="end"
+              className="w-[min(18rem,calc(100vw-2rem))] rounded-[10px] p-0"
+            >
               <Command>
                 <CommandInput
                   aria-label={t("settings.workflow.searchAvailableMcps")}
                   placeholder={t("settings.workflow.searchAvailableMcps")}
-                  className="text-sm"
+                  className="text-[13px]"
                 />
                 <CommandList className="max-h-60">
-                  <CommandEmpty className="py-6 text-center text-xs">
+                  <CommandEmpty className="py-6 text-center text-[12px]">
                     {t("settings.workflow.noAvailableMcps")}
                   </CommandEmpty>
                   <CommandGroup>
@@ -117,16 +124,20 @@ export function WorkflowMcpFields({
                         key={mcp.value}
                         aria-label={`${mcp.label} ${mcp.value}`}
                         value={`${mcp.label} ${mcp.value}`}
+                        className="rounded-[6px] px-2.5 py-1.5"
                         onSelect={() => addMcp(mcp.value)}
                       >
                         <span className="min-w-0">
-                          <OverflowText text={mcp.label} />
+                          <OverflowText
+                            text={mcp.label}
+                            className="text-[12.5px]"
+                          />
                           <OverflowText
                             text={mcp.value}
-                            className="text-xs text-muted-foreground"
+                            className="text-[11px] text-muted-foreground"
                           />
                           {mcp.unavailableReason && (
-                            <span className="block text-xs text-destructive">
+                            <span className="block text-[11px] text-destructive">
                               {t(
                                 `settings.workflow.mcp.${mcp.unavailableReason}`,
                               )}
@@ -142,22 +153,30 @@ export function WorkflowMcpFields({
           </Popover>
         </div>
       </div>
-      <p className="text-[10px] leading-relaxed text-muted-foreground">
+      <p className={WORKFLOW_FIELD_HELPER_CLASS}>
         {t("settings.workflow.mcpAuthorizationHint")}
       </p>
-      <div className="min-w-0 divide-y overflow-hidden rounded-md border border-border">
+      <div className="min-w-0 divide-y divide-border/60 overflow-hidden rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-inset)]/45">
         {catalog?.isLoading && (
-          <p role="status" className="p-2.5 text-xs">
+          <p
+            role="status"
+            className="px-3 py-2.5 text-[12px] text-muted-foreground"
+          >
             {t("settings.workflow.mcp.loading")}
           </p>
         )}
         {catalog?.isError && (
-          <div role="alert" className="p-2.5 text-xs">
-            <p>{t("settings.workflow.mcp.loadError")}</p>
+          <div
+            role="alert"
+            className="space-y-1.5 bg-destructive/5 px-3 py-2.5 text-[12px]"
+          >
+            <p className="text-destructive">
+              {t("settings.workflow.mcp.loadError")}
+            </p>
             <Button
               type="button"
-              variant="ghost"
-              size="sm"
+              variant="outline"
+              size="xs"
               onClick={catalog.onRetry}
             >
               {t("settings.workflow.mcp.retry")}
@@ -165,7 +184,7 @@ export function WorkflowMcpFields({
           </div>
         )}
         {!catalog?.isLoading && !catalog?.isError && choices.length === 0 && (
-          <p className="p-2.5 text-xs text-muted-foreground">
+          <p className="px-3 py-2.5 text-[12px] text-muted-foreground">
             {t("settings.workflow.mcp.installHint")}
           </p>
         )}
@@ -185,23 +204,26 @@ export function WorkflowMcpFields({
           return (
             <div
               key={configuredMcp.mcpId}
-              className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 px-2.5 py-2"
+              className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 px-3 py-2"
             >
-              <div className="min-w-0 text-xs">
-                <OverflowText text={mcp.label} />
+              <div className="min-w-0">
+                <OverflowText
+                  text={mcp.label}
+                  className="text-[12.5px] font-medium text-foreground"
+                />
                 <OverflowText
                   text={mcp.value}
-                  className="text-muted-foreground"
+                  className="text-[11px] text-muted-foreground"
                 />
                 {reason && (
-                  <span className="block text-destructive">
+                  <span className="block text-[11px] text-destructive">
                     {t(`settings.workflow.mcp.${reason}`)}
                   </span>
                 )}
               </div>
               <Switch
                 size="sm"
-                className="shrink-0 data-checked:bg-blue-600 hover:data-checked:bg-blue-700"
+                className={WORKFLOW_SWITCH_CLASS}
                 checked={configuredMcp.enabled}
                 aria-label={t("settings.workflow.toggleMcp", {
                   name: mcp.label,
@@ -220,13 +242,13 @@ export function WorkflowMcpFields({
                 })}
                 onClick={() => removeMcp(configuredMcp.mcpId)}
               >
-                <IconTrash />
+                <IconTrash className="size-3.5" />
               </Button>
             </div>
           );
         })}
         {config.mcps.length === 0 && (
-          <p className="px-2.5 py-3 text-xs text-muted-foreground">
+          <p className="px-3 py-3 text-[12px] text-muted-foreground">
             {t("settings.workflow.noConfiguredMcps")}
           </p>
         )}

@@ -150,6 +150,8 @@ impl ScriptDebugFixture {
                 snapshot_id: None,
                 kickoff_input: Some(kickoff_input.to_string()),
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .expect("create workflow run")
@@ -844,6 +846,8 @@ async fn start_confirmed_inline_script_run(origin: WorkflowOrigin) -> ScriptDebu
             snapshot_id: None,
             kickoff_input: None,
             name: None,
+            allow_agent_switch: None,
+            preferred_agent: None,
             inject_last_failure: None,
         })
         .expect("create inline script run")

@@ -139,7 +139,7 @@ pub(super) async fn await_resend_settle<H: AgentRuntimeHost>(
                 let update = update.update;
                 frames.count(update_type(&update));
                 let still_running = liveness.belongs_to_attempt(&update);
-                liveness.observe_at(&update, arrived);
+                liveness.observe_at(&update, arrived.take());
                 *saw_output |= produced_output(&update);
                 channel.observe_commands(&update);
                 actor.observe_session_update(&update);
@@ -149,6 +149,7 @@ pub(super) async fn await_resend_settle<H: AgentRuntimeHost>(
                 let _ = events.try_send(Ok(PromptSessionEvent::SessionUpdate {
                     update,
                     tool_timing: None,
+                    seq: None,
                 }));
                 if still_running {
                     return ResendSettle::StillRunning { frames };
@@ -172,6 +173,7 @@ pub(super) async fn await_resend_settle<H: AgentRuntimeHost>(
                     let _ = events.try_send(Ok(PromptSessionEvent::SessionUpdate {
                         update,
                         tool_timing: None,
+                        seq: None,
                     }));
                 }
             }

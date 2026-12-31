@@ -35,7 +35,12 @@ React Flow–based canvas for the workspace workflow editor.
 - The required Start node uses React Flow's `deletable: false`, and the catalog
   does not offer a second Start node.
 - The full card is a forgiving connection drop zone while directional ports and
-  candidate feedback remain visible.
+  candidate feedback remain visible. Container frame ports (Loop, Iteration)
+  stack above their frame header, so the full 24×24px hit target stays
+  grabbable from both the card side and the canvas side.
+- Snap previews anchor on the measured port center converted without the
+  canvas's grid snapping, so releasing the drag commits the edge exactly at
+  the previewed position instead of jumping to the nearest grid point.
 - Selected-edge reconnect hit areas remain centered on visible endpoints.
 - Each workflow draft carries a `ReactFlowJsonObject`; graph transitions
   capture it with `toObject()` so nodes, edges, selection, and viewport restore

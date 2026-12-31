@@ -7,6 +7,7 @@ use crate::update::release_notes::ReleaseNote;
 use crate::update::tests::{
     TestVerifier, digest, manifest, only_entry, open_store, release_note, store_root,
 };
+use crate::update::ticket::{DownloadReport, TicketAnswer};
 use crate::update::{DesktopUpdateStatus, FailedOperation, UpdateError};
 use pretty_assertions::assert_eq;
 use semver::Version;
@@ -20,21 +21,29 @@ use url::Url;
 
 /// A release offered by a scripted check, recording what was handed to its installer.
 #[derive(Clone)]
-struct FakeRelease {
+pub(super) struct FakeRelease {
     version: String,
     raw_json: Value,
     bytes: Vec<u8>,
     download_url: Url,
     signature: String,
-    downloads: Arc<Mutex<usize>>,
+    pub(super) downloads: Arc<Mutex<usize>>,
     installed: Arc<Mutex<Vec<Vec<u8>>>>,
     /// Makes the platform installer refuse the package instead of accepting it.
     refuses: bool,
+    /// Makes the download fail with this cause instead of delivering the package.
+    pub(super) download_failure: Option<fn() -> UpdateError>,
+    /// The server's answers to ticket requests, in order.
+    pub(super) tickets: Arc<Mutex<VecDeque<Result<TicketAnswer, UpdateError>>>>,
+    /// Every report attempt with its ticket, and whether the server accepted it.
+    pub(super) reports: Arc<Mutex<Vec<(String, DownloadReport)>>>,
+    /// How many report attempts the server fails before accepting one.
+    pub(super) failing_reports: Arc<Mutex<usize>>,
 }
 
 impl FakeRelease {
     /// Offers `version` with the given manifest and a package signed by `TestVerifier`.
-    fn new(version: &str, raw_json: Value) -> Self {
+    pub(super) fn new(version: &str, raw_json: Value) -> Self {
         let bytes = format!("package {version}").into_bytes();
         Self {
             version: version.to_owned(),
@@ -45,6 +54,10 @@ impl FakeRelease {
             downloads: Arc::default(),
             installed: Arc::default(),
             refuses: false,
+            download_failure: None,
+            tickets: Arc::default(),
+            reports: Arc::default(),
+            failing_reports: Arc::default(),
         }
     }
 
@@ -83,9 +96,17 @@ impl OfferedPackage for FakeRelease {
         mut on_chunk: impl FnMut(usize, Option<u64>) + Send,
     ) -> impl Future<Output = Result<Vec<u8>, UpdateError>> + Send {
         *self.downloads.lock().expect("download count") += 1;
-        on_chunk(self.bytes.len(), Some(self.bytes.len() as u64));
-        let bytes = self.bytes.clone();
-        async move { Ok(bytes) }
+        let result = match self.download_failure {
+            Some(failure) => {
+                on_chunk(3, Some(self.bytes.len() as u64));
+                Err(failure())
+            }
+            None => {
+                on_chunk(self.bytes.len(), Some(self.bytes.len() as u64));
+                Ok(self.bytes.clone())
+            }
+        };
+        async move { result }
     }
 
     fn install(&self, bytes: Vec<u8>) -> Result<(), UpdateError> {
@@ -100,10 +121,39 @@ impl OfferedPackage for FakeRelease {
         }
         Ok(())
     }
+
+    fn request_ticket(&self) -> impl Future<Output = Result<TicketAnswer, UpdateError>> + Send {
+        let next = self
+            .tickets
+            .lock()
+            .expect("scripted tickets")
+            .pop_front()
+            .expect("a ticket answer was scripted");
+        async move { next }
+    }
+
+    fn report_ticket(
+        &self,
+        ticket: &str,
+        report: &DownloadReport,
+    ) -> impl Future<Output = Result<(), UpdateError>> + Send {
+        self.reports
+            .lock()
+            .expect("reports")
+            .push((ticket.to_owned(), report.clone().without_duration()));
+        let mut failing = self.failing_reports.lock().expect("failing reports");
+        let result = if *failing > 0 {
+            *failing -= 1;
+            Err(UpdateError::TicketAnswer("status 503".to_owned()))
+        } else {
+            Ok(())
+        };
+        async move { result }
+    }
 }
 
 /// A host whose checks return scripted results in order, recording every status it publishes.
-struct FakeHost {
+pub(super) struct FakeHost {
     running: Version,
     checks: Mutex<VecDeque<Result<Option<FakeRelease>, UpdateError>>>,
     published: Mutex<Vec<DesktopUpdateStatus>>,
@@ -111,7 +161,7 @@ struct FakeHost {
 
 impl FakeHost {
     /// Returns and forgets the statuses published since the last call.
-    fn take_published(&self) -> Vec<DesktopUpdateStatus> {
+    pub(super) fn take_published(&self) -> Vec<DesktopUpdateStatus> {
         std::mem::take(&mut *self.published.lock().expect("published statuses"))
     }
 }
@@ -146,7 +196,7 @@ impl UpdateHost for FakeHost {
 }
 
 /// Builds an engine over a fresh store in `home` that answers checks in order.
-fn engine(
+pub(super) fn engine(
     home: &Path,
     running: &str,
     checks: Vec<Result<Option<FakeRelease>, UpdateError>>,
@@ -163,7 +213,7 @@ fn engine(
 }
 
 /// Returns the shared test note relabelled as `version`'s.
-fn note(version: &str) -> ReleaseNote {
+pub(super) fn note(version: &str) -> ReleaseNote {
     ReleaseNote {
         version: version.to_owned(),
         ..release_note()

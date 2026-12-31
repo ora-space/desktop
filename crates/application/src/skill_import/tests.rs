@@ -919,6 +919,73 @@ fn commits_ready_skip_and_overwrite_candidates() {
 }
 
 #[test]
+fn reimport_after_delete_restores_the_latest_retired_local_skill_identity() {
+    let temp = TempDir::new().unwrap();
+    let repository = FakeSkillRepository::new();
+    repository.push_skill("skill-old", "review", "Old review", 100, 100);
+    repository.push_skill("skill-newer", "review", "Newer review", 120, 120);
+    assert!(
+        repository
+            .soft_delete_skill(&SkillId::new("skill-old"), 150)
+            .unwrap()
+    );
+    assert!(
+        repository
+            .soft_delete_skill(&SkillId::new("skill-newer"), 200)
+            .unwrap()
+    );
+
+    let source = temp.path().join("source");
+    write_manifest(&source, "review/SKILL.md", "review", "Modified review");
+
+    let (service, clock) = test_service(repository.clone(), &temp, Duration::from_secs(30));
+    let session = prepare_folder(&service, &source);
+    assert_eq!(
+        session.candidates[0].status,
+        ora_contracts::SkillImportCandidateStatus::Ready
+    );
+    let session_id = session.session_id.clone();
+    service
+        .commit(CommitSkillImportRequest {
+            session_id: session_id.clone(),
+            decisions: vec![],
+        })
+        .unwrap();
+
+    let completed = wait_for_completion(&service, &session_id);
+    assert_eq!(
+        completed.progress.results[0].status,
+        ora_contracts::SkillImportResultStatus::Imported
+    );
+    let review = repository
+        .find_skill_by_name(&Namespace::local(), "review")
+        .unwrap()
+        .unwrap();
+    assert_eq!(review.id.to_string(), "skill-newer");
+    assert_eq!(review.description, "Modified review");
+    assert_eq!(review.audit_fields.created_at, 120);
+    assert!(review.audit_fields.updated_at > 200);
+    assert_eq!(
+        repository
+            .find_retired_local_skill_by_name(&Namespace::local(), "review")
+            .unwrap()
+            .unwrap()
+            .id
+            .to_string(),
+        "skill-old"
+    );
+    let _ = clock;
+    assert!(
+        temp.path()
+            .join("atoms")
+            .join("skills")
+            .join("review")
+            .join("SKILL.md")
+            .is_file()
+    );
+}
+
+#[test]
 fn overwrite_decision_replaces_package_that_became_unreadable_before_commit() {
     let temp = TempDir::new().unwrap();
     let repository = FakeSkillRepository::new();
@@ -1411,6 +1478,21 @@ impl SkillImportRepository for Arc<PausableRepository> {
         }
         self.inner.persist_unambiguous_skill(skill, write)
     }
+
+    fn find_retired_local_skill_by_name(
+        &self,
+        namespace: &Namespace,
+        name: &str,
+    ) -> Result<Option<Skill>, RepositoryError> {
+        self.inner.find_retired_local_skill_by_name(namespace, name)
+    }
+
+    fn restore_retired_local_skill(&self, skill: Skill) -> Result<Skill, RepositoryError> {
+        if self.pause_before_persist.load(Ordering::SeqCst) {
+            self.park_once();
+        }
+        self.inner.restore_retired_local_skill(skill)
+    }
 }
 
 #[test]
@@ -1758,7 +1840,10 @@ fn imports_the_same_name_after_deleting_an_unavailable_skill() {
         ora_contracts::SkillImportResultStatus::Imported
     );
     assert_eq!(repository.snapshot().len(), 1);
-    assert_ne!(repository.snapshot()[0].id.to_string(), "skill-1");
+    // Re-importing the same local name restores the retired identity so existing workflow
+    // bindings keep resolving instead of pointing at a fresh UUID.
+    assert_eq!(repository.snapshot()[0].id.to_string(), "skill-1");
+    assert_eq!(repository.snapshot()[0].description, "Imported review");
     assert!(
         fs::read_to_string(
             temp.path()
@@ -2029,6 +2114,38 @@ impl FakeSkillRepository {
             Err(RepositoryError::new(std::io::Error::other("skill missing")))
         }
     }
+
+    /// Re-activates one deleted local row, checking the plugin name claim when requested.
+    fn restore_retired_with_plugin_guard(
+        &self,
+        skill: Skill,
+        reject_plugin_claim: bool,
+    ) -> Result<Skill, RepositoryError> {
+        let mut skills = self.skills.lock().unwrap();
+        if reject_plugin_claim
+            && skills.iter().any(|existing| {
+                !existing.audit_fields.is_deleted
+                    && matches!(existing.origin, ora_domain::SkillOrigin::Plugin { .. })
+                    && existing.name.eq_ignore_ascii_case(&skill.name)
+            })
+        {
+            return Err(RepositoryError::new(SkillNameClaimedError {
+                namespace: skill.namespace.as_ref().to_string(),
+                name: skill.name.clone(),
+            }));
+        }
+        if let Some(existing) = skills
+            .iter_mut()
+            .find(|existing| existing.id == skill.id && existing.audit_fields.is_deleted)
+        {
+            *existing = skill.clone();
+            Ok(skill)
+        } else {
+            Err(RepositoryError::new(std::io::Error::other(
+                "retired skill missing",
+            )))
+        }
+    }
 }
 
 impl SkillImportRepository for Arc<FakeSkillRepository> {
@@ -2044,7 +2161,37 @@ impl SkillImportRepository for Arc<FakeSkillRepository> {
             SkillImportWrite::Restore => {
                 self.update_with_plugin_guard(skill, /*reject_plugin_claim*/ true)
             }
+            SkillImportWrite::RestoreRetired => {
+                self.restore_retired_with_plugin_guard(skill, /*reject_plugin_claim*/ true)
+            }
         }
+    }
+
+    fn find_retired_local_skill_by_name(
+        &self,
+        namespace: &Namespace,
+        name: &str,
+    ) -> Result<Option<Skill>, RepositoryError> {
+        Ok(self
+            .skills
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|skill| {
+                skill.namespace == *namespace
+                    && skill.audit_fields.is_deleted
+                    && matches!(skill.origin, ora_domain::SkillOrigin::Local)
+                    && skill.name.eq_ignore_ascii_case(name)
+            })
+            .max_by(|left, right| {
+                (left.audit_fields.updated_at, left.id.as_ref())
+                    .cmp(&(right.audit_fields.updated_at, right.id.as_ref()))
+            })
+            .cloned())
+    }
+
+    fn restore_retired_local_skill(&self, skill: Skill) -> Result<Skill, RepositoryError> {
+        self.restore_retired_with_plugin_guard(skill, /*reject_plugin_claim*/ false)
     }
 }
 
@@ -2316,6 +2463,111 @@ fn plugin_claim_after_package_promotion_rolls_back_ready_rename_and_restore() {
                 .is_some()
         );
     }
+}
+
+#[test]
+fn plugin_conflict_import_local_restores_retired_local_skill_identity() {
+    let temp = TempDir::new().unwrap();
+    let repository = FakeSkillRepository::new();
+    repository.push_skill("retired-review", "review", "Old local review", 100, 100);
+    repository
+        .soft_delete_skill(&SkillId::new("retired-review"), 200)
+        .unwrap();
+    seed_plugin_skill(&repository, &temp, "review-pack", "review", "Plugin review");
+    let source = temp.path().join("source");
+    write_manifest(&source, "SKILL.md", "review", "Modified local review");
+
+    let (service, _) = test_service(repository.clone(), &temp, Duration::from_secs(30));
+    let session = prepare_folder(&service, &source);
+    let candidate = &session.candidates[0];
+    assert_eq!(
+        candidate.status,
+        ora_contracts::SkillImportCandidateStatus::PluginConflict
+    );
+    service
+        .commit(CommitSkillImportRequest {
+            session_id: session.session_id.clone(),
+            decisions: vec![SkillImportConflictDecision {
+                candidate_id: candidate.candidate_id.clone(),
+                decision: SkillImportDecision::ImportLocal,
+            }],
+        })
+        .unwrap();
+    let completed = wait_for_completion(&service, &session.session_id);
+    assert_eq!(
+        completed.progress.results[0].status,
+        ora_contracts::SkillImportResultStatus::Imported
+    );
+    let restored = repository
+        .find_skill_by_name(&Namespace::local(), "review")
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.id.to_string(), "retired-review");
+    assert_eq!(restored.description, "Modified local review");
+}
+
+#[test]
+fn plugin_claim_after_package_promotion_rolls_back_retired_restore() {
+    let temp = TempDir::new().unwrap();
+    let inner = FakeSkillRepository::new();
+    inner.push_skill("existing", "retired", "Existing local", 1, 1);
+    inner
+        .soft_delete_skill(&SkillId::new("existing"), 2)
+        .unwrap();
+    let formal = temp.path().join("atoms/skills/retired");
+    write_file(&formal, "leftover.txt", "old files");
+    let repository = PausableRepository::new(inner.clone());
+    let source = temp.path().join("source");
+    write_manifest(&source, "a/SKILL.md", "retired", "Imported");
+    write_manifest(&source, "z/SKILL.md", "sibling", "Sibling");
+    let (service, _) = test_service(repository.clone(), &temp, Duration::from_secs(30));
+    let session = prepare_folder(&service, &source);
+    assert_eq!(
+        session.candidates[0].status,
+        ora_contracts::SkillImportCandidateStatus::Ready
+    );
+    repository.arm_persistence();
+    service
+        .commit(CommitSkillImportRequest {
+            session_id: session.session_id.clone(),
+            decisions: vec![],
+        })
+        .unwrap();
+    repository.wait_until_parked();
+    let promoted_before_write = formal.join("SKILL.md").is_file();
+    seed_plugin_skill(&inner, &temp, "winner", "retired", "Concurrent plugin");
+    repository.release();
+    assert!(promoted_before_write);
+    let completed = wait_for_completion(&service, &session.session_id);
+    assert_eq!(
+        completed
+            .progress
+            .results
+            .iter()
+            .map(|result| result.status.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            ora_contracts::SkillImportResultStatus::StaleConflict,
+            ora_contracts::SkillImportResultStatus::Imported
+        ]
+    );
+    assert!(
+        inner
+            .find_skill_by_name(&Namespace::local(), "retired")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        inner
+            .find_retired_local_skill_by_name(&Namespace::local(), "retired")
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        fs::read_to_string(formal.join("leftover.txt")).unwrap(),
+        "old files"
+    );
+    assert!(!formal.join("SKILL.md").exists());
 }
 
 #[test]
@@ -2738,5 +2990,87 @@ fn editor_saves_after_failed_restore_rolls_back() {
     assert_eq!(
         fs::read_to_string(formal.join("leftover.txt")).unwrap(),
         "old files"
+    );
+}
+
+/// A deleted row owns no directory: a complete untracked package under its name is replaced, not
+/// reported as a conflict, and the import still reuses the deleted identity.
+#[test]
+fn reimport_after_delete_replaces_an_untracked_complete_package() {
+    let temp = TempDir::new().unwrap();
+    let repository = FakeSkillRepository::new();
+    repository.push_skill("skill-1", "review", "Reviews", 100, 100);
+    repository
+        .soft_delete_skill(&SkillId::new("skill-1"), 200)
+        .unwrap();
+    write_manifest(
+        &temp.path().join("atoms/skills"),
+        "review/SKILL.md",
+        "review",
+        "Untracked copy",
+    );
+    let source = temp.path().join("source");
+    write_manifest(&source, "SKILL.md", "review", "Imported review");
+    let (service, _) = test_service(repository.clone(), &temp, Duration::from_secs(30));
+    let session = prepare_folder(&service, &source);
+
+    service
+        .commit(CommitSkillImportRequest {
+            session_id: session.session_id.clone(),
+            decisions: vec![],
+        })
+        .unwrap();
+    let completed = wait_for_completion(&service, &session.session_id);
+
+    assert_eq!(
+        completed.progress.results[0].status,
+        ora_contracts::SkillImportResultStatus::Imported
+    );
+    assert_eq!(repository.snapshot()[0].id.to_string(), "skill-1");
+}
+
+/// Startup recovery restores the replaced directory only when the journal records no previous row
+/// version, because it cannot see the deleted row.
+#[test]
+fn retired_restore_journals_the_replaced_directory_as_untracked() {
+    use crate::SkillStorage as _;
+    let temp = TempDir::new().unwrap();
+    let inner = FakeSkillRepository::new();
+    inner.push_skill("existing", "retired", "Existing local", 1, 1);
+    inner
+        .soft_delete_skill(&SkillId::new("existing"), 2)
+        .unwrap();
+    write_file(
+        &temp.path().join("atoms/skills/retired"),
+        "leftover.txt",
+        "old files",
+    );
+    let repository = PausableRepository::new(inner);
+    let source = temp.path().join("source");
+    write_manifest(&source, "a/SKILL.md", "retired", "Imported");
+    let (service, _) = test_service(repository.clone(), &temp, Duration::from_secs(30));
+    let session = prepare_folder(&service, &source);
+    repository.arm_persistence();
+    service
+        .commit(CommitSkillImportRequest {
+            session_id: session.session_id.clone(),
+            decisions: vec![],
+        })
+        .unwrap();
+    repository.wait_until_parked();
+    let journals = FilesystemSkillStorage::new(temp.path().join("atoms/skills"))
+        .list_journals()
+        .unwrap();
+    repository.release();
+    wait_for_completion(&service, &session.session_id);
+
+    assert_eq!(
+        journals
+            .into_iter()
+            .map(|journal| journal.op)
+            .collect::<Vec<_>>(),
+        vec![crate::JournalOp::Swap {
+            previous_updated_at: None
+        }]
     );
 }

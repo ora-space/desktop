@@ -9,6 +9,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { NodeResizer, type NodeProps } from "@xyflow/react";
 import { IconTrash } from "@tabler/icons-react";
+import { cn } from "@ora/ui";
 import {
   WORKFLOW_ANNOTATION_THEMES,
   type WorkflowAnnotationData,
@@ -27,12 +28,20 @@ const WorkflowAnnotationActionsContext =
 
 const THEME_CLASSES: Record<WorkflowAnnotationTheme, string> = {
   yellow:
-    "border-amber-300/70 bg-amber-100 text-amber-950 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100",
-  blue: "border-sky-300/70 bg-sky-100 text-sky-950 dark:border-sky-700 dark:bg-sky-950 dark:text-sky-100",
+    "border-amber-400/45 bg-amber-50/85 text-amber-950 dark:border-amber-400/30 dark:bg-amber-950/40 dark:text-amber-100",
+  blue: "border-sky-400/45 bg-sky-50/85 text-sky-950 dark:border-sky-400/30 dark:bg-sky-950/40 dark:text-sky-100",
   green:
-    "border-emerald-300/70 bg-emerald-100 text-emerald-950 dark:border-emerald-700 dark:bg-emerald-950 dark:text-emerald-100",
-  pink: "border-rose-300/70 bg-rose-100 text-rose-950 dark:border-rose-700 dark:bg-rose-950 dark:text-rose-100",
-  gray: "border-slate-300/70 bg-slate-100 text-slate-950 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100",
+    "border-emerald-400/45 bg-emerald-50/85 text-emerald-950 dark:border-emerald-400/30 dark:bg-emerald-950/40 dark:text-emerald-100",
+  pink: "border-rose-400/45 bg-rose-50/85 text-rose-950 dark:border-rose-400/30 dark:bg-rose-950/40 dark:text-rose-100",
+  gray: "border-slate-400/45 bg-slate-100/85 text-slate-900 dark:border-slate-500/35 dark:bg-slate-900/55 dark:text-slate-100",
+};
+
+const SWATCH_CLASSES: Record<WorkflowAnnotationTheme, string> = {
+  yellow: "border-amber-400/70 bg-amber-200 dark:bg-amber-400/80",
+  blue: "border-sky-400/70 bg-sky-200 dark:bg-sky-400/80",
+  green: "border-emerald-400/70 bg-emerald-200 dark:bg-emerald-400/80",
+  pink: "border-rose-400/70 bg-rose-200 dark:bg-rose-400/80",
+  gray: "border-slate-400/70 bg-slate-200 dark:bg-slate-400/80",
 };
 
 interface WorkflowAnnotationActionsProviderProps {
@@ -84,20 +93,28 @@ export function WorkflowAnnotationView({
 
   return (
     <div
-      className={`relative size-full min-h-24 min-w-48 rounded-xl border p-3 shadow-sm ${!readOnly && !(editing && selected) ? "cursor-grab active:cursor-grabbing" : ""} ${THEME_CLASSES[data.theme]}`}
+      className={cn(
+        "relative size-full min-h-24 min-w-48 rounded-[var(--wf-radius-card)] border border-dashed p-3 shadow-[var(--wf-shadow-card)] backdrop-blur-[2px] transition-[border-color,box-shadow] duration-150 ease-[var(--wf-ease-out)]",
+        !readOnly &&
+          !(editing && selected) &&
+          "cursor-grab active:cursor-grabbing",
+        selected &&
+          "border-solid shadow-[var(--wf-shadow-card-hover)] ring-2 ring-[color:var(--wf-accent-ring)]",
+        THEME_CLASSES[data.theme],
+      )}
       data-workflow-annotation-id={id}
     >
       <NodeResizer
         isVisible={selected && !readOnly}
         minWidth={192}
         minHeight={96}
-        lineClassName="border-ring"
-        handleClassName="size-2.5! border-ring! bg-background!"
+        lineClassName="!border-[color:var(--wf-accent)]/60"
+        handleClassName="!size-2.5 !rounded-full !border-[1.5px] !border-[color:var(--wf-accent)] !bg-[var(--wf-surface-card)]"
       />
       {editing && selected && !readOnly ? (
         <textarea
           ref={textareaRef}
-          className="nodrag nopan nowheel size-full resize-none bg-transparent text-sm leading-5 outline-none placeholder:text-current/45"
+          className="nodrag nopan nowheel size-full resize-none bg-transparent text-[13px] leading-[1.5] outline-none placeholder:text-current/45"
           value={data.text}
           aria-label={t("settings.workflow.annotationText")}
           placeholder={t("settings.workflow.annotationPlaceholder")}
@@ -113,7 +130,7 @@ export function WorkflowAnnotationView({
         />
       ) : (
         <div
-          className="size-full select-none whitespace-pre-wrap break-words text-sm leading-5"
+          className="size-full select-none whitespace-pre-wrap break-words text-[13px] leading-[1.5]"
           aria-label={t("settings.workflow.annotationText")}
           title={
             readOnly ? undefined : t("settings.workflow.annotationEditHint")
@@ -134,26 +151,32 @@ export function WorkflowAnnotationView({
       )}
       {selected && !readOnly && (
         <div
-          className="nodrag absolute -bottom-9 left-0 flex h-8 items-center gap-1 rounded-lg border border-border bg-background px-1 shadow-sm"
+          className="nodrag absolute -bottom-10 left-0 z-20 flex h-8 items-center gap-1.5 rounded-[var(--wf-radius-control)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-floating)] px-1.5 shadow-[var(--wf-shadow-floating)]"
           onPointerDown={(event) => event.preventDefault()}
         >
           {WORKFLOW_ANNOTATION_THEMES.map((theme) => (
             <button
               key={theme}
               type="button"
-              className={`size-5 rounded-full border ${THEME_CLASSES[theme]} ${theme === data.theme ? "ring-2 ring-ring ring-offset-1" : ""}`}
+              className={cn(
+                "size-4 rounded-full border transition-transform hover:scale-110",
+                SWATCH_CLASSES[theme],
+                theme === data.theme &&
+                  "ring-2 ring-[color:var(--wf-accent)] ring-offset-1 ring-offset-[var(--wf-surface-floating)]",
+              )}
               aria-label={t("settings.workflow.annotationTheme", { theme })}
               aria-pressed={theme === data.theme}
               onClick={() => actions.update(id, { theme })}
             />
           ))}
+          <span className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
           <button
             type="button"
-            className="ml-1 flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+            className="flex size-6 items-center justify-center rounded-[var(--wf-radius-chip)] text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
             aria-label={t("settings.workflow.deleteAnnotation")}
             onClick={() => actions.remove(id)}
           >
-            <IconTrash className="size-4" />
+            <IconTrash className="size-3.5" />
           </button>
         </div>
       )}

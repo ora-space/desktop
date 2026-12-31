@@ -12,7 +12,7 @@ use tokio::sync::oneshot;
 
 use crate::error::{AcpError, AcpRequestError};
 use crate::events::{ReadOrder, SessionResponse};
-use crate::frame::send_traced;
+use crate::frame::{send_settlement_traced, send_traced};
 use crate::pending::{PendingRequest, PendingRequests, lock_pending};
 use crate::trace::{SessionTraceRegistration, SessionTraceRegistry};
 use crate::transport::AcpTransport;
@@ -24,6 +24,7 @@ use crate::transport::AcpTransport;
 /// unknown correlation id. Keeping this guard inside `request` makes every caller cancellation
 /// safe without exposing correlation bookkeeping in the public API.
 struct DirectRequestRegistration {
+    written: bool,
     request_id: RequestId,
     pending: Arc<Mutex<PendingRequests>>,
     unregister_on_drop: bool,
@@ -45,7 +46,11 @@ impl DirectRequestRegistration {
 impl Drop for DirectRequestRegistration {
     fn drop(&mut self) {
         if self.unregister_on_drop {
-            lock_pending(&self.pending).abandon(&self.request_id);
+            if self.written {
+                lock_pending(&self.pending).abandon(&self.request_id);
+            } else {
+                self.remove();
+            }
         }
     }
 }
@@ -60,6 +65,7 @@ pub struct PendingSessionRequest<Response> {
     pending: Arc<Mutex<PendingRequests>>,
     unregister_on_drop: bool,
     response: PhantomData<Response>,
+    _slot: Option<crate::FrameCredit>,
 }
 
 impl<Response> PendingSessionRequest<Response>
@@ -185,11 +191,28 @@ where
         Request: Serialize,
         Response: DeserializeOwned,
     {
+        self.send_direct_request(method, params).await?.await
+    }
+
+    /// Returns a response future only after the transport accepted the write.
+    /// Cancelling the send before that boundary withdraws an unwritten request.
+    pub async fn send_direct_request<Request: Serialize, Response: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: &Request,
+    ) -> Result<
+        impl Future<Output = Result<(Response, ReadOrder), AcpError>>
+        + Send
+        + use<Transport, Request, Response>,
+        AcpError,
+    > {
         let request_id = RequestId::Number(self.next_request_id.fetch_add(1, Ordering::Relaxed));
+        let slot = self.transport.reserve_response(&request_id, method, None)?;
         let (response_sender, response_receiver) = oneshot::channel();
         lock_pending(&self.pending)
             .insert(request_id.clone(), PendingRequest::Direct(response_sender));
         let mut registration = DirectRequestRegistration {
+            written: false,
             request_id: request_id.clone(),
             pending: Arc::clone(&self.pending),
             unregister_on_drop: true,
@@ -204,22 +227,26 @@ where
             registration.remove();
             return Err(error);
         }
-        let (order, response) = response_receiver
-            .await
-            .map_err(|_| AcpError::StreamClosed)?;
-        // The reader removes direct requests before delivering their response through the
-        // oneshot, so Drop must not turn a successfully correlated request into a tombstone.
-        registration.complete();
-        match response {
-            Ok(result) => serde_json::from_value(result)
-                .map(|response| (response, order))
-                .map_err(|error| AcpError::InvalidResponse(error.to_string())),
-            Err(error) => Err(AcpError::RequestFailed(AcpRequestError {
-                code: i64::from(i32::from(error.code)),
-                message: error.message,
-                data: error.data,
-            })),
-        }
+        registration.written = true;
+        Ok(async move {
+            let _slot = slot;
+            let (order, response) = response_receiver
+                .await
+                .map_err(|_| AcpError::StreamClosed)?;
+            // The reader removes direct requests before delivering their response through the
+            // oneshot, so Drop must not turn a successfully correlated request into a tombstone.
+            registration.complete();
+            match response {
+                Ok(result) => serde_json::from_value(result)
+                    .map(|response| (response, order))
+                    .map_err(|error| AcpError::InvalidResponse(error.to_string())),
+                Err(error) => Err(AcpError::RequestFailed(AcpRequestError {
+                    code: i64::from(i32::from(error.code)),
+                    message: error.message,
+                    data: error.data,
+                })),
+            }
+        })
     }
 
     /// Starts a session request whose response must remain ordered with session events.
@@ -260,12 +287,21 @@ where
         Response: DeserializeOwned,
     {
         let request_id = RequestId::Number(self.next_request_id.fetch_add(1, Ordering::Relaxed));
-        lock_pending(&self.pending).insert(
-            request_id.clone(),
-            PendingRequest::Session {
-                session_id: session_id.clone(),
-            },
-        );
+        let reserved =
+            self.transport
+                .reserve_response(&request_id, method, Some(session_id.0.as_ref()));
+        let (slot, error) = match reserved {
+            Ok(slot) => {
+                lock_pending(&self.pending).insert(
+                    request_id.clone(),
+                    PendingRequest::Session {
+                        session_id: session_id.clone(),
+                    },
+                );
+                (slot, None)
+            }
+            Err(error) => (None, Some(error)),
+        };
         let frame = json!({
             "jsonrpc": "2.0",
             "id": request_id,
@@ -278,9 +314,15 @@ where
             pending: self.pending.clone(),
             unregister_on_drop: true,
             response: PhantomData,
+            _slot: slot,
         };
         let client = self.clone();
-        (pending, async move { client.send(frame).await })
+        (pending, async move {
+            if let Some(error) = error {
+                return Err(error);
+            }
+            client.send(frame).await
+        })
     }
 
     /// Sends a notification that intentionally has no JSON-RPC response.
@@ -305,11 +347,15 @@ where
     where
         ResultBody: Serialize,
     {
-        self.send(json!({
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "result": result,
-        }))
+        send_settlement_traced(
+            &self.transport,
+            &self.trace_sessions,
+            json!({
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": result,
+            }),
+        )
         .await
     }
 

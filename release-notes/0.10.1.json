@@ -1,0 +1,92 @@
+{
+  "schema": 1,
+  "version": "0.10.1",
+  "date": "2026-12-29",
+  "entries": [
+    {
+      "category": "important",
+      "zh-CN": "模型不可用、Agent 未安装、需要登录或无法启动时，首次发送前可能切换到其他 Agent。其他服务可能收到项目上下文并按自己的费率计费。可在节点勾选“仅限此 Agent”，或在创建运行时关闭跨 Agent 切换。",
+      "en-US": "If a model is unavailable or an agent is missing, requires sign-in, or fails to start, Ora may switch agents before the first message. Another service may receive project context and charge its own rates. Select “Only use this agent” on the node or disable agent switching when creating the run."
+    },
+    {
+      "category": "important",
+      "zh-CN": "降级到 0.9.0 会移除会话分支和编辑版本之间的关联。如果循环内有交互式 Agent，本版保存或导出的工作流可能无法在旧版运行或导入。在 0.9.0 中重新保存工作流还会丢失阶段分组。如可能需要降级，请在升级前退出 Ora 并备份数据目录。",
+      "en-US": "Downgrading to 0.9.0 removes links between session branches and edited versions. Workflows with interactive agents inside loops saved or exported in this version may fail to run or import in 0.9.0. Saving a workflow in 0.9.0 also removes stage groups. If you may need to downgrade, quit Ora and back up its data directory before upgrading."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "在原会话中编辑并重发历史提问，随时切换版本。也可以从某条回答创建独立分支。切换版本或分支不会回滚工作区文件。",
+      "en-US": "Edit and resend an earlier question, switch versions in place, or start a separate branch from a reply. Switching versions or branches leaves workspace files unchanged."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "聊天支持拖入或粘贴文档、图片和代码文件，随文字一起发送。PDF 可以只选需要的页面。",
+      "en-US": "Drag or paste documents, images, and code files into chat alongside your message. Choose which PDF pages to send."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "工作流可按阶段分组，运行时可按阶段查看进度。节点详情支持 Markdown，窄窗口下也能看清当前步骤。",
+      "en-US": "Group workflow nodes into stages and track progress by stage. Node details render Markdown, and the current step stays visible in narrow windows."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "逐项循环新增交互式 Agent，并显示输入总数。逐项循环和条件循环中的交互式节点都可开启任务达标判定，未达标时会暂停，等待你处理。",
+      "en-US": "Foreach loops now support interactive agents and show the total item count. Interactive nodes in both foreach and while loops can now check success criteria and pause for your input when a task falls short."
+    },
+    {
+      "category": "important",
+      "zh-CN": "新建节点会保存个人默认 Agent 的具体模型。旧节点若缺少 Agent 或模型，或仍使用 @auto，须选定 Agent 和具体模型才能启动工作流。受影响的已发布工作流需修改草稿后重新发布。",
+      "en-US": "New nodes save a specific model from your default agent. If an older node lacks an agent or model or still uses @auto, select both an agent and a specific model before running the workflow. For affected published workflows, edit the draft and republish."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "会话需要授权或工作流等待输入时，侧栏会标出“等待你处理”。等待提示不再遮挡对话。",
+      "en-US": "The sidebar flags chats awaiting permission and workflows waiting for input. Prompts no longer cover the conversation."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "在设置中按 Ctrl+F 可搜索角色、技能和插件。列表可展开或收起，按 Esc 可返回原来的浏览位置。",
+      "en-US": "Press Ctrl+F in Settings to find roles, skills, and plugins. Expand or collapse long lists and press Esc to return to your previous position."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "插件集合包可一键补齐新增成员。修复了插件误报更新和安装状态显示不准的问题。",
+      "en-US": "Install newly added items in a plugin pack in one step. Fixed false update notices and incorrect installation status."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "打开长对话和刷新工作流列表更流畅。浏览本机 Agent 的历史记录时，重复读取更快，内容被截断时提示更清楚。",
+      "en-US": "Long chats open more smoothly and workflow lists refresh with less flicker. Revisiting local agent history is faster, with clearer notices when content is truncated."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "减少大量输出时回复意外中断、重载窗口后消息停更和旧会话关闭拖慢其他会话的问题。",
+      "en-US": "Reduced interrupted replies during bursts of output, stalled updates after window reloads, and delays in other chats when closing an old session."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "修复工作流重试时重复发送、停止请求误伤下一轮和异常后一直显示运行中的问题。导出含循环的工作流时会保留正确的格式版本。",
+      "en-US": "Fixed duplicate sends on workflow retries, stop requests affecting the next turn, and runs stuck after errors. Exports now preserve the format version for workflows with loops."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "重新导入同名本地技能后，工作流可恢复原有引用。技能缺失或无法读取时，提示会指明需要处理的技能。",
+      "en-US": "Reimporting a local skill under the same name can restore workflow links. Errors identify which skill is missing or unreadable."
+    },
+    {
+      "category": "important",
+      "zh-CN": "工作流中的非交互式 Agent 节点开始执行后，遇到超时、断连或回复格式不合要求时会直接失败，不再自动重试。请核对文件和外部操作后再手动续跑。发送前的启动失败仍按重试设置处理。",
+      "en-US": "Once a non-interactive agent node in a workflow starts, a timeout, disconnect, or invalid response format causes it to fail without an automatic retry. Check files and external actions before resuming manually. Startup failures before sending still follow your retry settings."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "为内网配置的安装包可从指定的 Ora Cloud 服务检查并下载更新。",
+      "en-US": "Desktop builds configured for an internal network can check for and download updates from the designated Ora Cloud server."
+    },
+    {
+      "category": "important",
+      "zh-CN": "本版界面暂不支持确认交付清单。插件附带的工作流若启用了交付清单，节点可能暂停后无法正常完成。请等后续版本支持后再运行这类工作流。",
+      "en-US": "This version cannot confirm deliverable checklists in the interface. If a workflow bundled with a plugin uses one, its node may pause and fail to finish normally. Wait for a version that supports checklist confirmation before running these workflows."
+    }
+  ]
+}

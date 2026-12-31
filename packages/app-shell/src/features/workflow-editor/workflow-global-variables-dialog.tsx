@@ -26,6 +26,11 @@ import {
   type WorkflowGlobalVariable,
   type WorkflowVariableValueType,
 } from "@ora/workflow-mock";
+import {
+  WORKFLOW_FIELD_ERROR_CLASS,
+  WORKFLOW_FIELD_HELPER_CLASS,
+  WorkflowAddItemButton,
+} from "./workflow-form-fields";
 
 const SYSTEM_GLOBALS = new Set(["sys.workflow_id", "sys.timestamp"]);
 interface WorkflowGlobalVariablesDialogProps {
@@ -65,30 +70,30 @@ export function WorkflowGlobalVariablesDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="max-h-[60vh] space-y-5 overflow-y-auto pr-1">
-          <section className="space-y-2">
+          <section className="space-y-2.5">
             <div>
-              <h3 className="text-sm font-semibold">
+              <h3 className="text-[13px] font-semibold text-foreground">
                 {t("settings.workflow.systemVariables")}
               </h3>
-              <p className="mt-1 text-xs text-muted-foreground">
+              <p className={`mt-1 ${WORKFLOW_FIELD_HELPER_CLASS}`}>
                 {t("settings.workflow.systemVariablesDescription")}
               </p>
             </div>
             {draft.filter(isSystemGlobal).map((variable) => (
               <div
                 key={variable.name}
-                className="rounded-lg border border-border bg-card px-3 py-2 shadow-sm"
+                className="rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-card)] px-3 py-2.5 shadow-xs"
               >
                 <div className="flex items-center gap-1.5 text-sm">
-                  <IconVariable className="size-4 text-orange-600" />
-                  <code className="font-semibold text-foreground">
+                  <IconVariable className="size-4 text-amber-600 dark:text-amber-400" />
+                  <code className="text-[13px] font-semibold text-foreground">
                     {variable.name}
                   </code>
-                  <span className="text-xs font-medium capitalize text-muted-foreground">
+                  <span className="font-mono text-[11px] font-medium capitalize text-muted-foreground">
                     {variable.valueType}
                   </span>
                 </div>
-                <p className="mt-1 text-xs text-muted-foreground">
+                <p className={`mt-1 ${WORKFLOW_FIELD_HELPER_CLASS}`}>
                   {t(
                     variable.name === "sys.workflow_id"
                       ? "settings.workflow.workflowIdDescription"
@@ -99,12 +104,12 @@ export function WorkflowGlobalVariablesDialog({
             ))}
           </section>
 
-          <section className="space-y-2">
+          <section className="space-y-2.5">
             <div>
-              <h3 className="text-sm font-semibold">
+              <h3 className="text-[13px] font-semibold text-foreground">
                 {t("settings.workflow.customVariables")}
               </h3>
-              <p className="mt-1 text-xs text-muted-foreground">
+              <p className={`mt-1 ${WORKFLOW_FIELD_HELPER_CLASS}`}>
                 {t("settings.workflow.customVariablesDescription")}
               </p>
             </div>
@@ -116,10 +121,11 @@ export function WorkflowGlobalVariablesDialog({
                 <div
                   // The name is editable, so the row position stays stable while the user types.
                   key={index}
-                  className="space-y-1 rounded-lg border border-border p-2"
+                  className="space-y-1.5 rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] p-2"
                 >
                   <div className="grid grid-cols-[minmax(0,1.5fr)_minmax(130px,0.75fr)_minmax(0,1.5fr)_32px] items-center gap-2">
                     <Input
+                      className="h-8"
                       value={variable.name}
                       required
                       aria-invalid={!variable.name.includes(".")}
@@ -143,6 +149,7 @@ export function WorkflowGlobalVariablesDialog({
                       }}
                     >
                       <SelectTrigger
+                        className="h-8 w-full"
                         aria-label={t("settings.workflow.globalVariableType", {
                           index: index + 1,
                         })}
@@ -158,6 +165,7 @@ export function WorkflowGlobalVariablesDialog({
                       </SelectContent>
                     </Select>
                     <Input
+                      className="h-8"
                       value={formatWorkflowVariableValue(
                         variable.value,
                         variable.valueType,
@@ -197,6 +205,7 @@ export function WorkflowGlobalVariablesDialog({
                       type="button"
                       variant="ghost"
                       size="icon-sm"
+                      className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                       aria-label={t("settings.workflow.removeGlobalVariable", {
                         index: index + 1,
                       })}
@@ -206,7 +215,7 @@ export function WorkflowGlobalVariablesDialog({
                         )
                       }
                     >
-                      <IconTrash />
+                      <IconTrash className="size-3.5" />
                     </Button>
                   </div>
                   {variable.value !== undefined &&
@@ -214,7 +223,7 @@ export function WorkflowGlobalVariablesDialog({
                       variable.value,
                       variable.valueType,
                     ).valid && (
-                      <p className="px-1 text-[11px] text-destructive">
+                      <p className={`px-1 ${WORKFLOW_FIELD_ERROR_CLASS}`}>
                         {t("settings.workflow.variableValueInvalid", {
                           type: variable.valueType,
                         })}
@@ -223,11 +232,7 @@ export function WorkflowGlobalVariablesDialog({
                 </div>
               );
             })}
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="w-full"
+            <WorkflowAddItemButton
               onClick={() =>
                 setDraft((current) => [
                   ...current,
@@ -238,13 +243,13 @@ export function WorkflowGlobalVariablesDialog({
                 ])
               }
             >
-              <IconPlus />
+              <IconPlus className="size-3.5" />
               {t("settings.workflow.addGlobalVariable")}
-            </Button>
+            </WorkflowAddItemButton>
           </section>
         </div>
         <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>
             {t("common.cancel")}
           </Button>
           <Button

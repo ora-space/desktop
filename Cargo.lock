@@ -3721,6 +3721,7 @@ version = "0.0.0"
 dependencies = [
  "agent-client-protocol-schema",
  "chrono-tz",
+ "gitlancer",
  "ora-acp",
  "ora-contracts",
  "ora-domain",
@@ -3965,6 +3966,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "urlencoding",
+ "uuid",
  "windows 0.62.2",
  "windows-sys 0.61.2",
  "zip 2.4.2",

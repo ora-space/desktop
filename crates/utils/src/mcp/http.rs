@@ -15,25 +15,34 @@ const SESSION_HEADER: &str = "mcp-session-id";
 
 /// POSTs initialize and tools/list to a Streamable HTTP endpoint within one hard deadline.
 ///
-/// The overall timeout bounds the whole handshake — including connect, TLS, every POST, and the
-/// teardown DELETE — so a slow peer can never stretch a probe into several per-request timeouts.
+/// The deadline covers connection through tools/list. A silent DELETE cannot undo success.
 pub async fn probe_http(
     url: Url,
     headers: Vec<(String, String)>,
     overall_timeout: Duration,
 ) -> Result<(), ProbeError> {
-    match tokio::time::timeout(overall_timeout, run_http(url, headers, overall_timeout)).await {
-        Ok(result) => result,
-        Err(_) => Err(ProbeError::Timeout),
+    let (client, user_headers, session_id) =
+        tokio::time::timeout(overall_timeout, run_http(&url, headers, overall_timeout))
+            .await
+            .map_err(|_| ProbeError::Timeout)??;
+    if let Some(session_id) = session_id {
+        // Bound best-effort cleanup separately. Redirects still violate the transport policy.
+        let cleanup = delete_session(&client, &url, &user_headers, &session_id);
+        if let Ok(Err(ProbeError::HandshakeFailed)) =
+            tokio::time::timeout(Duration::from_millis(250), cleanup).await
+        {
+            return Err(ProbeError::ToolsUnavailable);
+        }
     }
+    Ok(())
 }
 
 /// Keeps credentials on the configured endpoint and bounds every response allocation.
 async fn run_http(
-    url: Url,
+    url: &Url,
     headers: Vec<(String, String)>,
     overall_timeout: Duration,
-) -> Result<(), ProbeError> {
+) -> Result<(Client, HeaderMap, Option<String>), ProbeError> {
     let client = Client::builder()
         // Custom MCP headers may contain credentials. Neither redirects nor ambient proxy
         // configuration is authorized to choose another recipient for them.
@@ -48,7 +57,7 @@ async fn run_http(
     let user_headers = build_user_headers(&headers)?;
     let (initialize_body, session_id) = post_rpc(
         &client,
-        &url,
+        url,
         &user_headers,
         None,
         &initialize_request(1),
@@ -62,7 +71,7 @@ async fn run_http(
 
     post_rpc(
         &client,
-        &url,
+        url,
         &user_headers,
         session_id.as_deref(),
         &initialized_notification(),
@@ -72,7 +81,7 @@ async fn run_http(
 
     let (tools_body, _) = post_rpc(
         &client,
-        &url,
+        url,
         &user_headers,
         session_id.as_deref(),
         &tools_list_request(2),
@@ -91,15 +100,7 @@ async fn run_http(
         return Err(ProbeError::ToolsUnavailable);
     }
 
-    if let Some(session_id) = session_id {
-        // Explicit teardown is best-effort: servers MAY reject it (405) or already be gone.
-        if let Err(ProbeError::HandshakeFailed) =
-            delete_session(&client, &url, &user_headers, &session_id).await
-        {
-            return Err(ProbeError::ToolsUnavailable);
-        }
-    }
-    Ok(())
+    Ok((client, user_headers, session_id))
 }
 
 /// Whether one POST must return a JSON-RPC message body.

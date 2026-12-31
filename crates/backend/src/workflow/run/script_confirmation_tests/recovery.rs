@@ -117,6 +117,8 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap()
@@ -350,6 +352,8 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap()
@@ -760,6 +764,8 @@ rollback_confirmation: runs.confirm_resume_for_test(&run_id, ResumeRollbackMode:
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap()
@@ -1090,6 +1096,8 @@ fn shared_worktree_recovery_excludes_other_public_admissions() {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap()
@@ -1341,6 +1349,8 @@ fn recovery_rejects_foreign_checkout_and_deleted_sources() {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap()

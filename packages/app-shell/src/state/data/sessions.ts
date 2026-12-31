@@ -58,7 +58,17 @@ export function cacheRenamedSession(
   // previous cache entry when the transport returns the same session reference.
   queryClient.setQueryData<Session[]>(sessionKeys.sessions, (current) =>
     (current ?? []).map((candidate) =>
-      candidate.id === session.id ? { ...session } : candidate,
+      candidate.id === session.id
+        ? { ...session }
+        : session.manualTitle &&
+            (candidate.entryId ?? candidate.id) ===
+              (session.entryId ?? session.id)
+          ? {
+              ...candidate,
+              title: session.manualTitle,
+              manualTitle: session.manualTitle,
+            }
+          : candidate,
     ),
   );
   void queryClient.invalidateQueries({

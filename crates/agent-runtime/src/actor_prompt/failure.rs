@@ -4,7 +4,6 @@
 //! failure, and the single retry of a stale restored session — stay readable together.
 
 use super::*;
-use crate::actor::publish_setup;
 use crate::config_changes::{SessionAfterTurn, TurnChannelEnd, TurnReceiver};
 use crate::support::{map_prompt_error, provider_session_invalid};
 
@@ -40,29 +39,42 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             reusable,
             saw_output,
             retry_blocks.is_some(),
-            self.load_restoration,
+            &self.load_restoration,
         );
         if retry_stale_load && !self.session_mcp.preserve_provider_identity() {
             ora_debug!(
                 session_id = %self.session.id,
                 "first prompt after session/load failed without output; rebuilding and retrying",
             );
-            match self.replace_stale_session(channel).await {
+            match self
+                .replace_stale_session(channel, record_prompt.workflow)
+                .await
+            {
                 Ok(setup) => {
                     for update in &setup {
                         followers.send_update(update, None);
                     }
-                    if !publish_setup(&events, setup) {
+                    // Unlike initial admission, the first attempt may have filled the queue.
+                    if let Err(delivery) = setup
+                        .into_iter()
+                        .try_for_each(|update| follow::send_owner_update(&events, update, None))
+                    {
                         self.record_cleanup(operation_id, Ok(()));
-                        end_report.record(PromptEndCause::StreamDropped);
-                        // The host stopped reading this recorded turn's events (D1).
+                        let (cause, ended_by, error) = delivery.before_send();
+                        end_report.record(cause);
                         self.end_timed_turn_with(
                             StopReason::Cancelled,
                             tool_timings,
-                            Some(TurnEndedBy::SessionEnd),
-                            None,
+                            ended_by,
+                            error
+                                .as_ref()
+                                .and_then(|error| error.turn_failure().cloned()),
+                            false,
                         );
                         followers.finish(StopReason::Cancelled);
+                        if let Some(error) = error {
+                            let _ = end_report.send_terminal(&events, Err(error));
+                        }
                         return;
                     }
                     return Box::pin(self.run_prompt_attempt(
@@ -98,10 +110,10 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         tool_timings,
                         None,
                         turn_failure,
+                        saw_output,
                     );
                     followers.finish(StopReason::Cancelled);
-                    self.load_restoration = LoadRestoration::NotRestored;
-                    let _ = events.try_send(Err(failure));
+                    let _ = end_report.send_terminal(&events, Err(failure));
                     return;
                 }
             }
@@ -119,12 +131,26 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             failure
         };
         let turn_failure = failure.turn_failure().cloned();
-        self.end_timed_turn_with(StopReason::Cancelled, tool_timings, None, turn_failure);
+        self.end_timed_turn_with(
+            StopReason::Cancelled,
+            tool_timings,
+            None,
+            turn_failure,
+            saw_output,
+        );
         followers.finish(StopReason::Cancelled);
-        self.load_restoration = LoadRestoration::NotRestored;
+        // A disabled retry budget stops this input. Remember the explicit rejection
+        // so a later, manually submitted input does not reuse the invalid session.
+        self.load_restoration = if record_prompt.workflow && session_invalid {
+            LoadRestoration::RebuildRequired {
+                model: crate::model_config::current_model(&self.reported_config_options),
+            }
+        } else {
+            LoadRestoration::NotRestored
+        };
         let end = TurnChannelEnd::of(
             SessionAfterTurn::after(reusable, session_invalid),
-            TurnReceiver::from_send(&events.try_send(Err(failure))),
+            TurnReceiver::from_send(&end_report.send_terminal(&events, Err(failure))),
         );
         self.end_on_channel(channel, end).await;
     }

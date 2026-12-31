@@ -1,3 +1,5 @@
+import "./workflow-tokens.css";
+
 export { WorkflowNodeCardShell } from "./card-shell";
 export {
   WorkflowMembershipProvider,

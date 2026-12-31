@@ -77,6 +77,25 @@ export type CompleteWorkflowNodeResponse = { run: WorkflowRun };
 export type ConfirmAgentCompletion = { signalId: string };
 
 /**
+ * Confirms the current runtime deliverable checklist revision of one awaiting node.
+ *
+ * The confirmation binds to the exact revision and digest the client saw, so a stale page cannot
+ * confirm a newer declaration and a concurrent completion is serialized by the per-run gate.
+ */
+export type ConfirmWorkflowNodeChecklistRequest = {
+  runId: string;
+  nodeId: string;
+  nodeRunId: string;
+  revision: number;
+  digest: string;
+};
+
+/**
+ * Returns the run after the checklist confirmation committed.
+ */
+export type ConfirmWorkflowNodeChecklistResponse = { run: WorkflowRun };
+
+/**
  * Persists explicit user confirmation for every script node in a workflow run.
  */
 export type ConfirmWorkflowRunScriptsRequest = {
@@ -116,6 +135,14 @@ export type CreateWorkflowRunRequest = {
   snapshotId?: string;
   kickoffInput?: string;
   name?: string;
+  /**
+   * False confines the run to each explicit Agent or the runner's personal default.
+   */
+  allowAgentSwitch?: boolean;
+  /**
+   * Local runner preference, never part of a shared workflow definition.
+   */
+  preferredAgent?: string;
   /**
    * `None` means inject last-failure context (the same as `Some(true)`).
    */
@@ -268,6 +295,10 @@ export type GetWorkflowRunResponse = {
    */
   iterationTotalItems?: { [key in string]: number };
   /**
+   * Settled foreach branches keyed by live condition node-run ID, absent on older hosts.
+   */
+  iterationConditionDecisions?: { [key in string]: string };
+  /**
    * Loop round identities; internal variable pools and branch decisions remain private.
    */
   scopes?: Array<WorkflowExecutionScope>;
@@ -306,6 +337,10 @@ export type InspectWorkflowSkillAmbiguitiesResponse = {
    * Enabled plugin namespace references that cannot be resolved by bare-name rewriting.
    */
   blockingNodes: Array<WorkflowSkillAmbiguityNode>;
+  /**
+   * Retired local Skill IDs still referenced anywhere in the graph (enabled or disabled).
+   */
+  staleLocalSkills: Array<WorkflowStaleLocalSkillGroup>;
 };
 
 /**
@@ -1045,3 +1080,25 @@ export type WorkflowSkillAmbiguityGroup = {
  * One executable agent node referencing an ambiguous bare-name skill group.
  */
 export type WorkflowSkillAmbiguityNode = { nodeId: string; nodeTitle: string };
+
+/**
+ * One retired local Skill catalog ID still referenced by a workflow snapshot.
+ */
+export type WorkflowStaleLocalSkillGroup = {
+  /**
+   * The retired local catalog ID still stored on bindings (including disabled bindings).
+   */
+  oldReference: string;
+  /**
+   * Name the retired local Skill had, so surfaces can avoid showing the raw catalog ID.
+   */
+  localSkillName: string;
+  /**
+   * Every node binding this exact retired ID, enabled or disabled.
+   */
+  affectedNodes: Array<WorkflowSkillAmbiguityNode>;
+  /**
+   * Current active local Skill with the same name, when one exists.
+   */
+  candidate: WorkflowSkillAmbiguityCandidate | null;
+};
