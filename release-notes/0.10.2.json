@@ -5,8 +5,8 @@
   "entries": [
     {
       "category": "important",
-      "zh-CN": "首次发送无项目聊天消息后，当前数据将无法降级到旧版。需要回退的用户请在升级前备份数据。",
-      "en-US": "After you send your first message without a project, your data can no longer be downgraded. Back up your data before upgrading if you may need to roll back."
+      "zh-CN": "首次尝试在无项目聊天中发送消息后，旧版可能无法再用当前数据启动。即使消息未送达或删除聊天，限制也可能仍在。如需回退，请在升级前退出 Ora 并备份数据目录。",
+      "en-US": "After you first try to send a message without a project, older versions may no longer start with your data, even if the message never arrives or you delete the chat. To keep the option to roll back, quit Ora and back up your data folder before upgrading."
     },
     {
       "category": "feature",
@@ -15,13 +15,13 @@
     },
     {
       "category": "feature",
-      "zh-CN": "普通聊天中，助手回复时可以排队发送文字追问。等待中的消息可以编辑，重启后会暂停，等你确认再继续。",
-      "en-US": "Queue text follow-ups while the assistant replies in a regular chat. You can edit queued messages. After a restart, the queue waits for you to resume it."
+      "zh-CN": "普通聊天中可排队发送文字追问，也可编辑等待中的消息。部分 Agent 需要逐条点击「继续」。重启后，所有队列都会暂停，等你确认继续。",
+      "en-US": "Queue and edit text follow-ups while the assistant replies in a regular chat. Some agents require you to click Continue for each message. After a restart, all queues wait for you to resume them."
     },
     {
       "category": "feature",
-      "zh-CN": "从助手回复中点击文件路径可定位到对应行，也可以另存文件或用其他应用打开。返回 Ora 时会提醒你文件是否有改动。",
-      "en-US": "Click a file reference in a reply to jump to the cited line, save a copy or open it in another app. Ora alerts you if the file changed while you were away."
+      "zh-CN": "点击助手回复中的文件路径可定位到对应行。在 Windows 上还可以另存文件，或用默认应用、VS Code 打开。用这些应用修改文件后，返回 Ora 时会收到提醒。",
+      "en-US": "Click a file reference in a reply to jump to the cited line. On Windows, you can also save a copy or open the file in its default app or VS Code. Ora alerts you when you return if the file changed."
     },
     {
       "category": "feature",
@@ -35,8 +35,8 @@
     },
     {
       "category": "improvement",
-      "zh-CN": "在输入框的加号菜单里搜索技能和命令，或把文件拖进输入框添加引用。",
-      "en-US": "Search skills and commands in the plus menu or drag files into the message box to reference them."
+      "zh-CN": "在加号菜单中搜索技能和命令。拖入文件夹或无法作为附件发送的文件时，输入框会插入引用。",
+      "en-US": "Search skills and commands in the plus menu. Drag a folder or a file that cannot be attached into the message box to insert a reference."
     },
     {
       "category": "improvement",
@@ -45,8 +45,8 @@
     },
     {
       "category": "improvement",
-      "zh-CN": "文件面板支持预览 Markdown 和查看源码。修复了部分中文源文件打不开、文件写完后预览仍报错的问题。",
-      "en-US": "Preview Markdown or view its source in the file panel. Fixed errors opening some Chinese text files and stale errors after a file finishes saving."
+      "zh-CN": "文件面板支持预览 Markdown，预览失败时自动切回源码。修复了正文被误当作元数据、部分含中文的源文件打不开和保存后预览仍报错的问题。",
+      "en-US": "Preview Markdown in the file panel. If rendering fails, the panel switches to source view. Fixed body text mistaken for metadata, errors opening some source files with Chinese text and stale errors after saving."
     },
     {
       "category": "improvement",
@@ -60,8 +60,8 @@
     },
     {
       "category": "improvement",
-      "zh-CN": "指定的可信市场源同步后会自动安装 CodeAgent。此后手动卸载，后续同步会记住你的选择。",
-      "en-US": "CodeAgent installs automatically when the designated trusted marketplace syncs. If you uninstall it afterward, future syncs respect your choice."
+      "zh-CN": "指定的可信市场源同步成功后，会自动安装缺失的 CodeAgent，保留已有安装。旧版未记录的卸载可能导致升级后补装一次。从本版起，手动卸载后不会自动装回。",
+      "en-US": "When the designated trusted marketplace syncs successfully, it installs CodeAgent if missing and keeps existing installations. An uninstall from an older version may lead to a one-time reinstall after upgrading. Future syncs respect manual removals made in this version."
     },
     {
       "category": "improvement",
@@ -75,8 +75,8 @@
     },
     {
       "category": "fix",
-      "zh-CN": "工作流连线可从输入端拖到目标卡片。修复了无效连线被误接、缩放时卡片抖动和不同阶段摘要互相影响选路状态的问题。",
-      "en-US": "Drag from an input to a card to connect workflow nodes. Fixed invalid connections, flickering cards during zoom and incorrect branch status across stage summaries."
+      "zh-CN": "工作流连线可从输入端拖到目标卡片。修复了无效连线被误接和缩放时卡片抖动的问题。",
+      "en-US": "Drag from an input to a card to connect workflow nodes. Fixed invalid connections and flickering cards during zoom."
     },
     {
       "category": "fix",
@@ -85,13 +85,18 @@
     },
     {
       "category": "fix",
-      "zh-CN": "修复了下载插件日志时误报失败或重复保存的问题，已有文件也不会被覆盖。",
-      "en-US": "Fixed misleading errors and duplicate saves when downloading plugin logs. Existing files are protected from overwrites."
+      "zh-CN": "修复了下载插件日志时误报失败或重复保存的问题。下载失败时，原有文件保持不变。",
+      "en-US": "Fixed misleading errors and duplicate saves when downloading plugin logs. If a download fails, your existing file stays intact."
     },
     {
       "category": "fix",
       "zh-CN": "修复了聊天内容超出窗口，以及在 Windows 和 Linux 打开设置后无法操作窗口按钮的问题。",
       "en-US": "Fixed chat content overflowing its pane and restored access to window controls in Settings on Windows and Linux."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "在支持此功能的 Codex 和 Claude 会话中，点击「引导」可给正在进行的回复补充文字指令。按回车仍会把消息加入队列。",
+      "en-US": "In supported Codex and Claude chats, click Steer to add instructions while the assistant is replying. Pressing Enter still queues the message."
     }
   ]
 }
