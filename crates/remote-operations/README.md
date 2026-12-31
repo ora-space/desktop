@@ -15,16 +15,17 @@ connection never leads to doing something twice, or to claiming a result nobody 
   through. Reads do not wait for it.
 - **Missing is not always proof**: an operation the server does not know was not executed only if
   the server's record is the one it was sent to and has lost nothing. The record's identity, and
-  the operation it is known to have registered last, tell. Otherwise the outcome is unknown.
+  the operation it is known to have registered last, tell. Which one is last follows from the
+  number the server gave it, not from any clock. Otherwise the outcome is unknown.
 - **Unknown holds the session**: until `mark_told` says that the agent knows, nothing new begins.
 - **A wish to stop is stored first** and carried out as soon as the server can be told, after the
   check of the next login if need be. Until the server confirms it, it is pending. What the user
   wanted to stop stays marked, so that nobody starts it again unasked.
 - **Read before changing**: `reads` remembers per session which parts of which content its agent was
   shown, so this crate, not the caller, tells the server which file with what content a change may
-  replace. An edit
-  needs any part of the present file, replacing all of it needs every part. It is kept in memory:
-  a new context, another agent or a restart begins with nothing read.
+  replace. An edit needs any part of the present file, replacing all of it needs every part. It is
+  kept in memory: a new context, another agent or a restart begins with nothing read, and a change
+  that an earlier context asked for does not profit from what the new one reads.
 - **Unknown is not over**: a command whose record the server cannot read has an unknown outcome,
   but as long as it runs it stays listed and can be stopped, even if this computer has no record of
   it either.
