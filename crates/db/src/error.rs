@@ -25,6 +25,10 @@ impl fmt::Display for MigrationDirection {
 pub enum DatabaseError {
     #[error("unsupported or inconsistent legacy task database")]
     UnsupportedTaskDatabase,
+    #[error("cannot inspect legacy Git repository: {0}")]
+    LegacyRepository(#[source] std::io::Error),
+    #[error("cannot resolve legacy Git worktrees, retry migration after fixing Git: {0}")]
+    LegacyWorktrees(#[source] ora_application::TaskWorktreeProvisionerError),
     #[error("the workflow that owns this run was deleted")]
     WorkflowRunWorkflowDeleted,
     #[error("cannot apply the confirmed foreach projection: {0}")]

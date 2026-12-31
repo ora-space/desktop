@@ -16,11 +16,10 @@ impl AgentRef {
     /// Third-party and already qualified identities must never be rebound.
     pub fn legacy_identity(value: &str) -> String {
         match value {
-            "ora-space.opencode"
-            | "ora-space.codex"
-            | "ora-space.codeagentcli"
-            | "ora-space.claude"
-            | "ora-space.nga" => format!("official/{value}"),
+            "ora-space.codeagentcli" => "official/ora-space.codeagent".to_owned(),
+            "ora-space.opencode" | "ora-space.codex" | "ora-space.claude" | "ora-space.nga" => {
+                format!("official/{value}")
+            }
             _ => value.to_owned(),
         }
     }

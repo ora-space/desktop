@@ -152,12 +152,29 @@ fn restores_the_registered_branch_checkout() {
         [project.to_str().unwrap()],
     )
     .unwrap();
-    reconcile_database_versions(
-        &mut db,
-        &default_migration_catalog().unwrap(),
-        &SystemTimestampSource,
-    )
-    .unwrap();
+    // A temporarily unreadable Git repository must leave the task database retryable.
+    let git_dir = project.join(".git");
+    let saved = project.join(".git-saved");
+    std::fs::rename(&git_dir, &saved).unwrap();
+    std::fs::write(&git_dir, "gitdir: missing").unwrap();
+    let catalog = default_migration_catalog().unwrap();
+    assert!(matches!(
+        reconcile_database_versions(&mut db, &catalog, &SystemTimestampSource),
+        Err(DatabaseError::LegacyWorktrees(_))
+    ));
+    assert!(db.prepare("SELECT task_id FROM sessions").is_ok());
+    assert!(db.prepare("SELECT * FROM legacy_task_sessions").is_err());
+    std::fs::remove_file(&git_dir).unwrap();
+    std::fs::rename(saved, git_dir).unwrap();
+    db.execute("UPDATE sessions SET agent_cli='ora-space.codeagentcli'", [])
+        .unwrap();
+    reconcile_database_versions(&mut db, &catalog, &SystemTimestampSource).unwrap();
+    let provider: String = db
+        .query_row("SELECT agent_cli FROM sessions WHERE id='s'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(provider, "official/ora-space.codeagent");
     let actual:String=db.query_row("SELECT json_extract(locator_json,'$.path') FROM workspace_locations l JOIN tasks t ON t.workspace_id=l.id",[],|r|r.get(0)).unwrap();
     assert_eq!(
         std::fs::canonicalize(actual).unwrap(),

@@ -216,3 +216,21 @@ fn reads_task_metadata_and_writes_workspace_fields() {
     assert!(encoded.get("taskId").is_none());
     assert!(encoded.get("agentCli").is_none());
 }
+
+/// Task-era CodeAgent changed its package name when providers became namespaced.
+#[test]
+fn task_codeagent_matches_the_installed_plugin_across_switches() {
+    let mut meta: HistoryRecord = serde_json::from_str(r#"{"type":"meta","schemaVersion":1,"sessionId":"s","taskId":"task","agentCli":"ora-space.codeagentcli","agentSessionId":"remote","cwd":"/repo"}"#).unwrap();
+    let mut switch: HistoryRecord = serde_json::from_str(r#"{"type":"agentSwitched","from":"ora-space.codeagentcli","to":"custom/provider","agentSessionId":"next"}"#).unwrap();
+    for record in [&mut meta, &mut switch] {
+        record.qualify_task_bindings();
+        record.qualify_task_bindings();
+    }
+    let switch = serde_json::to_value(switch).unwrap();
+    assert_eq!(switch["from"], "official/ora-space.codeagent");
+    assert_eq!(
+        switch["from"],
+        serde_json::to_value(meta).unwrap()["agentRef"]
+    );
+    assert_eq!(switch["to"], "custom/provider");
+}

@@ -124,12 +124,22 @@ fn import_locations(tx: &Transaction<'_>, prefix: &str) -> Result<(), DatabaseEr
         let root = std::path::PathBuf::from(row.get::<_, String>(1)?);
         let branch: Option<String> = row.get(2)?;
         let mut path = std::path::PathBuf::from(format!("{prefix}{id}"));
-        if !row.get::<_, bool>(5)? && root.is_absolute() && root.join(".git").exists() {
-            let checkouts = projects.entry(root.clone()).or_insert_with(|| {
-                ora_application::GitTaskWorktreeProvisioner::new(root)
-                    .linked_checkout_paths()
-                    .unwrap_or_default()
-            });
+        if !row.get::<_, bool>(5)?
+            && root.is_absolute()
+            && root
+                .join(".git")
+                .try_exists()
+                .map_err(DatabaseError::LegacyRepository)?
+        {
+            let checkouts = match projects.entry(root.clone()) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let paths = ora_application::GitTaskWorktreeProvisioner::new(root)
+                        .linked_checkout_paths()
+                        .map_err(DatabaseError::LegacyWorktrees)?;
+                    entry.insert(paths)
+                }
+            };
             if let Some(existing) = branch.as_ref().and_then(|name| checkouts.get(name)) {
                 path = existing.clone();
             }
