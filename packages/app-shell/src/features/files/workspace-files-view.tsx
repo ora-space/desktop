@@ -35,7 +35,10 @@ import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
 import { useContractsClient } from "../../contracts-client-context";
 import { displayPath } from "../chat/turn-diff-files";
 import { MarkdownDocument } from "../chat/markdown-message";
-import { MAX_HIGHLIGHT_BYTES } from "./workspace-file-viewer-utils";
+import {
+  fitsMarkdownPreview,
+  MAX_HIGHLIGHT_BYTES,
+} from "./workspace-file-viewer-utils";
 import type { Components } from "react-markdown";
 import {
   isAbsoluteWorkspacePath,
@@ -590,12 +593,18 @@ export function WorkspaceFilesView({
 
   const visual =
     selectedPath === null ? null : workspaceFileVisual(selectedPath);
-  const canPreview =
+  const markdown =
     (visual?.language === "markdown" || visual?.language === "mdx") &&
     fileQuery.data !== undefined &&
     !fileQuery.error &&
-    fileQuery.data.sizeBytes <= MAX_HIGHLIGHT_BYTES;
-  const preview = canPreview && selection === null;
+    fileQuery.data.sizeBytes <= MAX_HIGHLIGHT_BYTES
+      ? fileQuery.data.content
+      : undefined;
+  const canPreview = useMemo(
+    () => markdown !== undefined && fitsMarkdownPreview(markdown),
+    [markdown],
+  );
+  const preview = canPreview && markdown !== undefined && selection === null;
 
   const body = (
     <div className="min-h-0 flex-1">
@@ -641,6 +650,11 @@ export function WorkspaceFilesView({
                   )}
                 </div>
                 <div className="flex min-h-0 flex-1 flex-col">
+                  {markdown !== undefined && !canPreview && (
+                    <p className="shrink-0 border-b border-border bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground">
+                      {t("files.largeMarkdownSource")}
+                    </p>
+                  )}
                   {fileQuery.isLoading ? (
                     <ViewerMessage>{t("files.loading")}</ViewerMessage>
                   ) : fileQuery.error ? (
@@ -651,7 +665,7 @@ export function WorkspaceFilesView({
                     <ScrollArea key={selectedPath} className="min-h-0 flex-1">
                       <div className="p-4">
                         <MarkdownDocument
-                          content={fileQuery.data.content}
+                          content={markdown}
                           components={fileMarkdownComponents}
                         />
                       </div>

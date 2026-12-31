@@ -294,6 +294,29 @@ describe("WorkspaceFilesView file requests", () => {
     expect(screen.getByRole("heading", { name: "Title" })).toBeInTheDocument();
   });
 
+  it.each([
+    ["many short rows", "- row\r\n".repeat(1500)],
+    ["one long paragraph", "a".repeat(100001)],
+  ])(
+    "falls back to source for Markdown with %s below the byte limit",
+    async (_, content) => {
+      const { container } = renderRequestedFile(
+        "generated.md",
+        undefined,
+        undefined,
+        undefined,
+        content,
+      );
+      expect(
+        await screen.findByText(/文档较长|Showing source/),
+      ).toBeInTheDocument();
+      expect(container.querySelector(".workspace-file-viewer")).not.toBeNull();
+      expect(
+        screen.queryByRole("button", { name: /查看源码|View source/ }),
+      ).toBeNull();
+    },
+  );
+
   it("preserves the plain text size guard for multibyte Markdown", async () => {
     const { container } = renderRequestedFile(
       "large.md",

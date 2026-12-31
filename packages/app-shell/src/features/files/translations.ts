@@ -14,6 +14,7 @@ export const filesTranslations = {
     "files.selectFile": "选择一个文件进行只读查看",
     "files.viewSource": "查看源码",
     "files.preview": "预览",
+    "files.largeMarkdownSource": "文档较长，已切换到源码以保持流畅。",
     "files.loading": "正在加载…",
     "files.searching": "正在搜索…",
     "files.noResults": "没有搜索结果",
@@ -57,6 +58,8 @@ export const filesTranslations = {
     "files.selectFile": "Select a file to open it read-only",
     "files.viewSource": "View source",
     "files.preview": "Preview",
+    "files.largeMarkdownSource":
+      "Showing source to keep this long document responsive.",
     "files.loading": "Loading…",
     "files.searching": "Searching…",
     "files.noResults": "No search results",

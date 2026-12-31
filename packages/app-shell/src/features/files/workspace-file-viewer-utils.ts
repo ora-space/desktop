@@ -1,5 +1,12 @@
 export const MAX_HIGHLIGHT_BYTES = 512 * 1024;
 
+// Unlike the source viewer, GFM mounts the entire document, including every
+// table row and code block. Bound both long paragraphs and dense line lists.
+export function fitsMarkdownPreview(content: string): boolean {
+  if (content.length > 100_000) return false;
+  return content.split(/\r\n|\r|\n/, 1501).length <= 1500;
+}
+
 /** Browser default tab advance inside `<pre>` (CSS `tab-size: 8`). */
 const TAB_COLUMNS = 8;
 
