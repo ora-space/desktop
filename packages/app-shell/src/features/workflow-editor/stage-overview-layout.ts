@@ -126,6 +126,7 @@ export function buildOverview(graph: StageGraph, mode: FoldMode) {
       next.set(source, targets);
       incoming.set(target, (incoming.get(target) ?? 0) + 1);
     }
+    const fanIn = new Map(incoming);
     const boxes: Box[] = [];
     let level = view.segments.filter((s) => !incoming.has(s)),
       x = 0,
@@ -172,7 +173,10 @@ export function buildOverview(graph: StageGraph, mode: FoldMode) {
       }
       height = Math.max(height, y - 48);
       x += width + 110;
-      level = following;
+      // Keep the straight-through branch above shared exit nodes.
+      level = following.sort(
+        (a, b) => (fanIn.get(a) ?? 0) - (fanIn.get(b) ?? 0),
+      );
     }
     return visited === view.segments.length
       ? { boxes, width: x - 110, height }
@@ -208,13 +212,45 @@ export function buildOverview(graph: StageGraph, mode: FoldMode) {
     link.originals.push(edge);
     links.set(key, link);
   }
+  const exits = new Map<string, number>();
+  for (const { target } of links.values())
+    exits.set(target, (exits.get(target) ?? 0) + 1);
+  const lanes = new Map<string, number>();
   return {
     boxes: area.boxes,
-    links: [...links.values()],
+    links: [...links.values()].map((link) => {
+      const from = owners.get(link.source)!,
+        to = owners.get(link.target)!;
+      const right = from.x + from.width;
+      // A long exit routed along the centre line is hidden by the intervening cards.
+      // Keep the first bend and its branch label next to the originating card.
+      const blocked =
+        to.x - right > 110 &&
+        area.boxes.some(
+          (box) =>
+            box.x >= right &&
+            box.x < to.x &&
+            box.y <= from.y + from.height / 2 &&
+            box.y + box.height >= from.y + from.height / 2,
+        );
+      if (!blocked) return { ...link, rail: undefined };
+      const below = Math.max(
+        from.y + from.height,
+        ...area.boxes
+          .filter(
+            (box) =>
+              box.x >= right && box.x < to.x && box.y < to.y + to.height / 2,
+          )
+          .map((box) => box.y + box.height),
+      );
+      const lane = lanes.get(link.target) ?? 0;
+      lanes.set(link.target, lane + 1);
+      const count = exits.get(link.target) ?? 1;
+      return { ...link, rail: below + 12 + (28 * (lane + 1)) / (count + 1) };
+    }),
     owners,
     nodes,
     layout,
-
     stageById,
   };
 }

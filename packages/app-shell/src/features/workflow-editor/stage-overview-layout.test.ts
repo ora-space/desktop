@@ -38,6 +38,39 @@ const graph = {
 };
 const mode = { kind: "overview" } as const;
 describe("stage overview boundaries", () => {
+  it("routes shared early exits around intervening cards with separate lanes", () => {
+    const ids = ["first", "second", "third", "fourth", "exit", "done"];
+    const nodes = ids.map((id, i) =>
+      source(id, i < 4 ? "condition" : "output"),
+    );
+    const edges = ids.slice(0, 4).flatMap((id, i) => [
+      {
+        source: id,
+        target: i === 3 ? "done" : ids[i + 1],
+        sourceHandle: "yes",
+      },
+      { source: id, target: "exit", sourceHandle: "else" },
+    ]);
+    const view = buildOverview(
+      {
+        nodes,
+        edges,
+        stageLayout: { stages, byNode: { first: "a", second: "b" } },
+      },
+      mode,
+    )!;
+    const routes = view.links.filter(
+      (l) => l.target === "exit" && l.source !== "fourth",
+    );
+    const middle = view.owners.get("third")!;
+    expect(routes).toHaveLength(3);
+    expect(new Set(routes.map((l) => l.rail)).size).toBe(3);
+    for (const route of routes) {
+      expect(route.rail).toBeGreaterThan(middle.y + middle.height);
+      expect(route.rail).toBeLessThan(view.owners.get("exit")!.y);
+    }
+    expect(view.owners.get("done")!.y).toBe(0);
+  });
   it("keeps root terminals and omits unusable fold modes", () => {
     for (const stageLayout of [
       undefined,

@@ -1,6 +1,8 @@
 import { useState, useEffect, useId, type ReactNode } from "react";
 import {
   Background,
+  BaseEdge,
+  type EdgeProps,
   Controls,
   useReactFlow,
   Handle,
@@ -95,6 +97,80 @@ function Card({ data }: NodeProps<CardNode>) {
   );
 }
 const types = { stageCard: Card };
+type OverviewEdge = Edge<{ text: string; rail?: number }>;
+function ExitEdge({
+  id,
+  sourceX,
+  sourceY,
+  targetX,
+  targetY,
+  markerEnd,
+  style,
+  label,
+  labelStyle,
+  labelBgStyle,
+  data,
+}: EdgeProps<OverviewEdge>) {
+  const rail = data!.rail!;
+  const x = sourceX + 28;
+  const end = targetX - 26;
+  const d = rail > sourceY ? 1 : -1;
+  const t = targetY > rail ? 1 : -1;
+  const radius = Math.min(
+    9,
+    Math.abs(rail - sourceY) / 2,
+    Math.abs(targetY - rail) / 2,
+  );
+  const path = [
+    "M",
+    sourceX,
+    sourceY,
+    "H",
+    x - radius,
+    "Q",
+    x,
+    sourceY,
+    x,
+    sourceY + d * radius,
+    "V",
+    rail - d * radius,
+    "Q",
+    x,
+    rail,
+    x + radius,
+    rail,
+    "H",
+    end - radius,
+    "Q",
+    end,
+    rail,
+    end,
+    rail + t * radius,
+    "V",
+    targetY - t * radius,
+    "Q",
+    end,
+    targetY,
+    end + radius,
+    targetY,
+    "H",
+    targetX,
+  ].join(" ");
+  return (
+    <BaseEdge
+      id={id}
+      path={path}
+      markerEnd={markerEnd}
+      style={style}
+      label={label}
+      labelStyle={labelStyle}
+      labelBgStyle={labelBgStyle}
+      labelX={x}
+      labelY={(sourceY + rail) / 2}
+    />
+  );
+}
+const edgeTypes = { stageExit: ExitEdge };
 
 function Locate({
   ids,
@@ -195,8 +271,8 @@ export function StageOverview({
       },
     };
   });
-  const edges = view.links.map<Edge<{ text: string }>>(
-    ({ source, target, originals }, i) => {
+  const edges = view.links.map<OverviewEdge>(
+    ({ source, target, originals, rail }, i) => {
       const labels = originals
         .map((e) => portName(view.nodes.get(e.source)!.data, e.sourceHandle))
         .filter(Boolean);
@@ -219,12 +295,19 @@ export function StageOverview({
         zIndex: 1,
         source,
         target,
-        type: "smoothstep",
+        type: rail === undefined ? "smoothstep" : "stageExit",
         markerEnd: { type: MarkerType.ArrowClosed },
         label:
-          originals.length > 1 ? "× " + originals.length : (labels[0] ?? "···"),
+          originals.length > 1
+            ? [
+                new Set(labels).size === 1 ? labels[0] : undefined,
+                "× " + originals.length,
+              ]
+                .filter(Boolean)
+                .join(" ")
+            : labels[0],
         ariaLabel: text,
-        data: { text },
+        data: { text, rail },
         style: {
           pointerEvents: "auto",
           cursor: "pointer",
@@ -250,6 +333,17 @@ export function StageOverview({
           nodes={cards}
           edges={edges}
           nodeTypes={types}
+          edgeTypes={edgeTypes}
+          style={
+            {
+              "--xy-controls-button-background-color":
+                "var(--wf-surface-floating)",
+              "--xy-controls-button-background-color-hover": "var(--muted)",
+              "--xy-controls-button-color": "var(--foreground)",
+              "--xy-controls-button-color-hover": "var(--foreground)",
+              "--xy-controls-button-border-color": "var(--wf-border-subtle)",
+            } as React.CSSProperties
+          }
           defaultViewport={fold.saved()}
           fitView={!fold.saved()}
           fitViewOptions={{ padding: 0.22, maxZoom: 1 }}
@@ -272,6 +366,9 @@ export function StageOverview({
           <Controls showInteractive={false} />
           {editor && (
             <MiniMap
+              bgColor="var(--wf-surface-floating)"
+              maskColor="color-mix(in oklab, var(--muted-foreground) 24%, transparent)"
+              className="overflow-hidden rounded-lg border border-[var(--wf-border-subtle)]"
               pannable
               zoomable
               nodeColor={(node) => String(node.data.color)}
