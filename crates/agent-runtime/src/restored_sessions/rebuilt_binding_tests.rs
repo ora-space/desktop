@@ -25,6 +25,7 @@ enum LoadBehavior {
     /// Accepts `session/load`, rejects the first `session/prompt` with a stale-session error so
     /// the actor rebuilds via `rebuild_prompt`, and accepts the retried prompt.
     StaleLoadFailFirstPrompt,
+    FailAfterAcceptance,
 }
 
 /// Optional hooks invoked before answering `session/new` or the first `session/prompt`.
@@ -63,7 +64,9 @@ async fn rebuild_agent(
                 LoadBehavior::FailLoad => {
                     json!({"id": id, "error": {"code": -32000, "message": "not found"}})
                 }
-                LoadBehavior::SucceedLoad | LoadBehavior::StaleLoadFailFirstPrompt => {
+                LoadBehavior::SucceedLoad
+                | LoadBehavior::StaleLoadFailFirstPrompt
+                | LoadBehavior::FailAfterAcceptance => {
                     json!({"id": id, "result": {}})
                 }
             },
@@ -81,7 +84,9 @@ async fn rebuild_agent(
                 {
                     hook();
                 }
-                if matches!(load, LoadBehavior::StaleLoadFailFirstPrompt) && attempt == 0 {
+                if matches!(load, LoadBehavior::FailAfterAcceptance) && attempt == 0 {
+                    json!({"id":id,"error":{"code":-32603,"message":"internal error"}})
+                } else if matches!(load, LoadBehavior::StaleLoadFailFirstPrompt) && attempt == 0 {
                     json!({"id": id, "error": {"code": -32000, "message": "session not found"}})
                 } else {
                     json!({"id": id, "result": PromptResponse::new(StopReason::EndTurn)})
@@ -642,7 +647,9 @@ fn crash_between_rebuilt_switch_and_delivery_reinjects_transcript_on_restart() {
                         agent_session_id: "rebuilt-1".to_string(),
                     });
                 }
-                LoadBehavior::StaleLoadFailFirstPrompt => unreachable!(),
+                LoadBehavior::StaleLoadFailFirstPrompt | LoadBehavior::FailAfterAcceptance => {
+                    unreachable!()
+                }
             }
             assert_eq!(binding_records(&fixture, session_id), expected);
             fixture.shutdown().await;
@@ -1254,6 +1261,46 @@ fn same_agent_rebuild_followed_by_cross_agent_switch_preserves_intermediate_rebu
                 }),
             ]
         );
+        fixture.shutdown().await;
+    });
+}
+
+/// A generic failure after acceptance could follow an external side effect.
+#[test]
+fn queued_failure_after_load_does_not_rebuild_or_resend() {
+    run_case(async {
+        let mut fixture = ReviewDrainFixture::new_with(|reader, writer, _, frames, exited| {
+            rebuild_agent(
+                LoadBehavior::FailAfterAcceptance,
+                AgentHooks::default(),
+                reader,
+                writer,
+                frames,
+                exited,
+            )
+        })
+        .await;
+        fixture.add_session("restored");
+        let mut request = prompt("restored");
+        request.queued = true;
+        let mut stream = opened(fixture.manager.prompt_session(request).await.unwrap()).await;
+        assert_eq!(fixture.next_frame().await["method"], "session/load");
+        assert_eq!(fixture.next_frame().await["method"], "session/prompt");
+        let mut failed = false;
+        while let Some(event) = stream.recv().await {
+            if event.is_err() {
+                failed = true;
+                break;
+            }
+        }
+        assert!(failed);
+        drop(stream);
+        while let Ok(frame) = fixture.frames.try_recv() {
+            assert!(!matches!(
+                frame["method"].as_str(),
+                Some("session/new" | "session/prompt")
+            ));
+        }
         fixture.shutdown().await;
     });
 }

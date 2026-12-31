@@ -569,6 +569,7 @@ async fn send_prompt_texts(
 ) {
     let mut stream = manager
         .prompt_session(PromptSessionRequest {
+            queued: false,
             managed_intent_id: None,
             session_id: session_id.to_string(),
             prompt: texts
@@ -729,6 +730,7 @@ async fn run_skill_catalog_e2e_scenario() {
     mcp.bump();
     let failed_admission = manager
         .prompt_session(PromptSessionRequest {
+            queued: false,
             managed_intent_id: None,
             session_id: session.id.clone(),
             prompt: vec![ContentBlock::Text(TextContent::new("blocked turn"))],
@@ -884,6 +886,7 @@ async fn run_skill_catalog_e2e_scenario() {
     let mut wf_stream = restarted
         .prompt_session_with_inactivity_policy(
             PromptSessionRequest {
+                queued: false,
                 managed_intent_id: None,
                 session_id: wf.id,
                 prompt: vec![ContentBlock::Text(TextContent::new(
@@ -928,6 +931,7 @@ async fn run_skill_catalog_e2e_scenario() {
     let rejected = restarted
         .prompt_session_with_admission(
             PromptSessionRequest {
+                queued: false,
                 managed_intent_id: None,
                 session_id: session.id.clone(),
                 prompt: vec![ContentBlock::Text(TextContent::new("rejected commit"))],
@@ -1695,6 +1699,7 @@ async fn run_stale_load_rebuild_scenario() {
     // A pick the host did not resolve is refused instead of being dropped without a word.
     let unresolved = manager
         .prompt_session(PromptSessionRequest {
+            queued: false,
             managed_intent_id: None,
             session_id: session.id.clone(),
             prompt: vec![ContentBlock::Text(TextContent::new("[skill 1: alpha]"))],

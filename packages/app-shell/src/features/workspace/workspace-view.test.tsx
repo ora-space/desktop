@@ -1,5 +1,12 @@
 import { managedChatKey } from "../../state/hooks/use-managed-chats";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createChatStore } from "@ora/chat";
 import {
@@ -1082,6 +1089,197 @@ describe("WorkspaceView", () => {
       expect(prompts).toHaveLength(0);
     },
   );
+  it.each(["accepted", "unknown", "refused", "missing"])(
+    "guards managed queue delivery after first dispatch: %s",
+    async (delivery) => {
+      const user = userEvent.setup();
+      const base = createFixtureHandlers(createFixtureState());
+      const start = createTestClient(base);
+      const chats: ManagedChatInfo[] = [];
+      const prompts: PromptSessionRequest[] = [];
+      const grants = vi.fn(async () => ({}));
+      let release!: () => void;
+      const gate = new Promise<void>((r) => {
+        release = r;
+      });
+      const client = createTestClient({
+        ...base,
+        listManaged: async () => ({
+          autoAllowSessionIds: [],
+          chats: chats.map((c) => ({ ...c })),
+          permissions: [],
+        }),
+        setManagedAutoAllow: grants,
+        recoverManaged: async () => {
+          const chat = chats[0]!;
+          chat.state = "available";
+          chat.identity = "replacement";
+          return { ...chat };
+        },
+        startManaged: async ({ intentId, agentRef, model }) => {
+          const response = await start.session.start({
+            workspaceId: "managed",
+            agentRef,
+            model,
+          });
+          chats.push({
+            workspaceId: "managed",
+            intentId,
+            relativePath: "opaque",
+            sessionId: response.session.id,
+            delivery: "created",
+            createdAt: 1,
+            updatedAt: 1,
+            path: "/managed",
+            state: "available",
+            identity: "inode",
+            size: null,
+          });
+          return response;
+        },
+        promptSession: async function* (request) {
+          prompts.push(request);
+          if (delivery === "refused" && prompts.length === 1) {
+            await gate;
+            throw new RemoteContractError(
+              {
+                code: "prompt_too_large",
+                params: {},
+                requestId: "00000000-0000-4000-8000-000000000000",
+              },
+              null,
+            );
+          }
+          chats[0]!.delivery = "accepted";
+          yield {
+            type: "prompt_accepted",
+            turnId: "t" + prompts.length,
+            queueSafe: true,
+            handoffSettled: false,
+          };
+          if (prompts.length === 1) await gate;
+          yield { type: "completed", stopReason: "end_turn" };
+        },
+      });
+      const query = createTestQueryClient();
+      const store = createChatStore(client.session);
+      const Wrapper = createHookWrapper(client, query, store);
+      render(
+        <Wrapper>
+          <AppI18nProvider>
+            <PlatformProvider adapter={createStubPlatform()}>
+              <TooltipProvider>
+                <WorkspaceView userName="Eric" />
+              </TooltipProvider>
+            </PlatformProvider>
+          </AppI18nProvider>
+        </Wrapper>,
+      );
+      const input = await screen.findByRole("textbox");
+      if (delivery === "refused") {
+        fireEvent.paste(input, {
+          clipboardData: {
+            files: [new File(["attached"], "first.txt")],
+            getData: () => "",
+          },
+        });
+        await screen.findByText("1: attached");
+      }
+      await user.type(input, "first{Enter}");
+      await waitFor(() => expect(prompts).toHaveLength(1));
+      expect(prompts[0]?.managedIntentId).toBe(chats[0]?.intentId);
+      if (delivery === "refused") {
+        await user.type(await screen.findByRole("textbox"), "newer");
+        await act(async () => {
+          release();
+          await new Promise((r) => setTimeout(r, 0));
+        });
+        const recovered = () =>
+          useDraftSessionsStore
+            .getState()
+            .drafts.find(
+              (d) =>
+                d.id !== chats[0]?.intentId &&
+                useComposerInputStore.getState().byKey["draft:" + d.id]
+                  ?.documents?.[0]?.name === "first.txt",
+            );
+        await waitFor(() => expect(recovered()?.text).toBe("first"));
+        const savedId = recovered()!.id;
+        expect(useComposerInputStore.getState().byKey.s1?.text).toBe("newer");
+        expect(prompts).toHaveLength(1);
+        await user.click(
+          screen.getByRole("button", { name: /发送消息|Send message/ }),
+        );
+        await waitFor(() => expect(prompts).toHaveLength(2));
+        expect(prompts[1]?.managedIntentId).toBe(chats[0]?.intentId);
+        expect(JSON.stringify(prompts[1]?.prompt)).not.toContain("first.txt");
+        await act(async () => {
+          await query.invalidateQueries({ queryKey: managedChatKey });
+        });
+        await waitFor(() =>
+          expect(store.getState().conversations.s1?.isResponding).toBe(false),
+        );
+        expect(recovered()?.id).toBe(savedId);
+        expect(recovered()?.text).toBe("first");
+        return;
+      }
+      await act(async () => {
+        await query.invalidateQueries({ queryKey: managedChatKey });
+      });
+      await screen.findByRole("button", { name: /^排队$|^Queue$/ });
+      await user.type(await screen.findByRole("textbox"), "second{Enter}");
+      await waitFor(() =>
+        expect(store.getState().queues.s1?.items).toHaveLength(1),
+      );
+      expect(prompts).toHaveLength(1);
+      const original = store.getState().queues.s1!;
+      if (delivery === "missing") {
+        chats[0]!.state = "missing";
+        chats[0]!.identity = null;
+      } else chats[0]!.delivery = delivery;
+      await act(async () => {
+        await query.invalidateQueries({ queryKey: managedChatKey });
+        release();
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      await waitFor(() =>
+        expect(store.getState().conversations.s1?.isResponding).toBe(false),
+      );
+      if (delivery === "accepted") {
+        expect(prompts).toHaveLength(2);
+        expect(prompts[1]).toMatchObject({ sessionId: "s1", queued: true });
+        expect(prompts[1]?.managedIntentId).toBeUndefined();
+      } else {
+        expect(prompts).toHaveLength(1);
+        expect(store.getState().queues.s1?.paused).toBe(true);
+        if (delivery === "missing") {
+          const name = /新建空目录|Create empty folder/;
+          await user.click(await screen.findByRole("button", { name }));
+          await user.click(
+            within(await screen.findByRole("dialog")).getByRole("button", {
+              name,
+            }),
+          );
+          await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+          expect(store.getState().queues.s1).toMatchObject({
+            identity: original.identity,
+            items: original.items,
+            paused: true,
+          });
+          expect(prompts).toHaveLength(1);
+          await user.click(
+            await screen.findByRole("button", {
+              name: /确认新目标并继续|Confirm target and resume/,
+            }),
+          );
+          await waitFor(() => expect(prompts).toHaveLength(2));
+          expect(prompts[1]?.managedIntentId).toBeUndefined();
+        }
+      }
+      expect(grants).not.toHaveBeenCalled();
+    },
+  );
+
   it("opens a writable managed draft without a project", async () => {
     const state = createFixtureState();
     const clientHandlers: TestHandlers = createFixtureHandlers(state);
@@ -1382,6 +1580,103 @@ describe("WorkspaceView", () => {
     ).toBeInTheDocument();
   });
 
+  it("hands over the next draft once, then edits and drains it without overwriting a newer draft", async () => {
+    let start!: () => void;
+    const startGate = new Promise<void>((r) => {
+      start = r;
+    });
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    state.projects = [{ id: "p1", name: "Ora" }];
+    const baseClientHandlers: TestHandlers = createFixtureHandlers(state);
+    const baseClient = createTestClient(baseClientHandlers);
+    const calls: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const client: ContractsClient = createTestClient({
+      ...baseClientHandlers,
+      startSession: async (request, options) => {
+        calls.push("start");
+        await startGate;
+        return baseClient.session.start(request, options);
+      },
+      promptSession: async function* (request, options) {
+        calls.push(JSON.stringify(request.prompt));
+        if (calls.length === 2) await gate;
+        yield* baseClient.session.prompt(request, options);
+      },
+    });
+    const chatStore = createChatStore(client.session);
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      chatStore,
+    );
+    useWorkspaceSelectionStore.getState().selectProject("p1");
+
+    render(
+      <Wrapper>
+        <AppI18nProvider>
+          <PlatformProvider adapter={createStubPlatform()}>
+            <TooltipProvider>
+              <WorkspaceView userName="Eric" />
+            </TooltipProvider>
+          </PlatformProvider>
+        </AppI18nProvider>
+      </Wrapper>,
+    );
+
+    const composer = await screen.findByRole("textbox");
+    await waitFor(() => expect(composer).toBeEnabled());
+
+    await user.type(composer, "first{Enter}");
+    await waitFor(() => expect(calls).toEqual(["start"]));
+    await user.type(composer, "second");
+    await act(async () => {
+      start();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    const queue = await screen.findByRole("button", { name: /^排队$|^Queue$/ });
+    await waitFor(() => expect(composerText(composer)).toBe("second"));
+    expect(chatStore.getState().queues.s1?.items ?? []).toHaveLength(0);
+    await user.click(queue);
+    expect(chatStore.getState().queues.s1?.items.map((i) => i.text)).toEqual([
+      "second",
+    ]);
+    const list = within(
+      await screen.findByRole("region", { name: /排队中|Queued/ }),
+    );
+    await user.click(list.getByRole("button", { name: /编辑|Edit/ }));
+    const edit = list.getByRole("textbox");
+    await user.clear(edit);
+    await user.type(edit, "revised");
+    await user.click(list.getByRole("button", { name: /保存|Save/ }));
+    await user.type(composer, "third{Enter}");
+    const remove = list.getAllByRole("button", { name: /移除|Remove/ });
+    expect(remove).toHaveLength(2);
+    await user.click(remove[1]!);
+    await user.type(composer, "draft");
+    release();
+    await waitFor(() =>
+      expect(chatStore.getState().conversations.s1?.isResponding).toBe(false),
+    );
+    expect(calls).toHaveLength(2);
+    await user.keyboard("{Enter}");
+    expect(
+      chatStore.getState().queues.s1?.items.map((item) => item.text),
+    ).toEqual(["revised", "draft"]);
+    expect(calls).toHaveLength(2);
+    await user.click(list.getAllByRole("button", { name: /移除|Remove/ })[1]!);
+    await user.type(composer, "draft");
+    await user.click(list.getByRole("button", { name: /继续|Resume/ }));
+    await waitFor(() => expect(calls).toHaveLength(3));
+    expect(calls[2]).toContain("revised");
+    expect(composer).toHaveTextContent("draft");
+    expect(chatStore.getState().queues.s1).toBeUndefined();
+  });
+
   it("sends an ordinary chat through the project's main workspace", async () => {
     const user = userEvent.setup();
     const state = createFixtureState();
@@ -1620,6 +1915,78 @@ describe("WorkspaceView", () => {
         selectedSkills,
       });
     });
+
+    it.each([
+      "session_busy",
+      "selected_skill_unavailable",
+      "workspace_busy",
+      "prompt_too_large",
+      "prompt_empty",
+      "transport_failure",
+      "session_stopped",
+      "agent_start_failed",
+      "agent_model_discovery_failed",
+    ] as const)(
+      "parks unacknowledged first documents separately after adoption: %s",
+      async (code) => {
+        const prompts: PromptSessionRequest[] = [];
+        let refuse!: () => void;
+        // Direct sends reattach once on a stopped session before the first event.
+        // Refuse that attempt too, without another user action.
+        const refusal = new Promise<void>((_, reject) => {
+          refuse = () =>
+            reject(
+              code === "transport_failure"
+                ? new Error("connection lost")
+                : code === "selected_skill_unavailable"
+                  ? skillRefusal()
+                  : new RemoteContractError(
+                      {
+                        ...(code === "workspace_busy"
+                          ? { code, params: { holders: [] } }
+                          : { code, params: {} }),
+                        requestId: "00000000-0000-4000-8000-000000000000",
+                      },
+                      null,
+                    ),
+            );
+        });
+        renderProject(prompts, () => refusal);
+        const user = userEvent.setup();
+        const composer = await screen.findByRole("textbox");
+        await waitFor(() => expect(composer).toBeEnabled());
+        fireEvent.paste(composer, {
+          clipboardData: {
+            files: [new File(["original"], "first.txt")],
+            getData: () => "",
+          },
+        });
+        await screen.findByText("1: original");
+        await user.click(
+          screen.getByRole("button", { name: /发送消息|Send message/ }),
+        );
+        await waitFor(() => expect(prompts).toHaveLength(1));
+        await user.type(await screen.findByRole("textbox"), "later");
+        await act(async () => {
+          refuse();
+          await new Promise((r) => setTimeout(r, 0));
+        });
+        await waitFor(() => {
+          const inputs = useComposerInputStore.getState().byKey;
+          expect(inputs.s1?.text).toBe("later");
+          expect(inputs.s1?.documents).toBeUndefined();
+          expect(
+            useDraftSessionsStore
+              .getState()
+              .drafts.filter(
+                (d) =>
+                  inputs["draft:" + d.id]?.documents?.[0]?.name === "first.txt",
+              ),
+          ).toHaveLength(1);
+        });
+        expect(prompts).toHaveLength(code === "session_stopped" ? 2 : 1);
+      },
+    );
 
     it("leaves the user where they went when the first message is refused", async () => {
       const user = userEvent.setup();
@@ -2003,105 +2370,188 @@ describe("WorkspaceView", () => {
     );
   });
 
-  it("clears pending send when leaving a draft mid-handshake so return is not stuck", async () => {
-    const user = userEvent.setup();
-    const state = createFixtureState();
-    state.projects = [{ id: "p1", name: "Ora" }];
-    state.tasks = [
-      {
-        id: "t1",
-        projectId: "p1",
-        workspaceId: "workspace-t1",
-        title: "Existing",
-      },
-    ];
-    state.sessions = [
-      {
-        id: "s-other",
-        workspaceId: "workspace-t1",
-        agentRef: AGENT_REF.opencode,
-        status: "running",
-        title: "Other",
-        historyState: { type: "writable" },
-        mcpSelection: { mode: "automatic" },
-      },
-    ];
-    const baseClientHandlers: TestHandlers = createFixtureHandlers(state);
-    const baseClient = createTestClient(baseClientHandlers);
-    let releaseStart!: () => void;
-    const startGate = new Promise<void>((resolve) => {
-      releaseStart = resolve;
-    });
-    const client: ContractsClient = createTestClient({
-      ...baseClientHandlers,
-      startSession: async (request, options) => {
-        await startGate;
-        return baseClient.session.start(request, options);
-      },
-    });
-    const chatStore = createChatStore(client.session);
-    const Wrapper = createHookWrapper(
-      client,
-      createTestQueryClient(),
-      chatStore,
-    );
-    const draftId = startSessionDraft({ projectId: "p1", taskId: null });
+  it.each(["", "next draft", "documents only"])(
+    "recovers an abandoned first send separately from %s",
+    async (next) => {
+      const user = userEvent.setup();
+      const state = createFixtureState();
+      state.projects = [{ id: "p1", name: "Ora" }];
+      state.tasks = [
+        {
+          id: "t1",
+          projectId: "p1",
+          workspaceId: "workspace-t1",
+          title: "Existing",
+        },
+      ];
+      state.sessions = [
+        {
+          id: "s-other",
+          workspaceId: "workspace-t1",
+          agentRef: AGENT_REF.opencode,
+          status: "running",
+          title: "Other",
+          historyState: { type: "writable" },
+          mcpSelection: { mode: "automatic" },
+        },
+      ];
+      const baseClientHandlers: TestHandlers = createFixtureHandlers(state);
+      const baseClient = createTestClient(baseClientHandlers);
+      let releaseStart!: () => void;
+      const startGate = new Promise<void>((resolve) => {
+        releaseStart = resolve;
+      });
+      const client: ContractsClient = createTestClient({
+        ...baseClientHandlers,
+        startSession: async (request, options) => {
+          await startGate;
+          return baseClient.session.start(request, options);
+        },
+      });
+      const chatStore = createChatStore(client.session);
+      const Wrapper = createHookWrapper(
+        client,
+        createTestQueryClient(),
+        chatStore,
+      );
+      const draftId = startSessionDraft({ projectId: "p1", taskId: null });
 
-    render(
-      <Wrapper>
-        <AppI18nProvider>
-          <PlatformProvider adapter={createStubPlatform()}>
-            <TooltipProvider>
-              <WorkspaceView userName="Eric" />
-            </TooltipProvider>
-          </PlatformProvider>
-        </AppI18nProvider>
-      </Wrapper>,
-    );
+      render(
+        <Wrapper>
+          <AppI18nProvider>
+            <PlatformProvider adapter={createStubPlatform()}>
+              <TooltipProvider>
+                <WorkspaceView userName="Eric" />
+              </TooltipProvider>
+            </PlatformProvider>
+          </AppI18nProvider>
+        </Wrapper>,
+      );
 
-    const composer = await screen.findByRole("textbox");
-    await waitFor(() => expect(composer).toBeEnabled());
-    await user.type(composer, "leave mid send");
-    await user.click(
-      screen.getByRole("button", { name: /发送消息|Send message/ }),
-    );
-    await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: /正在启动|Starting/i }),
-      ).toBeInTheDocument(),
-    );
+      const composer = await screen.findByRole("textbox");
+      await waitFor(() => expect(composer).toBeEnabled());
+      const documentsOnly = next === "documents only";
+      if (!documentsOnly) await user.type(composer, "leave mid send");
+      if (next) {
+        fireEvent.paste(composer, {
+          clipboardData: {
+            files: [new File(["fixture doc"], "spec.txt")],
+            getData: () => "",
+          },
+        });
+        await screen.findByText("1: fixture doc");
+      }
+      await user.click(
+        screen.getByRole("button", { name: /发送消息|Send message/ }),
+      );
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: /正在启动|Starting/i }),
+        ).toBeInTheDocument(),
+      );
 
-    await act(() => {
-      useWorkspaceSelectionStore
-        .getState()
-        .selectSession("s-other", "t1", "p1");
-    });
-    await flushComposerEffects();
-    // The start resolve continues through Promise chains after release; flush a
-    // macrotask so abandon repark / pendingSend clear stay inside act.
-    await act(async () => {
-      releaseStart();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-    await flushComposerEffects();
+      if (documentsOnly) {
+        fireEvent.paste(composer, {
+          clipboardData: {
+            files: [new File(["second doc"], "newer.txt")],
+            getData: () => "",
+          },
+        });
+        await screen.findByText("1: second doc");
+      } else if (next) await user.type(composer, next);
+      await act(() => {
+        useWorkspaceSelectionStore
+          .getState()
+          .selectSession("s-other", "t1", "p1");
+      });
+      await flushComposerEffects();
+      // The start resolve continues through Promise chains after release; flush a
+      // macrotask so abandon repark / pendingSend clear stay inside act.
+      await act(async () => {
+        releaseStart();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      await flushComposerEffects();
 
-    await waitFor(() =>
-      expect(
-        useDraftSessionsStore.getState().drafts.find((d) => d.id === draftId)
-          ?.text,
-      ).toBe("leave mid send"),
-    );
+      if (documentsOnly) {
+        await waitFor(() => {
+          const inputs = useComposerInputStore.getState().byKey;
+          expect(
+            inputs["draft:" + draftId]?.documents?.map((file) => file.name),
+          ).toEqual(["newer.txt"]);
+          const recovered = useDraftSessionsStore
+            .getState()
+            .drafts.find(
+              (d) =>
+                d.id !== draftId &&
+                inputs["draft:" + d.id]?.documents?.some(
+                  (file) => file.name === "spec.txt",
+                ),
+            );
+          expect(recovered).toBeDefined();
+        });
+        await act(() =>
+          useWorkspaceSelectionStore
+            .getState()
+            .selectDraft(draftId, null, "p1"),
+        );
+        await flushComposerEffects();
+        await screen.findByText("1: second doc");
+        await act(() =>
+          useWorkspaceSelectionStore
+            .getState()
+            .selectSession("s-other", "t1", "p1"),
+        );
+        await flushComposerEffects();
+        expect(
+          useDraftSessionsStore.getState().drafts.some((d) => d.id === draftId),
+        ).toBe(true);
+        expect(
+          useComposerInputStore
+            .getState()
+            .byKey["draft:" + draftId]?.documents?.map((file) => file.name),
+        ).toEqual(["newer.txt"]);
+        return;
+      }
+      await waitFor(() =>
+        expect(
+          useDraftSessionsStore.getState().drafts.find((d) => d.id === draftId)
+            ?.text,
+        ).toBe(next || "leave mid send"),
+      );
 
-    await act(() => {
-      useWorkspaceSelectionStore.getState().selectDraft(draftId, null, "p1");
-    });
-    await flushComposerEffects();
-    await waitFor(() => expect(composerText(composer)).toBe("leave mid send"));
-    // Returning must not resurrect a forever-streaming pending turn.
-    expect(
-      screen.getByRole("button", { name: /发送消息|Send message/ }),
-    ).toBeEnabled();
-  });
+      await act(() => {
+        useWorkspaceSelectionStore.getState().selectDraft(draftId, null, "p1");
+      });
+      await flushComposerEffects();
+      await waitFor(() =>
+        expect(composerText(composer)).toBe(next || "leave mid send"),
+      );
+      if (next)
+        expect(
+          useDraftSessionsStore
+            .getState()
+            .drafts.some(
+              (d) => d.id !== draftId && d.text === "leave mid send",
+            ),
+        ).toBe(true);
+      if (next) {
+        const recovered = useDraftSessionsStore
+          .getState()
+          .drafts.find((d) => d.id !== draftId && d.text === "leave mid send");
+        expect(
+          useComposerInputStore.getState().byKey["draft:" + recovered?.id]
+            ?.documents,
+        ).toHaveLength(1);
+      }
+      // Wait for the editor to publish the restored text to the send gate.
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: /发送消息|Send message/ }),
+        ).toBeEnabled(),
+      );
+    },
+  );
 
   it("creates a fresh session when a retry follows a failed start", async () => {
     const user = userEvent.setup();

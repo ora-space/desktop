@@ -47,7 +47,7 @@ export function ManagedDirectory({
       for (const session of sessions) {
         useManagedPermissions.getState().set(session.id, false);
         usePendingAgentStore.getState().clearPendingSwitch(session.id);
-        chatStore.getState().removeConversation(session.id);
+        chatStore.getState().evictConversation(session.id);
       }
       query.removeQueries({ queryKey: ["managed-files", info.workspaceId] });
       await Promise.all([

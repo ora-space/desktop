@@ -12,7 +12,7 @@ import { useWorkspaceSelectionStore } from "./stores/workspace-selection-store";
  * hard failure.
  */
 export class DraftSendAbandonedError extends Error {
-  constructor() {
+  constructor(readonly recoveredDraftId?: string) {
     super("draft send abandoned");
     this.name = "DraftSendAbandonedError";
   }
@@ -24,19 +24,36 @@ export class DraftSendAbandonedError extends Error {
  * The composer puts the message back on that session, and the user may have left it by then. Keyed
  * per failure rather than per landing page, because two first sends from one page can overlap.
  */
-const sessionCreatedByFailedSend = new WeakMap<object, string>();
+const sessionCreatedByFailedSend = new WeakMap<
+  object,
+  { sessionId: string; recoveryScope?: DraftScope }
+>();
 
 /** Records which session the first send that failed with `error` had created. */
-export function noteFailedSendSession(error: unknown, sessionId: string): void {
+export function noteFailedSendSession(
+  error: unknown,
+  sessionId: string,
+  recoveryScope?: DraftScope,
+): void {
   if (typeof error === "object" && error !== null) {
-    sessionCreatedByFailedSend.set(error, sessionId);
+    sessionCreatedByFailedSend.set(error, {
+      sessionId,
+      ...(recoveryScope ? { recoveryScope } : {}),
+    });
   }
 }
 
 /** Session the failed first send had created, if it got that far. */
 export function failedSendSession(error: unknown): string | undefined {
   return typeof error === "object" && error !== null
-    ? sessionCreatedByFailedSend.get(error)
+    ? sessionCreatedByFailedSend.get(error)?.sessionId
+    : undefined;
+}
+
+/** A pre-acceptance failure may preserve a draft without proving non-delivery. */
+export function firstSendRecoveryScope(error: unknown): DraftScope | undefined {
+  return typeof error === "object" && error !== null
+    ? sessionCreatedByFailedSend.get(error)?.recoveryScope
     : undefined;
 }
 
