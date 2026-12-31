@@ -245,15 +245,17 @@ it("leaves nothing behind when a tested server is not saved", async () => {
   await screen.findByText("还没有添加服务器。");
 });
 
-it("points to the connection that already exists", async () => {
-  const { user } = await renderPage([
+it("points to the connection that already exists and still adds another", async () => {
+  const { host, user } = await renderPage([
     connectionOf({ host: "gpu.example", user: "bob" }),
   ]);
   const dialog = await fillNewServer(user);
-  expect(within(dialog).getByRole("alert")).toHaveTextContent("Build server");
-  expect(
-    within(dialog).getByRole("button", { name: "测试连接" }),
-  ).toBeDisabled();
+  expect(within(dialog).getByText(/已经添加过.*Build server/)).toBeVisible();
+
+  // After a server was set up anew, adding its address again is the only way back to it.
+  await user.click(within(dialog).getByRole("button", { name: "测试连接" }));
+  await within(dialog).findByRole("button", { name: "保存" });
+  expect(host.connections.map(({ id }) => id)).toEqual(["c1", "new-1"]);
 });
 
 it("asks for a password without offering to keep it by default", async () => {
