@@ -4,6 +4,7 @@ import { createChatStore } from "@ora/chat";
 import {
   RemoteContractError,
   type ContractsClient,
+  type ManagedChatInfo,
   type PromptSessionRequest,
   type SwitchSessionAgentRequest,
   type DiscoverAgentResponse,
@@ -102,6 +103,7 @@ async function flushComposerEffects(): Promise<void> {
 }
 
 beforeEach(() => {
+  localStorage.removeItem("ora.chat-target.v2");
   useWorkspaceSelectionStore.getState().clearSelection();
   useDraftSessionsStore.getState().clear();
   useComposerInputStore.getState().reset();
@@ -491,7 +493,255 @@ describe("WorkspaceView", () => {
     expect(load).not.toHaveBeenCalled();
   });
 
-  it("keeps the composer disabled when no project is selected", async () => {
+  it("keeps one draft and its input across project selection and removal", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    state.projects = [{ id: "p1", name: "Sample code" }];
+    const client = createTestClient(createFixtureHandlers(state));
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+    );
+    render(
+      <Wrapper>
+        <AppI18nProvider>
+          <PlatformProvider adapter={createStubPlatform()}>
+            <TooltipProvider>
+              <WorkspaceView userName="Eric" />
+            </TooltipProvider>
+          </PlatformProvider>
+        </AppI18nProvider>
+      </Wrapper>,
+    );
+    const input = await screen.findByRole("textbox");
+    await user.type(input, "keep this message");
+    const id = useWorkspaceSelectionStore.getState().selection.draftId;
+    await user.click(
+      screen.getByRole("button", { name: /打开快捷操作|Open quick actions/ }),
+    );
+    await user.click(
+      await screen.findByText(/选择项目或工作树|Choose a project or worktree/),
+    );
+    await user.click(
+      await screen.findByRole("option", { name: /Sample code/ }),
+    );
+    await waitFor(() =>
+      expect(useWorkspaceSelectionStore.getState().selection).toMatchObject({
+        draftId: id,
+        projectId: "p1",
+      }),
+    );
+    expect(composerText(input)).toBe("keep this message");
+    await user.click(
+      screen.getByRole("button", { name: /移除项目|Remove project/ }),
+    );
+    expect(useWorkspaceSelectionStore.getState().selection).toMatchObject({
+      draftId: id,
+      projectId: null,
+    });
+    expect(composerText(input)).toBe("keep this message");
+  });
+
+  it.each([true, false])(
+    "finishes managed start in the background without deleting it or moving focus (auto=%s)",
+    async (automatic) => {
+      const user = userEvent.setup();
+      const state = createFixtureState();
+      const base = createFixtureHandlers(state);
+      const start = createTestClient(base);
+      const chats: ManagedChatInfo[] = [];
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const prompts: string[] = [];
+      const intents: (string | undefined)[] = [];
+      const starts: string[] = [];
+      const grants = vi.fn(async () => ({}));
+      const remove = vi.fn();
+      const client = createTestClient({
+        ...base,
+        listManaged: async () => ({ chats: [...chats], permissions: [] }),
+        setManagedAutoAllow: grants,
+        startManaged: async ({ intentId, agentRef, model }) => {
+          starts.push(intentId);
+          await gate;
+          const response = await start.session.start({
+            workspaceId: "managed",
+            agentRef,
+            model,
+          });
+          chats.push({
+            workspaceId: "managed",
+            intentId,
+            relativePath: "opaque",
+            sessionId: response.session.id,
+            delivery: "created",
+            createdAt: 1,
+            updatedAt: 1,
+            path: "/managed",
+            state: "available",
+            identity: "inode",
+            size: null,
+          });
+          return response;
+        },
+        promptSession: async function* (request) {
+          prompts.push(request.sessionId);
+          intents.push(request.managedIntentId);
+          yield* start.session.prompt(request);
+        },
+        deleteSession: remove,
+      });
+      const Wrapper = createHookWrapper(
+        client,
+        createTestQueryClient(),
+        createChatStore(client.session),
+      );
+      render(
+        <Wrapper>
+          <AppI18nProvider>
+            <PlatformProvider adapter={createStubPlatform()}>
+              <TooltipProvider>
+                <WorkspaceView userName="Eric" />
+              </TooltipProvider>
+            </PlatformProvider>
+          </AppI18nProvider>
+        </Wrapper>,
+      );
+      const input = await screen.findByRole("textbox");
+      if (automatic) {
+        await user.click(
+          screen.getByRole("button", { name: /权限模式|Permission mode/ }),
+        );
+        await user.click(
+          await screen.findByText(
+            /本次会话自动允许|Auto-allow for this version/,
+          ),
+        );
+      }
+      await user.type(input, "background");
+      const id = useWorkspaceSelectionStore.getState().selection.draftId;
+      await user.click(
+        screen.getByRole("button", { name: /发送消息|Send message/ }),
+      );
+      await waitFor(() => expect(starts).toEqual([id]));
+      let second: string;
+      act(() => {
+        second = startSessionDraft({ projectId: null, taskId: null });
+      });
+      await act(async () => release());
+      await waitFor(() => expect(prompts).toEqual(["s1"]));
+      expect(remove).not.toHaveBeenCalled();
+      expect(intents).toEqual([id]);
+      if (automatic)
+        expect(grants).toHaveBeenCalledWith(
+          {
+            expectedAgentRef: AGENT_REF.opencode,
+            expectedIdentity: "inode",
+            enabled: true,
+            sessionId: "s1",
+          },
+          undefined,
+        );
+      else expect(grants).not.toHaveBeenCalled();
+      expect(screen.getByText(/每次询问|Ask every time/)).toBeInTheDocument();
+      expect(useWorkspaceSelectionStore.getState().selection.draftId).toBe(
+        second!,
+      );
+    },
+  );
+
+  it.each(["created", "unknown", "accepted"])(
+    "restores managed intent after restart with %s delivery and never sends automatically",
+    async (delivery) => {
+      const state = createFixtureState();
+      const draft = startSessionDraft({ projectId: null, taskId: null });
+      useDraftSessionsStore
+        .getState()
+        .updateContent(draft, { text: "original question" });
+      useWorkspaceSelectionStore.getState().clearSelection();
+      localStorage.setItem("ora.chat-target.v2", "session:s1");
+      const base = createFixtureHandlers(state);
+      await createTestClient(base).session.start({
+        workspaceId: "mw",
+        agentRef: AGENT_REF.opencode,
+        model: null,
+      });
+      const prompts = vi.fn();
+      const starts = vi.fn();
+      const client = createTestClient({
+        ...base,
+        startManaged: starts,
+        promptSession: prompts,
+        listManaged: async () => ({
+          permissions: [],
+          chats: [
+            {
+              workspaceId: "mw",
+              intentId: draft,
+              sessionId: "s1",
+              relativePath: "opaque",
+              delivery,
+              createdAt: 1,
+              updatedAt: 1,
+              state: "available",
+              size: null,
+              identity: "id",
+              path: "/mw",
+            },
+          ],
+        }),
+      });
+      const Wrapper = createHookWrapper(
+        client,
+        createTestQueryClient(),
+        createChatStore(client.session),
+      );
+      render(
+        <Wrapper>
+          <AppI18nProvider>
+            <PlatformProvider adapter={createStubPlatform()}>
+              <TooltipProvider>
+                <WorkspaceView userName="Eric" />
+              </TooltipProvider>
+            </PlatformProvider>
+          </AppI18nProvider>
+        </Wrapper>,
+      );
+      if (delivery === "created") {
+        await waitFor(() =>
+          expect(useWorkspaceSelectionStore.getState().selection.draftId).toBe(
+            draft,
+          ),
+        );
+        await waitFor(() =>
+          expect(composerText(screen.getByRole("textbox"))).toBe(
+            "original question",
+          ),
+        );
+      } else {
+        await waitFor(() =>
+          expect(
+            useWorkspaceSelectionStore.getState().selection.sessionId,
+          ).toBe("s1"),
+        );
+        if (delivery === "unknown") {
+          expect(
+            await screen.findByText(/结果待核实|Delivery unknown/),
+          ).toBeInTheDocument();
+          expect(screen.getByText("original question")).toBeInTheDocument();
+        } else
+          await waitFor(() =>
+            expect(useDraftSessionsStore.getState().drafts).toHaveLength(0),
+          );
+      }
+      expect(starts).not.toHaveBeenCalled();
+      expect(prompts).not.toHaveBeenCalled();
+    },
+  );
+  it("opens a writable managed draft without a project", async () => {
     const state = createFixtureState();
     const clientHandlers: TestHandlers = createFixtureHandlers(state);
     const client = createTestClient(clientHandlers);
@@ -514,8 +764,14 @@ describe("WorkspaceView", () => {
     );
 
     const textbox = await screen.findByRole("textbox");
-    expect(textbox).toHaveAttribute("aria-disabled", "true");
-    expect(textbox).toHaveAttribute("contenteditable", "false");
+    await waitFor(() =>
+      expect(textbox).toHaveAttribute("contenteditable", "true"),
+    );
+    expect(useWorkspaceSelectionStore.getState().selection).toMatchObject({
+      draftId: expect.any(String),
+      projectId: null,
+    });
+    expect(document.querySelector('[data-slot="composer-context"]')).toBeNull();
   });
 
   it("keeps agent selection enabled while an untouched chat cannot send", async () => {

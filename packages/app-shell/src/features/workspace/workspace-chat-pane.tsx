@@ -74,7 +74,11 @@ interface WorkspaceChatPaneProps {
   skills: Skill[];
   roles: Agent[];
   targetAgentCli: string | null;
+  managed?: boolean;
+  managedPermissions?: import("@ora/contracts").SessionPermissionRequest[];
   projectSelected: boolean;
+  managedDraft?: boolean;
+  sendBlock?: string;
   /** Resolved folder path when the workspace checkout is gone; null when present or unknown. */
   missingDirectory: string | null;
   targetAgentReadiness: AgentReadiness;
@@ -129,6 +133,10 @@ export function WorkspaceChatPane({
   roles,
   targetAgentCli,
   projectSelected,
+  managed,
+  managedPermissions,
+  managedDraft,
+  sendBlock,
   missingDirectory,
   targetAgentReadiness,
   showContextBar,
@@ -157,7 +165,7 @@ export function WorkspaceChatPane({
     sessionId === null ? undefined : state.conversations[sessionId],
   );
   const canChat =
-    targetAgentCli !== null &&
+    (targetAgentCli !== null || managedDraft === true) &&
     (session
       ? session.status === "running" || conversation?.isLoaded === true
       : projectSelected);
@@ -167,11 +175,14 @@ export function WorkspaceChatPane({
   // A missing folder outranks every agent-side reason: none of them can clear while the
   // checkout is gone, and they would point the user at the agent instead of the folder.
   const sendDisabledHint =
-    canChat && missingDirectory !== null
-      ? t("chat.workspaceDirectoryMissing")
-      : canChat && targetAgentReadiness === "blocked"
-        ? t("chat.pickAvailableAgent")
-        : undefined;
+    sendBlock ??
+    (targetAgentCli === null
+      ? t("chat.pickAgent")
+      : canChat && missingDirectory !== null
+        ? t("chat.workspaceDirectoryMissing")
+        : canChat && targetAgentReadiness === "blocked"
+          ? t("chat.pickAvailableAgent")
+          : undefined);
   // A failed background session-create settles onto the draft conversation, so
   // the conversation error already covers the start-up failure path. A pending
   // send has no conversation to settle onto and carries its own.
@@ -215,6 +226,7 @@ export function WorkspaceChatPane({
     agentRef: targetAgentCli,
     workspaceId,
     directoryMissing: missingDirectory !== null,
+    managedDraft,
   });
   const inheritedTurns = inheritedTurnCount(session, turns);
   const branchOriginId = session?.parentSessionId;
@@ -332,7 +344,15 @@ export function WorkspaceChatPane({
               }
             : undefined
         }
-        pendingPermissions={conversation?.pendingPermissions ?? []}
+        managed={managed}
+        managedTitle={
+          session?.manualTitle ?? session?.title ?? t("sidebar.newSession")
+        }
+        pendingPermissions={
+          managed && managedPermissions?.length
+            ? managedPermissions
+            : (conversation?.pendingPermissions ?? [])
+        }
         skills={skills}
         roles={roles}
         availableCommands={availableCommands}
