@@ -125,6 +125,7 @@ interface TaskDiffViewProps {
   toolbar?: ReactNode;
   onFileTreeOpenChange: (open: boolean) => void;
   onFileNotFound?: (path: string, location?: FileNavigationLocation) => void;
+  onFileLocated?: (requestId: number) => void;
   /** Reports the file currently shown so review layout can persist it. */
   onPreviewPathChange?: (path: string) => void;
 }
@@ -172,6 +173,7 @@ export function TaskDiffView({
   toolbar,
   onFileTreeOpenChange,
   onFileNotFound,
+  onFileLocated,
   onPreviewPathChange,
 }: TaskDiffViewProps) {
   const { i18n, t } = useTranslation();
@@ -303,6 +305,15 @@ export function TaskDiffView({
     notifiedPreviewPathRef.current = path;
     onPreviewPathChangeRef.current?.(path);
   }, []);
+
+  // When the patch fits again, focus the file the user just reviewed.
+  const rememberFilePreview = useCallback(
+    (path: string) => {
+      setSelectedFilePath(path);
+      notifyPreviewPath(path);
+    },
+    [notifyPreviewPath],
+  );
 
   // Let the toolbar paint before the first expensive parse, including when the
   // patch arrives asynchronously instead of being available at mount.
@@ -484,11 +495,23 @@ export function TaskDiffView({
     (request: TaskDiffFileRequest, result: "found" | "missing") => {
       if (resolvedRequestId.current === request.requestId) return;
       resolvedRequestId.current = request.requestId;
-      if (result === "missing" && !request.restore) {
+      if (request.restore) return;
+      if (result === "found") {
+        onFileLocated?.(request.requestId);
+      } else {
         onFileNotFound?.(request.path, fileNavigationLocation(request));
       }
     },
-    [onFileNotFound],
+    [onFileLocated, onFileNotFound],
+  );
+  const resolveListedRequest = useCallback(
+    (request: TaskDiffFileRequest, result: "found" | "missing") => {
+      // The regular patch applies requests during render. A list jump must
+      // also count as applied when the user later returns to that patch.
+      if (result === "found") setAppliedFileRequestId(request.requestId);
+      resolveRequest(request, result);
+    },
+    [resolveRequest],
   );
   useEffect(() => {
     if (
@@ -845,6 +868,7 @@ export function TaskDiffView({
         >
           <div>
             {localizeContractError(reviewError, t)}
+            {refreshError !== null && <div>{t("diff.cachedPatch")}</div>}
             {refreshError !== null &&
               fileRequest !== undefined &&
               !canApplyFileRequest &&
@@ -897,8 +921,8 @@ export function TaskDiffView({
             viewType={viewType}
             fileRequest={fileRequest}
             onOpenFile={onFileNotFound}
-            onResolveRequest={resolveRequest}
-            onPreviewPathChange={onPreviewPathChange}
+            onResolveRequest={resolveListedRequest}
+            onPreviewPathChange={rememberFilePreview}
           />
         ) : blockingError ? (
           <DiffMessage

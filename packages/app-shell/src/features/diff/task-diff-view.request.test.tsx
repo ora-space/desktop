@@ -18,6 +18,7 @@ import { PlatformProvider } from "../../platform";
 import { createStubPlatform } from "../../test/stub-platform";
 import { useReviewStore } from "../../state/stores/review-store";
 import { WorkspaceReviewLayout } from "../workspace/workspace-review-layout";
+import { useTaskChangesNavigation } from "./task-changes-navigation-context";
 import { ContractsClientContext } from "../../contracts-client-context";
 import {
   createTestClient,
@@ -173,7 +174,142 @@ function boxRect(top: number, width: number, height: number): DOMRect {
   };
 }
 
+function ChatLink() {
+  const navigation = useTaskChangesNavigation();
+  return (
+    <button onClick={() => navigation?.openDiff(REQUESTED_FILE)}>Jump</button>
+  );
+}
+
 describe("TaskDiffView file requests", () => {
+  it("keeps the last file selected when a large review fits again", async () => {
+    let oversized = true;
+    const paths = Array.from({ length: 30 }, (_, i) => `file-${i}.txt`);
+    renderRequestedDiff({
+      path: paths[0],
+      getWorkspaceDiff: async ({ selection }) => {
+        if (selection.kind === "files")
+          return {
+            ...requestedFileList,
+            files: paths.map((path) => ({
+              path,
+              oldPath: null,
+              status: "added" as const,
+            })),
+          };
+        if (selection.kind === "file")
+          return {
+            ...requestedFilePreview,
+            patch: addedFilePatch(selection.path, "preview " + selection.path),
+          };
+        if (oversized) throw diffTooLarge();
+        return {
+          ...requestedFilePreview,
+          kind: "patch",
+          contextLimited: false,
+          patch: paths
+            .map((path) => addedFilePatch(path, "full " + path))
+            .join(""),
+        };
+      },
+    });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "按文件查看" }));
+    await user.click(
+      await screen.findByRole("button", { name: /file-29\.txt/ }),
+    );
+    await screen.findByText("preview file-29.txt");
+    oversized = false;
+    await user.click(screen.getByRole("button", { name: "返回变更视图" }));
+    await screen.findByText("full file-29.txt");
+  });
+
+  it("keeps a resolved chat jump in Changes across expansion and restore, but allows a new jump", async () => {
+    let patch = MULTI_FILE_PATCH;
+    const client = createTestClient({
+      getWorkspaceStatus: async () => ({ entries: [] }),
+      getWorkspaceDiff: async () => ({
+        kind: "patch",
+        contextLimited: false,
+        baseCommitId: null,
+        headCommitId: "head",
+        patch,
+      }),
+    });
+    const user = userEvent.setup();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ContractsClientContext.Provider value={client}>
+          <PlatformProvider adapter={createStubPlatform()}>
+            <AppI18nProvider>
+              <WorkspaceReviewLayout
+                context={{
+                  kind: "project",
+                  projectId: "p",
+                  workspaceId: "task-1",
+                }}
+              >
+                <ChatLink />
+              </WorkspaceReviewLayout>
+            </AppI18nProvider>
+          </PlatformProvider>
+        </ContractsClientContext.Provider>
+      </QueryClientProvider>,
+    );
+    const click = async (name: string) =>
+      user.click(await screen.findByRole("button", { name }));
+    await click("Jump");
+    await screen.findByText("# demo");
+    patch = addedFilePatch(FIRST_FILE, "# remaining");
+    await click("刷新变更");
+    await screen.findByText("# remaining");
+    await click("宽屏展开变更面板");
+    await click("还原变更面板");
+    await screen.findByText("# remaining");
+    await click("Jump");
+    await waitFor(() =>
+      expect(useReviewStore.getState().byContext["project:p"]?.panel).toBe(
+        "files",
+      ),
+    );
+  });
+
+  it("does not resolve a cached miss before the current refresh returns", async () => {
+    let finish!: (response: GetWorkspaceDiffResponse) => void;
+    const pending = new Promise<GetWorkspaceDiffResponse>((resolve) => {
+      finish = resolve;
+    });
+    const onFileNotFound = vi.fn();
+    let refresh = false;
+    const jump = renderRequestedDiff({
+      onFileNotFound,
+      getWorkspaceDiff: async () =>
+        refresh
+          ? pending
+          : { ...requestedFilePreview, kind: "patch", contextLimited: false },
+    });
+    await screen.findByText("# demo");
+    refresh = true;
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "刷新变更" }));
+    jump({ requestId: 2, path: LAST_FILE });
+    expect(onFileNotFound).not.toHaveBeenCalled();
+    await act(async () =>
+      finish({
+        ...requestedFilePreview,
+        kind: "patch",
+        contextLimited: false,
+        patch: MULTI_FILE_PATCH,
+      }),
+    );
+    await screen.findByText("# test");
+    expect(onFileNotFound).not.toHaveBeenCalled();
+  });
+
   it.each(["project", "task"] as const)(
     "keeps a restored %s review on its actual diff when the saved file is gone",
     async (kind) => {
@@ -351,6 +487,7 @@ describe("TaskDiffView file requests", () => {
     patchTooLarge = true;
     await user.click(screen.getByRole("button", { name: "刷新变更" }));
     const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("文件数和增删行数可能已过期");
     requestFile({ path: REQUESTED_FILE, requestId: 2 });
     expect(alert).toHaveTextContent(
       `按文件查看后将继续定位 ${REQUESTED_FILE}。`,
