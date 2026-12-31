@@ -195,6 +195,7 @@ export const remoteConnectionTranslations = {
       "没有删除：服务器现在不可用，没能清理。可以等它恢复后再试，或者取消勾选后再删除。",
     "remote.delete.problem.refused": "没有删除：清理服务器失败。{{detail}}",
     "remote.running.ends": "服务器上还有命令在运行，删除会直接终止它们：",
+    "remote.running.unreadable": "命令内容不可读",
     "remote.running.uncertain":
       "现在连不上服务器，无法确认这些命令是否仍在运行：",
     "remote.running.later":
@@ -443,6 +444,7 @@ export const remoteConnectionTranslations = {
       "Nothing was deleted: the server could not be cleaned. {{detail}}",
     "remote.running.ends":
       "Commands still run on the server. Deleting ends them at once:",
+    "remote.running.unreadable": "The command text cannot be read",
     "remote.running.uncertain":
       "The server cannot be reached, so it is not known whether these commands still run:",
     "remote.running.later":

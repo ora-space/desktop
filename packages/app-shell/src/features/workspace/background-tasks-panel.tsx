@@ -127,7 +127,10 @@ function Task({
       },
       { onError: (error) => showError(error) },
     );
-  const name = task.subject.kind === "command" ? task.subject.command : "";
+  const command = task.subject.kind === "command" ? task.subject.command : "";
+  // Of a command whose record nobody can read any more only the processes are known. It is still
+  // listed, so that it can be stopped, and the row says why it has no text.
+  const name = command === "" ? t("backgroundTasks.unreadable") : command;
   const uncertain = task.processes.filter((process) => !process.certain);
   return (
     <li
@@ -141,7 +144,10 @@ function Task({
           onClick={onChoose}
           className="min-w-0 flex-1 text-left"
         >
-          <span className="line-clamp-2 break-all font-mono" title={name}>
+          <span
+            className={`line-clamp-2 break-all ${command === "" ? "italic text-muted-foreground" : "font-mono"}`}
+            title={name}
+          >
             {name}
           </span>
           <span

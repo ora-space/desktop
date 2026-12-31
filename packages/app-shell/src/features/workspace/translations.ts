@@ -244,6 +244,7 @@ export const workspaceTranslations = {
     "backgroundTasks.output.unreachable": "现在连不上服务器，读不到输出。",
     "backgroundTasks.output.failed": "读不到输出：{{detail}}",
     "backgroundTasks.output.cut": "前面的内容已省略",
+    "backgroundTasks.unreadable": "命令内容不可读",
   },
   "en-US": {
     "managed.sentText": "View original input",
@@ -521,5 +522,6 @@ export const workspaceTranslations = {
       "The server cannot be reached now, so there is no output to show.",
     "backgroundTasks.output.failed": "The output could not be read: {{detail}}",
     "backgroundTasks.output.cut": "Earlier output is left out",
+    "backgroundTasks.unreadable": "The command text cannot be read",
   },
 } as const;

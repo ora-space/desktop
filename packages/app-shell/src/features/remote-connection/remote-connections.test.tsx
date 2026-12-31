@@ -700,12 +700,18 @@ it("deletes nothing while the server could not be cleaned, unless told to leave 
   const { host, user } = await renderPage([
     connectionOf({ state: { kind: "connected", server: SERVER } }),
   ]);
-  host.running = { operations: [serverCommand()], isCertain: true };
+  const unreadable = serverCommand({
+    id: "operation-2",
+    subject: { kind: "command", command: "", directory: "/", background: true },
+  });
+  host.running = { operations: [serverCommand(), unreadable], isCertain: true };
   host.problems = [
     { kind: "stillRunning", commands: ["make test"], unreadable: 1 },
   ];
   const { dialog, confirm } = await openDeletion(user);
   expect(within(dialog).getByText(/删除会直接终止它们/)).toBeVisible();
+  // A command whose record cannot be read is still named as something that ends.
+  expect(within(dialog).getByText("命令内容不可读")).toBeVisible();
 
   await user.click(confirm);
   expect(await within(dialog).findByRole("alert")).toHaveTextContent(

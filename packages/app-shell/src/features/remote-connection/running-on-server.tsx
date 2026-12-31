@@ -45,15 +45,25 @@ export function RunningOnServer({
   );
 }
 
-/** Commands, or files that are being changed. */
+/**
+ * Commands, or files that are being changed. A command without text is one whose record nobody
+ * can read any more; it still runs, so it is listed and says so.
+ */
 export function CommandList({ commands }: { commands: string[] }) {
+  const { t } = useTranslation();
   return (
     <ul className="max-h-32 space-y-1 overflow-y-auto rounded-md border border-border p-2">
-      {commands.map((command, index) => (
-        <li key={index} className="break-all font-mono text-xs">
-          {command}
-        </li>
-      ))}
+      {commands.map((command, index) =>
+        command === "" ? (
+          <li key={index} className="text-xs italic text-muted-foreground">
+            {t("remote.running.unreadable")}
+          </li>
+        ) : (
+          <li key={index} className="break-all font-mono text-xs">
+            {command}
+          </li>
+        ),
+      )}
     </ul>
   );
 }
