@@ -369,6 +369,7 @@ impl<L: SessionLedger> Conversation<'_, L> {
             .prompt_session_with_admission(
                 PromptSessionRequest {
                     queued: false,
+                    managed_intent_id: None,
                     session_id: self.session_id.to_string(),
                     prompt: turn
                         .content

@@ -1,3 +1,12 @@
+import { findModelOption, selectableValues } from "@ora/chat";
+import {
+  managedChatKey,
+  useManagedPermissions,
+} from "../../state/hooks/use-managed-chats";
+import { useManagedSelection } from "../../state/hooks/use-managed-selection";
+import { persistManagedIntent } from "../../state/stores/draft-sessions-store";
+import { ManagedPendingButton } from "./managed-chat-tree";
+import { ManagedDirectory } from "./managed-directory";
 import { rememberVersion, entryId, unfinished } from "../chat/entry-versions";
 import type * as acp from "@agentclientprotocol/sdk";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -19,7 +28,7 @@ import {
   IconLayoutSidebarLeftExpand,
   IconPlayerPlay,
 } from "@tabler/icons-react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useProjects } from "../../state/hooks/use-projects";
 import { useTasks } from "../../state/hooks/use-tasks";
 import { ScheduledTaskManager } from "../scheduled-task/scheduled-task-manager";
@@ -199,8 +208,10 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
   const { t } = useTranslation();
 
   const { data: projects = [] } = useProjects();
-  const { data: tasks = [] } = useTasks();
-  const { data: workspaces = [] } = useWorkspaces();
+  const tasksQuery = useTasks();
+  const tasks = tasksQuery.data ?? [];
+  const workspacesQuery = useWorkspaces();
+  const workspaces = workspacesQuery.data ?? [];
   const sessionsQuery = useSessions();
   const skillsQuery = useSkills();
   const agentsQuery = useAgents();
@@ -234,7 +245,118 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
   // so the view carries its turn until one exists. Holding it here is what lets
   // the composer slide down and the message appear on the send itself rather
   // than a round trip later.
-  const [pendingSend, setPendingSend] = useState<PendingSend | null>(null);
+  const [pendingSends, setPendingSends] = useState<Record<string, PendingSend>>(
+    {},
+  );
+  const surface = chatSurfaceKeyFor(selection);
+  const pendingSend = pendingSends[surface] ?? null;
+  const setPendingSend = (
+    change:
+      | PendingSend
+      | null
+      | ((current: PendingSend | null) => PendingSend | null),
+  ) =>
+    setPendingSends((prev) => {
+      const next =
+        typeof change === "function" ? change(prev[surface] ?? null) : change;
+      const copy = { ...prev };
+      if (next) copy[surface] = next;
+      else delete copy[surface];
+      return copy;
+    });
+  const managed = useManagedSelection(
+    sessionsQuery.data,
+    workspaces,
+    tasks,
+    tasksQuery.isPending ||
+      workspacesQuery.isPending ||
+      sessionsQuery.isPending,
+  );
+  const managedDraft =
+    selection.projectId === null &&
+    selection.taskId === null &&
+    selection.sessionId === null &&
+    selection.draftId !== null;
+
+  const intent = managed.data?.chats.find(
+    (c) => c.intentId === selection.draftId,
+  );
+  const session = sessions.find((s) => s.id === selection.sessionId);
+  const managedChat = managed.data?.chats.find(
+    (c) => c.workspaceId === session?.workspaceId,
+  );
+  const original =
+    managedChat?.sessionId === session?.id ? managedChat : undefined;
+  const needsReview = original?.delivery === "unknown";
+  const acknowledge = useMutation({
+    mutationFn: (target: { intentId: string; sessionId: string }) =>
+      client.session.acknowledgeManaged(target),
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: managedChatKey }),
+    onError: (error) => toast.error(describeChatError(error, t)),
+    retry: false,
+  });
+  const unknownText = useDraftSessionsStore((s) =>
+    original && (needsReview || original.delivery === "acknowledged")
+      ? s.drafts.find((d) => d.id === original.intentId)?.text
+      : undefined,
+  );
+  const modelReview = useDraftSessionsStore((s) =>
+    s.drafts.find(
+      (d) =>
+        d.modelReviewSessionId &&
+        (d.modelReviewSessionId === selection.sessionId ||
+          d.id === selection.draftId),
+    ),
+  );
+  const pickedModel = usePendingAgentStore((s) =>
+    modelReview && session && targetAgentCli
+      ? s.models[pendingModelKey(selection, targetAgentCli)]
+      : undefined,
+  );
+  const modelConfirmed = useStore(chatStore, (s) => {
+    if (!modelReview) return true;
+    if (
+      !pickedModel ||
+      !session ||
+      session.agentRef !== targetAgentCli ||
+      original?.delivery !== "created" ||
+      original.intentId !== modelReview.id
+    )
+      return false;
+    const live = s.conversations[session.id];
+    if (!live || live.isLoading) return false;
+    // A stopped provider is configured at attach by the explicit pending model.
+    if (live.providerLost || (live.isLoaded && !live.configOptions.length))
+      return true;
+    const option = findModelOption(live.configOptions);
+    return (
+      option?.currentValue === pickedModel &&
+      selectableValues(option).some((v) => v.value === pickedModel)
+    );
+  });
+  const contentDraftId = selection.draftId ?? modelReview?.id;
+  const missingImages = useDraftSessionsStore((s) =>
+    s.drafts.some(
+      (d) =>
+        d.id === contentDraftId &&
+        d.retainedAttachments &&
+        d.images.length === 0,
+    ),
+  );
+  const sendBlock = missingImages
+    ? t("managed.missing")
+    : intent?.delivery === "unknown" || needsReview
+      ? t("managed.unknown")
+      : !modelConfirmed
+        ? t("managed.model")
+        : intent?.delivery === "acknowledged" ||
+            (managedChat && managedChat.state !== "available") ||
+            (managedDraft && !managed.isSuccess) ||
+            (selection.sessionId !== null && !session)
+          ? t("managed.unavailable")
+          : undefined;
+
   // Deliberately process-local: chat navigation and view remounts retain observed setup
   // chrome, while restarting Ora cannot reconstruct it from history.
   const sessionSetups = useSessionSetupStore((state) => state.setups);
@@ -249,13 +371,14 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
   const [branchBusySessionId, setBranchBusySessionId] = useState<string | null>(
     null,
   );
-  // Bumped to abandon a send still waiting on its handshake, which only Stop
-  // does — leaving the surface is handled by the key the turn carries. The
-  // waiting `dispatchSend` compares the token it captured and gives up.
-  const pendingSendToken = useRef(0);
+  // Each handshake has its own token. Stop retires only the visible send.
+  const pendingSendToken = useRef(new Map<string, symbol>());
 
   const project = projects.find((item) => item.id === selection.projectId);
-  const task = tasks.find((item) => item.id === selection.taskId);
+  const task = tasks.find(
+    (item) =>
+      item.id === selection.taskId && item.projectId === selection.projectId,
+  );
   const overviewProject = projects.find(
     (item) => item.id === selection.projectId,
   );
@@ -269,17 +392,18 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
               item.projectId === selection.projectId && item.kind === "main",
           );
   const selectedWorkspaceId =
-    selection.workflowRunId !== null
+    managedChat?.workspaceId ??
+    (selection.workflowRunId !== null
       ? undefined
       : selection.taskId !== null
         ? task?.workspaceId
-        : selectedWorkspace?.id;
+        : selectedWorkspace?.id);
   const targetAgentReadiness = useTargetAgentReadiness(selection);
   // A deleted project folder still opens here; naming it is what keeps an empty model list
   // and a refused send from reading as an agent or plugin fault.
   const missingDirectory = useMissingWorkspaceDirectory(selectedWorkspaceId);
   const workspaceCwdQuery = useWorkspaceCwd(selectedWorkspaceId);
-  const session = sessions.find((item) => item.id === selection.sessionId);
+
   useEffect(() => {
     if (session) rememberVersion(session);
   }, [session]);
@@ -423,6 +547,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
               upsertSessionSetup(session.id, failedSetup);
               throw error;
             }
+            useManagedPermissions.getState().set(session.id, false);
             usePendingAgentStore.getState().clearPendingSwitch(session.id);
             usePendingAgentStore.getState().clearPendingModel(modelKey);
             queryClient.setQueryData<Session[]>(
@@ -469,15 +594,25 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
     draftText = displayText,
     draftImages = images,
   ) => {
-    if (targetAgentCli === null) return;
-    const currentKey = conversationKeyFor(
-      useWorkspaceSelectionStore.getState().selection,
-    );
+    if (targetAgentCli === null || sendBlock)
+      throw new Error(sendBlock ?? t("chat.pickAgent"));
+    const currentKey = conversationKeyFor(selection);
     if (session) {
       const { prepare, boundModelKey, boundModel } = prepareBoundSend(session);
+      // Role expansion may have yielded since the composer checked the gate.
+      if (modelReview && (!boundModel || boundModel !== pickedModel))
+        throw new Error(t("managed.model"));
       try {
         await chatStore.getState().sendMessage({
           oraSessionId: session.id,
+          onPromptAccepted: () => {
+            if (managedChat)
+              void queryClient.invalidateQueries({ queryKey: managedChatKey });
+          },
+          ...(managedChat?.sessionId === session.id &&
+          managedChat.delivery === "created"
+            ? { managedIntentId: managedChat.intentId }
+            : {}),
           text: displayText,
           agentText,
           images,
@@ -487,6 +622,8 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         });
         // Cleared only after the send returns: a prompt that never reached the agent leaves the
         // pick intact, so the retry still carries it into the attach that eventually succeeds.
+        if (managedChat)
+          void queryClient.invalidateQueries({ queryKey: managedChatKey });
         if (
           boundModelKey !== null &&
           boundModel !== undefined &&
@@ -504,12 +641,16 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       }
       return;
     }
-    if (project === undefined) return;
+    if (!managedDraft && project === undefined)
+      throw new Error(t("managed.unavailable"));
 
     // Show the turn before waiting on anything. The handshake can still be open
     // here — the composer never blocks on it — and this is what makes the send
     // land on screen immediately instead of after the round trip.
-    const token = (pendingSendToken.current += 1);
+    if (managedDraft && pendingSendToken.current.has(surface))
+      throw new Error(t("managed.unavailable"));
+    const token = Symbol();
+    pendingSendToken.current.set(surface, token);
     const surfaceKey = chatSurfaceKeyFor(selection);
     const setupStartedAt = Date.now();
     const setupId = crypto.randomUUID();
@@ -524,13 +665,15 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       },
     });
     let started: Awaited<ReturnType<typeof client.session.start>>;
-    const draftIdAtSend =
-      useWorkspaceSelectionStore.getState().selection.draftId;
+    let modelUnconfirmed = false;
+    const draftIdAtSend = selection.draftId;
     // Hide × for the whole handshake and persistence operation.
     if (draftIdAtSend !== null) {
       useDraftSessionsStore.getState().beginSend(draftIdAtSend);
     }
     const endDraftSend = () => {
+      if (pendingSendToken.current.get(surface) === token)
+        pendingSendToken.current.delete(surface);
       if (draftIdAtSend !== null) {
         useDraftSessionsStore.getState().endSend(draftIdAtSend);
       }
@@ -542,7 +685,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       const separate = newer && composerInputHasContent(newer);
       const recoveryId = separate
         ? useDraftSessionsStore.getState().ensureEmptyDraft({
-            projectId: project.id,
+            projectId: project?.id ?? null,
             taskId: selection.taskId,
           })
         : draftIdAtSend;
@@ -552,11 +695,26 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
           text: draftText,
           images: draftImages,
         });
-      if (separate && recoveryId !== null)
+      if (separate && recoveryId !== null) {
+        // The submitted attachment markers belong to the recovered draft.
+        // Leaving them on the new text would incorrectly require reattachment.
+        if (draftIdAtSend !== null)
+          useDraftSessionsStore.getState().updateContent(draftIdAtSend, {
+            text: newer.text,
+            images: newer.images,
+            retainedDocuments:
+              !!newer.documents?.length || newer.documentsExpired === true,
+          });
         throw new DraftSendAbandonedError(recoveryId);
+      }
     };
     /** Restores a draft-owned payload when Stop or navigation abandons this handshake. */
     const abandonDraftSend = (): void => {
+      if (
+        pendingSendToken.current.has(surface) &&
+        pendingSendToken.current.get(surface) !== token
+      )
+        return;
       setPendingSend(null);
       endDraftSend();
       restoreFirstSend();
@@ -571,7 +729,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
           "The selected task is not loaded. Please wait and try again.",
         );
       }
-      if (selectedWorkspaceId === undefined) {
+      if (!managedDraft && selectedWorkspaceId === undefined) {
         throw new Error("No workspace is available for this chat");
       }
       const modelKey = pendingModelKey(selection, targetAgentCli);
@@ -585,15 +743,48 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         usePendingAgentStore.getState().models[modelKey] ??
         useAgentModelPreferenceStore.getState().models[targetAgentCli] ??
         null;
-      started = await client.session.start({
-        workspaceId: selectedWorkspaceId,
-        agentRef: targetAgentCli,
-        model,
-      });
+      if (managedDraft && draftIdAtSend !== null) {
+        if (!persistManagedIntent(draftIdAtSend))
+          throw new Error(t("managed.saveFailed"));
+        started = await client.session.startManaged({
+          intentId: draftIdAtSend,
+          agentRef: targetAgentCli,
+          model,
+        });
+        const actual = findModelOption(started.configOptions);
+        modelUnconfirmed =
+          model !== null &&
+          (!actual ||
+            actual.currentValue !== model ||
+            !selectableValues(actual).some((v) => v.value === model));
+        if (modelUnconfirmed) {
+          useDraftSessionsStore
+            .getState()
+            .requireModelChoice(draftIdAtSend, started.session.id);
+          usePendingAgentStore
+            .getState()
+            .clearPendingModel(
+              pendingModelKey(
+                { ...selection, sessionId: started.session.id },
+                targetAgentCli,
+              ),
+            );
+        }
+        await queryClient.invalidateQueries({ queryKey: managedChatKey });
+      } else {
+        if (!selectedWorkspaceId) throw new Error(t("managed.unavailable"));
+        started = await client.session.start({
+          workspaceId: selectedWorkspaceId,
+          agentRef: targetAgentCli,
+          model,
+        });
+      }
       usePendingAgentStore.getState().clearPendingModel(modelKey);
     } catch (error) {
       // The message never reached an agent, so it stays on screen carrying the
       // failure rather than disappearing with the composer's optimistic clear.
+      if (managedDraft)
+        void queryClient.invalidateQueries({ queryKey: managedChatKey });
       const message = describeChatError(error, t);
       // Start resolves the workspace folder first; a refusal is the earliest evidence that the
       // folder vanished after the list last probed it, so the banner and send gate catch up.
@@ -604,7 +795,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         void refreshWorkspaceDirectories(queryClient);
       }
       const setupDurationMs = Math.max(0, Date.now() - setupStartedAt);
-      if (token !== pendingSendToken.current) {
+      if (token !== pendingSendToken.current.get(surface)) {
         // Stop already cleared pendingSend; still drop it if a later path only
         // bumped the token, so returning to this surface cannot resurrect a
         // forever-streaming optimistic turn.
@@ -635,16 +826,17 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
     // Stopped, or the user moved on while the handshake ran. The surface check is
     // not just cosmetic: proceeding would select the session below and drag the
     // user back to a chat they had left.
-    if (token !== pendingSendToken.current) {
-      await client.session.delete({ sessionId: started.session.id });
+    if (token !== pendingSendToken.current.get(surface)) {
+      if (!managedDraft)
+        await client.session.delete({ sessionId: started.session.id });
       abandonDraftSend();
       return;
     }
     const selectionAfterStart = useWorkspaceSelectionStore.getState().selection;
-    if (
-      chatSurfaceKeyFor(selectionAfterStart) !== surfaceKey ||
-      selectionAfterStart.draftId !== draftIdAtSend
-    ) {
+    const stillSelected =
+      chatSurfaceKeyFor(selectionAfterStart) === surfaceKey &&
+      selectionAfterStart.draftId === draftIdAtSend;
+    if (!stillSelected && !managedDraft) {
       await client.session.delete({ sessionId: started.session.id });
       abandonDraftSend();
       return;
@@ -663,7 +855,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
     upsertSessionSetup(sessionId, setup);
     const workspaceId = started.session.workspaceId;
     const draftId = draftIdAtSend;
-    const projectId = project.id;
+    const projectId = project?.id ?? null;
     const taskId = selection.taskId;
     let accepted = false;
     try {
@@ -671,7 +863,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         upsertById(current, started.session),
       );
       chatStore.getState().setConfigOptions(sessionId, started.configOptions);
-      if (draftId !== null) {
+      if (draftId !== null && !managedDraft) {
         useDraftSessionsStore.getState().bindToSession(draftId, sessionId);
       }
       // Composer-local stores follow the conversation onto its final session id
@@ -679,10 +871,18 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       useComposerPluginSelectionStore.getState().rekey(currentKey, sessionId);
       useComposerInputStore.getState().rekey(currentKey, sessionId);
       const selectionStore = useWorkspaceSelectionStore.getState();
-      if (taskId === null) {
+      if (stillSelected && taskId === null) {
         selectionStore.selectSessionBeforeTask(sessionId, projectId);
-      } else {
+      } else if (stillSelected && taskId !== null && projectId !== null) {
         selectionStore.selectSession(sessionId, taskId, projectId);
+      }
+      if (modelUnconfirmed) {
+        // Keep the created session: only its actual options can resolve the
+        // mismatch. A second discovery in the neutral directory cannot.
+        setPendingSend(null);
+        useManagedPermissions.getState().set(currentKey, false);
+        toast.error(t("managed.model"));
+        throw new Error(t("managed.model"));
       }
       // `sendMessage` materializes its own turn before its first `await`, so the
       // pending one is released in the same synchronous stretch without a blank frame.
@@ -690,13 +890,36 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         oraSessionId: sessionId,
         onPromptAccepted: () => {
           accepted = true;
+          if (managedDraft)
+            void queryClient.invalidateQueries({ queryKey: managedChatKey });
         },
+        managedIntentId: managedDraft
+          ? (draftIdAtSend ?? undefined)
+          : undefined,
         text: displayText,
         agentText,
         images,
         selectedSkills,
         prepare: async () => {
           try {
+            if (
+              managedDraft &&
+              draftId &&
+              useManagedPermissions.getState().enabled.has(currentKey)
+            ) {
+              const current = (await client.session.listManaged({})).chats.find(
+                (c) => c.workspaceId === started.session.workspaceId,
+              );
+              if (!current?.identity) throw new Error(t("managed.unavailable"));
+              await client.session.setManagedAutoAllow({
+                expectedIdentity: current.identity,
+                expectedAgentRef: started.session.agentRef,
+                sessionId,
+                enabled: true,
+              });
+              useManagedPermissions.getState().set(currentKey, false);
+              void queryClient.invalidateQueries({ queryKey: managedChatKey });
+            }
             queryClient.setQueryData<Session[]>(
               sessionKeys.sessions,
               (current) => upsertById(current, started.session),
@@ -704,11 +927,12 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
           } finally {
             // Even a cache update failure must not leave a muted row pointing at
             // a session that the backend already persisted.
-            if (draftId !== null) {
+            if (!managedDraft && draftId !== null) {
               useDraftSessionsStore.getState().removeCommitted([sessionId]);
             }
           }
-          useUiStore.getState().expandProject(projectId);
+          if (projectId !== null)
+            useUiStore.getState().expandProject(projectId);
           if (taskId !== null) {
             useUiStore.getState().expandTask(taskId);
           }
@@ -723,7 +947,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       noteFailedSendSession(
         error,
         sessionId,
-        accepted ? undefined : { projectId, taskId },
+        accepted || managedDraft ? undefined : { projectId, taskId },
       );
       // `start` already persisted the session before this block began, so a
       // failure in the local setup under it cannot be answered by restoring the
@@ -732,7 +956,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       // instead and let the failure surface on the chat the user is now on.
       // A refused pick comes from the send itself, after the session was selected:
       // the composer puts the message back there, so a user who left stays put.
-      if (!refused) {
+      if (!managedDraft && projectId !== null && !refused) {
         const selectionStore = useWorkspaceSelectionStore.getState();
         if (taskId === null) {
           selectionStore.selectSessionBeforeTask(sessionId, projectId);
@@ -740,10 +964,21 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
           selectionStore.selectSession(sessionId, taskId, projectId);
         }
       }
-      useDraftSessionsStore.getState().removeCommitted([sessionId]);
+      if (!managedDraft)
+        useDraftSessionsStore.getState().removeCommitted([sessionId]);
       throw error;
     } finally {
       endDraftSend();
+      if (managedDraft) {
+        const fresh = await managed.refetch();
+        if (
+          draftId &&
+          fresh.data?.chats.some(
+            (c) => c.intentId === draftId && c.delivery === "accepted",
+          )
+        )
+          useDraftSessionsStore.getState().remove(draftId);
+      }
       await Promise.all([
         sessionsQuery.refetch(),
         refreshWorkspaceReview(queryClient, workspaceId),
@@ -772,26 +1007,53 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       roleExpansion === null
         ? skillPicks?.agentText
         : `${messageText}\n\n${roleExpansion}`;
-    if (files) {
-      if (!targetAgentCli) throw new Error("No Agent selected");
-      await dispatchSend(
-        [text, files.summary].filter(Boolean).join("\n\n"),
-        [agentText ?? text, files.payload].filter(Boolean).join("\n\n"),
-        images,
-        skillPicks?.skills,
-        text,
-        images?.slice(0, files.userImageCount),
-      );
-      return;
+    try {
+      if (files) {
+        if (!targetAgentCli) throw new Error("No Agent selected");
+        await dispatchSend(
+          [text, files.summary].filter(Boolean).join("\n\n"),
+          [agentText ?? text, files.payload].filter(Boolean).join("\n\n"),
+          images,
+          skillPicks?.skills,
+          text,
+          images?.slice(0, files.userImageCount),
+        );
+        return;
+      }
+      await dispatchSend(text, agentText, images, skillPicks?.skills);
+    } catch (error) {
+      // Composer restores rejected sends into the editable field. An uncertain
+      // first send belongs only in the read-only original, even after review.
+      const intentId = managedDraft
+        ? selection.draftId
+        : original?.delivery === "created"
+          ? original.intentId
+          : null;
+      if (intentId) {
+        const fresh = await managed.refetch();
+        const delivery = fresh.data?.chats.find(
+          (chat) => chat.intentId === intentId,
+        )?.delivery;
+        if (delivery === "unknown" || delivery === "acknowledged") return;
+      }
+      throw error;
     }
-    await dispatchSend(text, agentText, images, skillPicks?.skills);
   };
 
   /** Switches the workspace selection to a persisted session, resolving its task scope. */
   const navigateToSession = (target: Session) => {
     const selectionStore = useWorkspaceSelectionStore.getState();
     const workspace = workspaces.find((item) => item.id === target.workspaceId);
-    const projectId = workspace?.projectId ?? selection.projectId;
+    if (managed.data?.chats.some((c) => c.workspaceId === target.workspaceId)) {
+      selectionStore.selectSessionBeforeTask(target.id, null);
+      return;
+    }
+    const projectId =
+      workspace?.projectId ??
+      tasks.find((t) => t.workspaceId === target.workspaceId)?.projectId ??
+      (target.workspaceId === session?.workspaceId
+        ? selection.projectId
+        : null);
     if (projectId === null || projectId === undefined) return;
     const taskId =
       tasks.find((item) => item.workspaceId === target.workspaceId)?.id ?? null;
@@ -1314,7 +1576,8 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
   }
 
   // Anything short of a persisted selected session is a new or optimistic chat.
-  const chatIsOpen = session === undefined || project !== undefined;
+  const chatIsOpen =
+    session === undefined || project !== undefined || managedChat !== undefined;
 
   if (chatIsOpen) {
     const setupsForSession =
@@ -1358,6 +1621,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
               </div>
             )}
           </DragRegion>
+          {sidebarCollapsed && <ManagedPendingButton />}
           <SessionUsageSlot sessionId={selection.sessionId} />
           <LocationActionsButton workspaceId={selectedWorkspaceId} />
           <SurfaceLauncher />
@@ -1366,10 +1630,92 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         <SessionAgentBanner session={session} />
         <SessionMcpHealthBanner session={session} />
         <WorkspaceDirectoryBanner missingPath={missingDirectory} />
+        {targetAgentCli === null && managedDraft && (
+          <Button
+            variant="ghost"
+            className="self-center"
+            onClick={() => useUiStore.getState().openSettingsAt("plugins")}
+          >
+            {t("managed.setup")}
+          </Button>
+        )}
+        {missingImages && contentDraftId && (
+          <p role="alert">
+            {t("managed.missing")}
+            <Button
+              variant="ghost"
+              onClick={() =>
+                useDraftSessionsStore
+                  .getState()
+                  .updateContent(contentDraftId, { images: [] })
+              }
+            >
+              {t("managed.remove")}
+            </Button>
+          </p>
+        )}
+        {sendBlock && !missingImages && (
+          <p
+            role="status"
+            className="flex flex-wrap items-center gap-2 px-4 text-sm"
+          >
+            {sendBlock}
+            {needsReview && session && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={acknowledge.isPending}
+                onClick={() =>
+                  acknowledge.mutate({
+                    intentId: original.intentId,
+                    sessionId: session.id,
+                  })
+                }
+              >
+                {t("managed.acknowledge")}
+              </Button>
+            )}
+          </p>
+        )}
+        {unknownText && (
+          <details className="mx-4 text-sm">
+            <summary className="cursor-pointer">
+              {t("managed.sentText")}
+            </summary>
+            <pre
+              data-selectable
+              className="max-h-32 overflow-auto whitespace-pre-wrap break-all"
+            >
+              {unknownText}
+            </pre>
+          </details>
+        )}
+        {managedChat && (
+          <ManagedDirectory
+            key={managedChat.workspaceId + managedChat.identity}
+            info={managedChat}
+            sessions={sessions.filter(
+              (s) => s.workspaceId === managedChat.workspaceId,
+            )}
+          />
+        )}
         <SessionHistoryNotices session={session} />
         <WorkspaceReviewLayout context={reviewContext}>
           <WorkspaceChatPane
             sessionId={selection.sessionId}
+            managed={!!managedChat || managedDraft}
+            managedIdentity={
+              managedChat?.identity ??
+              (selection.projectId === null ? null : undefined)
+            }
+            managedPermissions={
+              managedChat
+                ? managed.data?.permissions
+                    .filter((p) => p.sessionId === session?.id)
+                    .map((p) => p.request)
+                : undefined
+            }
             session={session}
             taskId={task?.id}
             projectId={project?.id}
@@ -1387,11 +1733,15 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
             prepareQueue={
               session ? () => prepareBoundSend(session).prepare : undefined
             }
-            projectSelected={project !== undefined}
+            projectSelected={
+              managedDraft || managedChat !== undefined || project !== undefined
+            }
+            managedDraft={managedDraft}
+            sendBlock={sendBlock}
             missingDirectory={missingDirectory}
             targetAgentReadiness={targetAgentReadiness}
             showContextBar={
-              selection.sessionId === null && pendingTurn === null
+              selection.projectId !== null && pendingTurn === null
             }
             onSend={sendOrStartSession}
             // A pending send has no session to stop — abandoning it before its
@@ -1401,7 +1751,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
             // already live.
             onStop={() => {
               if (pendingTurn !== null) {
-                pendingSendToken.current += 1;
+                pendingSendToken.current.delete(surface);
                 setPendingSend(null);
                 return;
               }
@@ -1415,6 +1765,9 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
                     session.id,
                     permissionRequestId,
                     optionId,
+                  )
+                  .finally(() =>
+                    queryClient.invalidateQueries({ queryKey: managedChatKey }),
                   )
                   .catch(() => undefined);
               }

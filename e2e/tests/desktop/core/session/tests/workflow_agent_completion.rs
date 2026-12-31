@@ -204,6 +204,7 @@ fn seeded_workspace(
 async fn say(backend: &Backend, session_id: &str, text: &str) -> TestResult {
     drain_prompt(backend.sessions().prompt(PromptSessionRequest {
         queued: false,
+        managed_intent_id: None,
         session_id: session_id.to_string(),
         prompt: vec![ContentBlock::Text(TextContent::new(text))],
         record_prompt: None,

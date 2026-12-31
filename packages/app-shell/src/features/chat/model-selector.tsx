@@ -1,3 +1,5 @@
+import { useManagedPermissions } from "../../state/hooks/use-managed-chats";
+import { useDraftSessionsStore } from "../../state/stores/draft-sessions-store";
 import { visionTarget, type VisionTarget } from "./pdf-vision";
 import { useLayoutEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -155,6 +157,7 @@ export function ModelSelector({
   const { data: tasks = [] } = useTasks();
   const { data: workspaces = [] } = useWorkspaces();
   const workspaceId =
+    boundSession?.workspaceId ??
     tasks.find((task) => task.id === modelSelection.taskId)?.workspaceId ??
     workspaces.find(
       (workspace) =>
@@ -215,8 +218,16 @@ export function ModelSelector({
     usesSessionOptions || directoryMissing ? null : agentCli,
     usesSessionOptions || directoryMissing ? null : workspaceId,
     discoveryScope,
+    modelSelection.projectId === null &&
+      modelSelection.sessionId === null &&
+      modelSelection.draftId !== null,
   );
   const activeSessionId = usesSessionOptions ? optionsSessionId : null;
+  const requiresModelChoice = useDraftSessionsStore(
+    (s) =>
+      modelSelection.sessionId !== null &&
+      s.drafts.some((d) => d.modelReviewSessionId === modelSelection.sessionId),
+  );
   // A session can retain the last options reported before its plugin stopped.
   // They are no longer actionable once runtime availability drops, so do not
   // let that session-local snapshot outlive the agent row that owned it.
@@ -357,6 +368,10 @@ export function ModelSelector({
    */
   const selectAgent = (candidate: string) => {
     if (candidate === agentCli) return;
+    if (modelSelection.projectId === null && modelSelection.draftId)
+      useManagedPermissions
+        .getState()
+        .set("draft:" + modelSelection.draftId, false);
     updateSettings({ agentCli: candidate });
     if (boundSession !== undefined) {
       if (candidate === boundSession.agentRef) {
@@ -379,6 +394,8 @@ export function ModelSelector({
       return;
     }
     if (activeSessionId !== null && modelOption !== null) {
+      if (requiresModelChoice && intentKey !== null)
+        usePendingAgentStore.getState().clearPendingModel(intentKey);
       // The picker can unmount before the provider replies. Settle the captured session's
       // intent on the request itself, independent of the mutation observer's lifetime.
       const settle =
@@ -390,7 +407,7 @@ export function ModelSelector({
           value,
         })
         .then(
-          (outcome) => settle?.(outcome),
+          (outcome) => settle?.(requiresModelChoice ? "noProvider" : outcome),
           () => settle?.("failed"),
         );
     }
@@ -473,6 +490,10 @@ export function ModelSelector({
               {availableAgents.map((candidate) => (
                 <DropdownMenuItem
                   key={candidate.agentRef}
+                  disabled={
+                    requiresModelChoice &&
+                    candidate.agentRef !== boundSession?.agentRef
+                  }
                   className="gap-1.5 rounded-sm px-2 py-1.5 text-xs"
                   // Choosing an agent is only half the choice: its models replace the
                   // group below and the user still has to pick one from them.

@@ -204,6 +204,7 @@ pub(super) fn completion_snapshot(node: &WorkflowNodeRun) -> Value {
 pub(super) async fn say(backend: &Backend, session_id: &str, text: &str) -> TestResult {
     drain_prompt(backend.sessions().prompt(PromptSessionRequest {
         queued: false,
+        managed_intent_id: None,
         session_id: session_id.to_string(),
         prompt: vec![ContentBlock::Text(TextContent::new(text.to_string()))],
         record_prompt: None,
@@ -336,6 +337,7 @@ async fn restart_scenario(refuse_load: bool) -> TestResult {
         .sessions()
         .prompt(PromptSessionRequest {
             queued: false,
+            managed_intent_id: None,
             session_id: session_id.clone(),
             prompt: vec![ContentBlock::Text(TextContent::new(format!(
                 "carry on {HOLD_FOR_CANCEL}"
@@ -498,6 +500,7 @@ fn verify_first_loaded_prompt_rebuild(follow_up: &str) -> TestResult {
             .sessions()
             .prompt(PromptSessionRequest {
                 queued: false,
+                managed_intent_id: None,
                 session_id: session_id.clone(),
                 prompt: vec![ContentBlock::Text(TextContent::new(follow_up))],
                 record_prompt: None,
@@ -657,6 +660,7 @@ fn verify_rejected_rebuild(enabled: bool, max_retries: u32, activity: &str) -> T
             .sessions()
             .prompt(PromptSessionRequest {
                 queued: false,
+                managed_intent_id: None,
                 session_id: session_id.clone(),
                 prompt: vec![ContentBlock::Text(TextContent::new(if attempts_rebuild {
                     "[unknown-once] carry on [reject-rebuild]".to_owned()
@@ -797,6 +801,7 @@ fn a_stale_loaded_workflow_returns_the_original_error() -> TestResult {
             .sessions()
             .prompt(PromptSessionRequest {
                 queued: false,
+                managed_intent_id: None,
                 session_id: session_id.clone(),
                 prompt: vec![ContentBlock::Text(TextContent::new(
                     "[fail-times:2] carry on",
@@ -867,6 +872,7 @@ fn a_load_follower_observes_one_failed_turn_without_replay() -> TestResult {
             .sessions()
             .prompt(PromptSessionRequest {
                 queued: false,
+                managed_intent_id: None,
                 session_id: session_id.clone(),
                 prompt: vec![ContentBlock::Text(TextContent::new(
                     "[fail-times:1] [fail-delay-ms:300] carry on",
@@ -1047,6 +1053,7 @@ fn verify_later_loaded_prompt_failure(first_turn: FirstLoadedTurn) -> TestResult
                 .sessions()
                 .prompt(PromptSessionRequest {
                     queued: false,
+                    managed_intent_id: None,
                     session_id: session_id.clone(),
                     selected_skills: Vec::new(),
                     prompt: vec![ContentBlock::Text(TextContent::new(first_prompt))],
@@ -1112,6 +1119,7 @@ fn verify_later_loaded_prompt_failure(first_turn: FirstLoadedTurn) -> TestResult
                 .sessions()
                 .prompt(PromptSessionRequest {
                     queued: false,
+                    managed_intent_id: None,
                     session_id: session_id.clone(),
                     selected_skills: Vec::new(),
                     prompt: vec![ContentBlock::Text(TextContent::new(format!(

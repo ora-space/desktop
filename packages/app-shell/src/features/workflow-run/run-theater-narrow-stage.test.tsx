@@ -135,16 +135,18 @@ function fixture({ hitl = false }: { hitl?: boolean } = {}): GraphWorkflowRun {
 function mountTheater({
   reviewPanelOpen = false,
   hitl = false,
-}: { reviewPanelOpen?: boolean; hitl?: boolean } = {}) {
+  run = fixture({ hitl }),
+}: { reviewPanelOpen?: boolean; hitl?: boolean; run?: GraphWorkflowRun } = {}) {
   const state = { ...createPluginMemory(), ...createAgentMemory() };
   const client = createTestClient({
     ...pluginHandlers(state),
     ...agentHandlers(state),
   });
   const chat = createChatStore(client.session);
-  return render(
+  const theater = (sessionConversationNodeId: string | null) => (
     <RunTheater
-      run={fixture({ hitl })}
+      sessionConversationNodeId={sessionConversationNodeId}
+      run={run}
       focusNodeId="writer"
       onFocusNode={vi.fn()}
       artifacts={[]}
@@ -152,9 +154,12 @@ function mountTheater({
       revealedArtifactId={null}
       reviewPanelOpen={reviewPanelOpen}
       onShowOverview={vi.fn()}
-    />,
-    { wrapper: createHookWrapper(client, createTestQueryClient(), chat) },
+    />
   );
+  const view = render(theater(null), {
+    wrapper: createHookWrapper(client, createTestQueryClient(), chat),
+  });
+  return (id: string | null) => view.rerender(theater(id));
 }
 
 function stageElement(): HTMLElement {
@@ -279,6 +284,58 @@ describe("fitInspectorWidth", () => {
 });
 
 describe("RunTheater narrow stage inspector", () => {
+  it("opens a parallel agent session without a transparent first frame", () => {
+    enableMotion();
+    const run = fixture();
+    run.definitionSnapshot.nodes.push({
+      id: "reviewer",
+      type: "workflow",
+      position: { x: 320, y: 240 },
+      data: { kind: "agent", title: "Reviewer", description: "" },
+    });
+    run.definitionSnapshot.edges.push({
+      id: "start-reviewer",
+      source: "start",
+      target: "reviewer",
+    });
+    run.nodeStates.writer = { status: "running" };
+    run.nodeStates.reviewer = { status: "running" };
+    const showSession = mountTheater({ run });
+    const carousel = () =>
+      screen.queryByRole("group", { name: "切换并行节点" });
+    expect(carousel()).toBeInTheDocument();
+
+    showSession("writer");
+    expect(carousel()).not.toBeInTheDocument();
+    const frame = stageContent().querySelector("article")!.parentElement!;
+    expect(frame).toHaveClass("flex-1");
+    expect(frame).not.toHaveClass("fade-in");
+
+    showSession(null);
+    expect(carousel()).toBeInTheDocument();
+  });
+
+  it("fills the stage without tweening the mounted card from zero height", () => {
+    enableMotion();
+    const showSession = mountTheater();
+    const frame = stageContent().querySelector("article")!.parentElement!;
+    expect(frame).toHaveClass("animate-in", "fade-in");
+    expect(frame).not.toHaveClass("flex-1");
+
+    showSession("writer");
+    expect(stageContent().querySelector("article")!.parentElement).toBe(frame);
+    expect(frame).toHaveClass("flex-1", "transition-none");
+    const session = screen.getByText(
+      appI18n.t("workflowRun.conversation.idle"),
+    ).parentElement!;
+    expect(session).not.toHaveClass("animate-in");
+    expect(session).not.toHaveClass("duration-200");
+
+    showSession(null);
+    expect(frame).not.toHaveClass("flex-1");
+    expect(screen.getByText("Draft the summary")).toBeVisible();
+  });
+
   it("keeps the instruction layout stable across folding and rewrapping", async () => {
     const user = userEvent.setup();
     mountTheater();

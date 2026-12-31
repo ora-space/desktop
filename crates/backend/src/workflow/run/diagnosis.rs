@@ -246,6 +246,7 @@ async fn collect_diagnosis_text(
     let mut stream = agent_runtime
         .prompt_session(PromptSessionRequest {
             queued: false,
+            managed_intent_id: None,
             session_id: session_id.to_string(),
             prompt: vec![ContentBlock::Text(TextContent::new(prompt))],
             record_prompt: None,

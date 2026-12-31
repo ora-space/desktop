@@ -5,6 +5,7 @@ import {
   collectSessionArtifactIndex,
 } from "./artifact-index";
 import * as turnDiffFiles from "../turn-diff-files";
+import { classifyChatCandidate } from "./classify";
 
 /** Builds a tool call without involving the ACP transport. */
 function tool(
@@ -48,6 +49,81 @@ function turn(
 }
 
 describe("collectSessionArtifactIndex", () => {
+  it.each(["href", "inline-code"] as const)(
+    "keeps POSIX tool locations distinct from checkout-named relative %s links",
+    (source) => {
+      const index = collectSessionArtifactIndex([
+        turn("t1", [
+          tool({
+            id: "read",
+            toolKind: "read",
+            locations: [
+              { path: "/repo/src/main.rs" },
+              { path: "repo/src/main.rs" },
+              { path: "/repo/src/only.rs" },
+              { path: "repo/src/nested.rs" },
+            ],
+          }),
+          tool({
+            id: "edit",
+            toolKind: "edit",
+            content: [
+              {
+                type: "diff",
+                path: "/repo/src/edit.rs",
+                oldText: "a",
+                newText: "b",
+              },
+            ],
+          }),
+        ]),
+      ]);
+      const classify = (raw: string) =>
+        classifyChatCandidate({
+          source,
+          raw,
+          hasNavigation: true,
+          cwd: "/repo",
+          index,
+        });
+      expect(classify("src/only.rs:8")).toMatchObject({
+        kind: "files",
+        path: "src/only.rs",
+        line: 8,
+      });
+      expect(classify("repo/src/only.rs")).toMatchObject({
+        kind: "files",
+        path: "repo/src/only.rs",
+      });
+      expect(classify("/repo/src/nested.rs")).toMatchObject({
+        kind: "files",
+        path: "src/nested.rs",
+      });
+      expect(classify("/repo/repo/src/only.rs")).toMatchObject({
+        kind: "files",
+        path: "repo/src/only.rs",
+      });
+      expect(classify("src/edit.rs")).toMatchObject({
+        kind: "diff",
+        path: "src/edit.rs",
+      });
+      expect(classify("repo/src/main.rs")).toMatchObject({
+        kind: "files",
+        path: "repo/src/main.rs",
+      });
+      expect(classify("/repo/src/main.rs")).toMatchObject({
+        kind: "files",
+        path: "src/main.rs",
+      });
+      expect(classify("src/main.rs")).toMatchObject({
+        kind: "files",
+        path: "src/main.rs",
+      });
+      expect(index.referenced).toContain("/repo/src/main.rs");
+      expect(index.referenced).toContain("repo/src/main.rs");
+    },
+  );
+
   it("classifies protocol diffs as edited and unread locations as referenced", () => {
     const index = collectSessionArtifactIndex([
       turn("t1", [
@@ -171,6 +247,26 @@ describe("collectSessionArtifactIndex", () => {
       edited: ["src/main.rs"],
       referenced: [],
     });
+  });
+
+  it("distinguishes a checkout root from its same-named child in tool locations", () => {
+    const index = collectSessionArtifactIndex([
+      turn("t1", [
+        tool({
+          id: "dirs",
+          toolKind: "read",
+          locations: [{ path: "/repo/" }, { path: "repo/" }],
+        }),
+      ]),
+    ]);
+    expect(index.directories).toEqual(["/repo", "repo"]);
+    const common = { index, cwd: "/repo", hasNavigation: true };
+    expect(
+      classifyChatCandidate({ ...common, source: "href", raw: "/repo" }),
+    ).toMatchObject({ kind: "directory", path: "" });
+    expect(
+      classifyChatCandidate({ ...common, source: "inline-code", raw: "repo" }),
+    ).toMatchObject({ kind: "directory", path: "repo" });
   });
 
   it("indexes slash-terminated directory locations as directories", () => {

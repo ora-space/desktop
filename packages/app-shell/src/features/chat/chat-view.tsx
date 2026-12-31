@@ -24,6 +24,8 @@ import { useTranslation } from "react-i18next";
 import type { SessionSetupPresentation } from "./session-setup";
 
 interface ChatViewProps {
+  managed?: boolean;
+  managedTitle?: string;
   allowDocuments?: boolean;
   sessionId?: string;
   taskId?: string;
@@ -152,6 +154,8 @@ export function ChatView({
   errorHint,
   onRetry,
   pendingPermissions = [],
+  managed,
+  managedTitle,
   disabled = false,
   modelSelectorDisabled = disabled,
   modelSelectorSessionId,
@@ -412,24 +416,78 @@ export function ChatView({
                   t("chat.permissionFallback")}
               </p>
               <div className="mt-3 flex flex-wrap gap-2">
-                {request.options.map((option) => (
-                  <Button
-                    key={option.optionId}
-                    type="button"
-                    size="sm"
-                    variant={
-                      option.kind.startsWith("reject") ? "outline" : "default"
-                    }
-                    onClick={() =>
-                      onRespondToPermission?.(
-                        request.permissionRequestId,
-                        option.optionId,
-                      )
-                    }
-                  >
-                    {option.name}
-                  </Button>
-                ))}
+                {managed ? (
+                  <>
+                    <p className="w-full break-all text-xs">
+                      {t("chat.managed.owner", {
+                        title: managedTitle,
+                        id: sessionId,
+                      })}
+                    </p>
+                    <details className="w-full min-w-0 text-xs">
+                      <summary className="cursor-pointer">
+                        {t("chat.managed.details")}
+                      </summary>
+                      <pre
+                        data-selectable
+                        className="max-h-56 overflow-auto whitespace-pre-wrap break-all"
+                      >
+                        {JSON.stringify(request.toolCall, null, 2)}
+                      </pre>
+                    </details>
+                    {request.options.some(
+                      (option) => option.kind === "allow_once",
+                    ) ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() =>
+                          onRespondToPermission?.(
+                            request.permissionRequestId,
+                            request.options.find(
+                              (o) => o.kind === "allow_once",
+                            )!.optionId,
+                          )
+                        }
+                      >
+                        {t("chat.managed.allowOnce")}
+                      </Button>
+                    ) : (
+                      <p className="w-full text-xs">
+                        {t("chat.managed.noOnce")}
+                      </p>
+                    )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        onRespondToPermission?.(request.permissionRequestId, "")
+                      }
+                    >
+                      {t("chat.managed.deny")}
+                    </Button>
+                  </>
+                ) : (
+                  request.options.map((option) => (
+                    <Button
+                      key={option.optionId}
+                      type="button"
+                      size="sm"
+                      variant={
+                        option.kind.startsWith("reject") ? "outline" : "default"
+                      }
+                      onClick={() =>
+                        onRespondToPermission?.(
+                          request.permissionRequestId,
+                          option.optionId,
+                        )
+                      }
+                    >
+                      {option.name}
+                    </Button>
+                  ))
+                )}
               </div>
             </section>
           ))}
@@ -471,6 +529,7 @@ export function ChatView({
             >
               <TooltipTrigger render={<div />}>
                 <Composer
+                  managed={managed}
                   allowDocuments={allowDocuments}
                   banner={trailing}
                   taskId={taskId}
@@ -481,7 +540,7 @@ export function ChatView({
                   onQueue={onQueue}
                   onStop={onStop}
                   isResponding={isResponding}
-                  isStreaming={isStreaming}
+                  isStreaming={isStreaming || pendingPermissions.length > 0}
                   disabled={disabled}
                   modelSelectorDisabled={modelSelectorDisabled}
                   modelSelectorSessionId={modelSelectorSessionId}

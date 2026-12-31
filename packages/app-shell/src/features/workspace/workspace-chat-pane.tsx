@@ -1,5 +1,10 @@
 import { useQueryClient } from "@tanstack/react-query";
-import type { Workspace, AgentRuntimeStatus } from "@ora/contracts";
+import { managedChatKey } from "../../state/hooks/use-managed-chats";
+import type {
+  Workspace,
+  AgentRuntimeStatus,
+  ListManagedResponse,
+} from "@ora/contracts";
 import { workspaceKeys } from "../../state/data/workspace";
 import { agentRuntimeKeys } from "../../state/data/agent-runtime";
 import { missingWorkspaceDirectory } from "../../state/hooks/use-missing-workspace-directory";
@@ -86,7 +91,12 @@ interface WorkspaceChatPaneProps {
   targetAgentCli: string | null;
   intentModel?: string;
   prepareQueue?: () => SendMessageRequest["prepare"];
+  managed?: boolean;
+  managedIdentity?: string | null | undefined;
+  managedPermissions?: import("@ora/contracts").SessionPermissionRequest[];
   projectSelected: boolean;
+  managedDraft?: boolean;
+  sendBlock?: string;
   /** Resolved folder path when the workspace checkout is gone; null when present or unknown. */
   missingDirectory: string | null;
   targetAgentReadiness: AgentReadiness;
@@ -143,6 +153,11 @@ export function WorkspaceChatPane({
   intentModel,
   prepareQueue,
   projectSelected,
+  managed,
+  managedIdentity,
+  managedPermissions,
+  managedDraft,
+  sendBlock,
   missingDirectory,
   targetAgentReadiness,
   showContextBar,
@@ -176,7 +191,10 @@ export function WorkspaceChatPane({
     (state) => sessionId !== null && state.queues[sessionId]?.paused === true,
   );
   const queueTarget =
-    session && session.id === sessionId
+    session &&
+    session.id === sessionId &&
+    !sendBlock &&
+    managedIdentity !== null
       ? (() => {
           const { id, workspaceId } = session;
           const agentRef = targetAgentCli ?? session.agentRef;
@@ -191,6 +209,22 @@ export function WorkspaceChatPane({
               state.clearPendingModel(modelKey);
           };
           const ready = () => {
+            // Never use a queued follow-up as a managed first dispatch. A changed
+            // directory or an unresolved first delivery needs user review.
+            if (managedIdentity !== undefined) {
+              const info = queryClient
+                .getQueryData<ListManagedResponse>(managedChatKey)
+                ?.chats.find((c) => c.workspaceId === workspaceId);
+              if (
+                !info ||
+                info.identity !== managedIdentity ||
+                info.state !== "available" ||
+                (info.sessionId === id &&
+                  info.delivery !== "accepted" &&
+                  info.delivery !== "acknowledged")
+              )
+                return false;
+            }
             const latest = queryClient
               .getQueryData<Session[]>(sessionKeys.sessions)
               ?.find((row) => row.id === id);
@@ -217,7 +251,11 @@ export function WorkspaceChatPane({
           };
 
           return {
-            identity: JSON.stringify([workspaceId, agentRef]),
+            identity: JSON.stringify(
+              managedIdentity === undefined
+                ? [workspaceId, agentRef]
+                : [workspaceId, agentRef, managedIdentity],
+            ),
             ready,
             ...(switching || intentModel
               ? {
@@ -232,7 +270,7 @@ export function WorkspaceChatPane({
         })()
       : undefined;
   const canChat =
-    targetAgentCli !== null &&
+    (targetAgentCli !== null || managedDraft === true) &&
     (session
       ? session.status === "running" || conversation?.isLoaded === true
       : projectSelected);
@@ -242,11 +280,14 @@ export function WorkspaceChatPane({
   // A missing folder outranks every agent-side reason: none of them can clear while the
   // checkout is gone, and they would point the user at the agent instead of the folder.
   const sendDisabledHint =
-    canChat && missingDirectory !== null
-      ? t("chat.workspaceDirectoryMissing")
-      : canChat && targetAgentReadiness === "blocked"
-        ? t("chat.pickAvailableAgent")
-        : undefined;
+    sendBlock ??
+    (targetAgentCli === null
+      ? t("chat.pickAgent")
+      : canChat && missingDirectory !== null
+        ? t("chat.workspaceDirectoryMissing")
+        : canChat && targetAgentReadiness === "blocked"
+          ? t("chat.pickAvailableAgent")
+          : undefined);
   // A failed background session-create settles onto the draft conversation, so
   // the conversation error already covers the start-up failure path. A pending
   // send has no conversation to settle onto and carries its own.
@@ -290,6 +331,7 @@ export function WorkspaceChatPane({
     agentRef: targetAgentCli,
     workspaceId,
     directoryMissing: missingDirectory !== null,
+    managedDraft,
   });
   const inheritedTurns = inheritedTurnCount(session, turns);
   const branchOriginId = session?.parentSessionId;
@@ -407,7 +449,15 @@ export function WorkspaceChatPane({
               }
             : undefined
         }
-        pendingPermissions={conversation?.pendingPermissions ?? []}
+        managed={managed}
+        managedTitle={
+          session?.manualTitle ?? session?.title ?? t("sidebar.newSession")
+        }
+        pendingPermissions={
+          managed && managedPermissions?.length
+            ? managedPermissions
+            : (conversation?.pendingPermissions ?? [])
+        }
         skills={skills}
         roles={roles}
         availableCommands={availableCommands}

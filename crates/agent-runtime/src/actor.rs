@@ -583,6 +583,7 @@ mod tests {
         let command_sender = commands.downgrade();
         let (exit_sender, exit) = oneshot::channel();
         let actor = RuntimeActor {
+            managed_version: None,
             cleanup_outcomes: HashMap::new(),
             session,
             cwd: temporary.path().to_path_buf(),
@@ -673,6 +674,7 @@ mod tests {
         let (commands, command_receiver) = mpsc::unbounded_channel();
         let command_sender = commands.downgrade();
         let mut actor = RuntimeActor {
+            managed_version: None,
             cleanup_outcomes: HashMap::new(),
             session,
             cwd: temporary.path().to_path_buf(),
@@ -764,6 +766,7 @@ mod tests {
         let (commands, command_receiver) = mpsc::unbounded_channel();
         let command_sender = commands.downgrade();
         let mut actor = RuntimeActor {
+            managed_version: None,
             cleanup_outcomes: HashMap::new(),
             session,
             cwd: temporary.path().to_path_buf(),

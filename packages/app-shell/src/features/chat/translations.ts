@@ -1,6 +1,16 @@
 // Pure translation data: safe to compose without importing feature implementation.
 export const chatTranslations = {
   "zh-CN": {
+    "chat.managed.auto": "本次会话自动允许",
+    "chat.managed.allowOnce": "仅允许这次",
+    "chat.managed.deny": "拒绝",
+    "chat.managed.noOnce": "Agent 未提供一次性许可，只能拒绝。",
+    "chat.managed.details": "完整操作范围",
+    "chat.managed.owner": "{{title}} · 版本 {{id}}",
+    "chat.managed.removeTarget": "移除项目",
+    "chat.managed.chooseTarget": "选择项目或工作树",
+    "chat.managed.checkTarget": "切换前请移除文件、附件和 Skill 引用。",
+    "chat.managed.targetMissing": "原目标未加载，不能发送。",
     "chat.sessionInformation": "会话信息 / 诊断",
     "chat.sessionInformationDescription":
       "查看 Ora 会话 ID、插件绑定时间线与运行诊断信息。",
@@ -108,7 +118,7 @@ export const chatTranslations = {
     "errors.permission_option_invalid": "所选权限选项无效。",
     "errors.prompt_empty": "消息不能为空。",
     "errors.prompt_too_large": "消息内容过大。",
-    "chat.new": "新建对话",
+    "chat.new": "新聊天",
     "chat.newThread": "新建对话",
     "chat.heading": "今天想构建什么？",
     "chat.subheading": "描述一个任务，Ora 会读取代码、修改文件并运行命令。",
@@ -601,6 +611,19 @@ export const chatTranslations = {
     "chat.selectedFileLines": "选中的文件行：",
   },
   "en-US": {
+    "chat.managed.auto": "Auto-allow for this version",
+    "chat.managed.allowOnce": "Allow once",
+    "chat.managed.deny": "Deny",
+    "chat.managed.noOnce":
+      "The agent offers no one-time permission. You can only deny.",
+    "chat.managed.details": "Full operation details",
+    "chat.managed.owner": "{{title}} · Version {{id}}",
+    "chat.managed.removeTarget": "Remove project",
+    "chat.managed.chooseTarget": "Choose a project or worktree",
+    "chat.managed.checkTarget":
+      "Remove file references, attachments and skills before switching.",
+    "chat.managed.targetMissing":
+      "The original target has not loaded. Sending is disabled.",
     "chat.bindingTimeUnknown": "History recording time unknown",
     "chat.bindingChildrenUnavailable":
       "Open this conversation and scroll to a turn with subagent details first.",

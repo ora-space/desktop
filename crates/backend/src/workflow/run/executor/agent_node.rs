@@ -380,6 +380,7 @@ pub(super) async fn drive_agent_node(
         // command because it is still being processed.
         let request = PromptSessionRequest {
                 queued: false,
+                managed_intent_id: None,
                 session_id: session_id.to_string(),
                 prompt,
                 record_prompt: None,

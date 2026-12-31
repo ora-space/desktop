@@ -546,6 +546,61 @@ describe("WorkspaceSidebar", () => {
     expect(chip).toHaveTextContent(USER.email);
   });
 
+  it("searches hidden managed groups and keeps selected branches inside the recent three", async () => {
+    const user = userEvent.setup();
+    const state = workspaceWithOneSession();
+    const chats = [1, 2, 3, 4].map((i) => ({
+      workspaceId: "managed-" + i,
+      intentId: "i" + i,
+      relativePath: "opaque" + i,
+      sessionId: "managed-chat-" + i,
+      delivery: "accepted",
+      createdAt: i,
+      updatedAt: i,
+      path: null,
+      state: "available" as const,
+      identity: "id" + i,
+      size: null,
+    }));
+    state.sessions.push(
+      ...chats.map((c, i) => ({
+        ...SESSION,
+        id: c.sessionId,
+        workspaceId: c.workspaceId,
+        title: "Managed title " + (i + 1),
+      })),
+    );
+    state.sessions.push({
+      ...SESSION,
+      id: "old-branch",
+      workspaceId: "managed-1",
+      title: "Unique child",
+      forkKind: "after_turn",
+      parentSessionId: "managed-chat-1",
+    });
+    const client = createTestClient({
+      ...createFixtureHandlers(state),
+      listManaged: async () => ({
+        autoAllowSessionIds: [],
+        chats,
+        permissions: [],
+      }),
+    });
+    renderSidebar(state, undefined, client);
+    expect(await screen.findByText("Managed title 4")).toBeInTheDocument();
+    expect(screen.queryByText("Managed title 1")).toBeNull();
+    const search = screen.getByPlaceholderText(/搜索工作区|Search workspace/);
+    await user.type(search, "Unique child");
+    await user.click(await screen.findByText("Unique child"));
+    await user.clear(search);
+    expect(useWorkspaceSelectionStore.getState().selection).toMatchObject({
+      projectId: null,
+      sessionId: "old-branch",
+    });
+    expect(screen.getByText("Managed title 1")).toBeInTheDocument();
+    expect(screen.queryByText("Managed title 2")).toBeNull();
+  });
+
   it("starts a blank chat from the new-chat control above search", async () => {
     const user = userEvent.setup();
     useWorkspaceSelectionStore
@@ -554,13 +609,13 @@ describe("WorkspaceSidebar", () => {
     renderSidebar(workspaceWithOneSession());
 
     await user.click(
-      await screen.findByRole("button", { name: /新建对话|New chat/ }),
+      await screen.findByRole("button", { name: /新聊天|New chat/ }),
     );
 
-    // Selection was a worktree session, so New chat lands under that worktree.
+    // The global shortcut never inherits the active project or worktree.
     expect(useWorkspaceSelectionStore.getState().selection).toMatchObject({
-      projectId: PROJECT.id,
-      taskId: TASK.id,
+      projectId: null,
+      taskId: null,
       sessionId: null,
       workflowRunId: null,
     });
@@ -570,7 +625,7 @@ describe("WorkspaceSidebar", () => {
     await waitFor(() => expect(treeRow(NEW_SESSION_LABEL)).not.toBeNull());
   });
 
-  it("creates under the project last clicked even while another session stays selected", async () => {
+  it("ignores a project row clicked while another session stays selected", async () => {
     const user = userEvent.setup();
     const other: Project = {
       id: "p2",
@@ -594,11 +649,11 @@ describe("WorkspaceSidebar", () => {
     });
 
     await user.click(
-      await screen.findByRole("button", { name: /新建对话|New chat/ }),
+      await screen.findByRole("button", { name: /新聊天|New chat/ }),
     );
 
     expect(useWorkspaceSelectionStore.getState().selection).toMatchObject({
-      projectId: other.id,
+      projectId: null,
       taskId: null,
       sessionId: null,
       workflowRunId: null,
@@ -608,7 +663,7 @@ describe("WorkspaceSidebar", () => {
     );
   });
 
-  it("creates under a worktree after clicking that worktree row", async () => {
+  it("keeps global New chat independent from the focused worktree", async () => {
     const user = userEvent.setup();
     const state = workspaceWithOneSession();
     // Preselect a live session so a regression that wrongly routes the worktree
@@ -621,7 +676,7 @@ describe("WorkspaceSidebar", () => {
 
     await waitFor(() => expect(treeRow(TASK.title)).not.toBeNull());
     await user.click(treeRow(TASK.title)!);
-    // Clicking a worktree row only retargets New chat; it must not move the
+    // Clicking a worktree row only sets focus; it must not move the
     // composer off the live session.
     expect(useWorkspaceSelectionStore.getState().selection.sessionId).toBe(
       SESSION.id,
@@ -632,12 +687,12 @@ describe("WorkspaceSidebar", () => {
     });
 
     await user.click(
-      await screen.findByRole("button", { name: /新建对话|New chat/ }),
+      await screen.findByRole("button", { name: /新聊天|New chat/ }),
     );
 
     expect(useWorkspaceSelectionStore.getState().selection).toMatchObject({
-      projectId: PROJECT.id,
-      taskId: TASK.id,
+      projectId: null,
+      taskId: null,
       sessionId: null,
       workflowRunId: null,
     });
@@ -659,11 +714,11 @@ describe("WorkspaceSidebar", () => {
     renderSidebar(state);
 
     await user.click(
-      await screen.findByRole("button", { name: /新建对话|New chat/ }),
+      await screen.findByRole("button", { name: /新聊天|New chat/ }),
     );
 
     expect(useWorkspaceSelectionStore.getState().selection).toMatchObject({
-      projectId: PROJECT.id,
+      projectId: null,
       taskId: null,
       sessionId: null,
       workflowRunId: null,
@@ -684,7 +739,7 @@ describe("WorkspaceSidebar", () => {
     renderSidebar(state);
 
     await user.click(
-      await screen.findByRole("button", { name: /新建对话|New chat/ }),
+      await screen.findByRole("button", { name: /新聊天|New chat/ }),
     );
     await waitFor(() => expect(treeRow(NEW_SESSION_LABEL)).not.toBeNull());
 
@@ -1365,7 +1420,7 @@ describe("WorkspaceSidebar", () => {
   });
 
   it.each([null, TASK.id])(
-    "reveals only the draft's group when starting a chat in task %s",
+    "keeps both project groups folded on global New chat from task %s",
     async (taskId) => {
       const user = userEvent.setup();
       const state = workspaceWithOneSession();
@@ -1377,13 +1432,11 @@ describe("WorkspaceSidebar", () => {
       await screen.findByRole("heading", { name: sessions });
       await user.click(group(sessions));
       await user.click(group(trees));
-      await user.click(
-        screen.getByRole("button", { name: /新建对话|New chat/ }),
-      );
+      await user.click(screen.getByRole("button", { name: /新聊天|New chat/ }));
       await waitFor(() => expect(treeRow(NEW_SESSION_LABEL)).not.toBeNull());
       expect(group(taskId ? trees : sessions)).toHaveAttribute(
         "aria-expanded",
-        "true",
+        "false",
       );
       expect(group(taskId ? sessions : trees)).toHaveAttribute(
         "aria-expanded",
@@ -2968,7 +3021,7 @@ describe("WorkspaceSidebar", () => {
 
     expect(useUiStore.getState().workflowEditorOpen).toBe(true);
     expect(
-      screen.queryByRole("button", { name: /新建对话|New chat/ }),
+      screen.queryByRole("button", { name: /新聊天|New chat/ }),
     ).not.toBeInTheDocument();
     expect(
       screen.queryByPlaceholderText(/搜索工作区|Search workspace/),
@@ -3001,7 +3054,7 @@ describe("WorkspaceSidebar", () => {
 
     expect(useUiStore.getState().workflowEditorOpen).toBe(false);
     expect(
-      await screen.findByRole("button", { name: /新建对话|New chat/ }),
+      await screen.findByRole("button", { name: /新聊天|New chat/ }),
     ).toBeInTheDocument();
   });
 
@@ -3028,7 +3081,7 @@ describe("WorkspaceSidebar", () => {
 
     expect(useUiStore.getState().scheduledTasksOpen).toBe(false);
     expect(
-      await screen.findByRole("button", { name: /新建对话|New chat/ }),
+      await screen.findByRole("button", { name: /新聊天|New chat/ }),
     ).toBeInTheDocument();
   });
 
@@ -3121,7 +3174,7 @@ describe("WorkspaceSidebar", () => {
 
     expect(useUiStore.getState().nativeSessionsOpen).toBe(false);
     expect(
-      await screen.findByRole("button", { name: /New chat|新建对话/ }),
+      await screen.findByRole("button", { name: /New chat|新聊天/ }),
     ).toBeInTheDocument();
   });
 });

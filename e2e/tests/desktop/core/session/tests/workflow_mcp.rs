@@ -111,6 +111,7 @@ fn mcp_calls(package_root: &Path) -> Result<Vec<Value>, Box<dyn std::error::Erro
 async fn follow_up(backend: &Backend, session_id: &str) -> TestResult {
     drain_prompt(backend.sessions().prompt(PromptSessionRequest {
         queued: false,
+        managed_intent_id: None,
         session_id: session_id.to_string(),
         model: None,
         record_prompt: None,

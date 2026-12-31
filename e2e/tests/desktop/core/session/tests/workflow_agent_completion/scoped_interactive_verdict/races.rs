@@ -25,6 +25,7 @@ fn competing_actions(container: Container) -> TestResult {
             .sessions()
             .prompt(PromptSessionRequest {
                 queued: false,
+                managed_intent_id: None,
                 session_id,
                 prompt: vec![ContentBlock::Text(TextContent::new("[fake-agent-silent]"))],
                 record_prompt: Some(vec![ContentBlock::Text(TextContent::new("Hold this turn"))]),

@@ -1122,6 +1122,7 @@ fn concurrent_completions_commit_once_and_leave_the_session_read_only() {
             .sessions()
             .prompt(PromptSessionRequest {
                 queued: false,
+                managed_intent_id: None,
                 session_id: "session-1".to_string(),
                 prompt: vec![],
                 record_prompt: None,
@@ -1150,6 +1151,7 @@ fn a_refused_skill_pick_leaves_the_awaiting_node_untouched() {
             .sessions()
             .prompt(PromptSessionRequest {
                 queued: false,
+                managed_intent_id: None,
                 session_id: "session-1".to_string(),
                 prompt: vec![agent_client_protocol_schema::v1::ContentBlock::from(
                     "$review",
@@ -1404,6 +1406,7 @@ fn failed_prompt_start_restores_the_awaiting_node_before_returning() {
             .sessions()
             .prompt(PromptSessionRequest {
                 queued: false,
+                managed_intent_id: None,
                 session_id: "session-1".to_string(),
                 prompt: Vec::new(),
                 record_prompt: None,

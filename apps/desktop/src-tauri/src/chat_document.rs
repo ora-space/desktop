@@ -18,11 +18,9 @@ pub enum Outcome {
     },
     #[cfg(windows)]
     Directory,
-    #[cfg(any(windows, test))]
     Saved,
     #[cfg(windows)]
     Cancelled,
-    #[cfg(any(windows, test))]
     Exists,
     Unavailable,
     #[cfg(any(windows, test))]
@@ -146,8 +144,7 @@ fn read_text(path: &std::path::Path) -> Outcome {
 }
 
 /// Stage the copy beside the destination for a non-overwriting publish.
-#[cfg(any(windows, test))]
-fn save_copy(source: &std::path::Path, destination: &std::path::Path) -> Outcome {
+pub(crate) fn save_copy(source: &std::path::Path, destination: &std::path::Path) -> Outcome {
     let Some(dir) = destination.parent() else {
         return Outcome::Unavailable;
     };
@@ -189,7 +186,6 @@ fn copy_zone(source: &std::path::Path, destination: &std::path::Path) -> std::io
 }
 
 /// The final operation must reject a destination created while copying.
-#[cfg(any(windows, test))]
 fn publish(output: tempfile::NamedTempFile, destination: &std::path::Path) -> Outcome {
     match output.persist_noclobber(destination) {
         Ok(_) => Outcome::Saved,

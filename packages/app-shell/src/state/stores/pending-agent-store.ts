@@ -97,6 +97,7 @@ export const usePendingAgentStore = create<PendingAgentState>((set) => ({
 export function pendingModelKey(
   selection: {
     projectId: string | null;
+    draftId?: string | null;
     taskId: string | null;
     sessionId: string | null;
   },
@@ -105,9 +106,11 @@ export function pendingModelKey(
   const surface =
     selection.sessionId !== null
       ? `session:${selection.sessionId}`
-      : selection.taskId !== null
-        ? `task:${selection.taskId}`
-        : `project:${selection.projectId ?? "none"}`;
+      : selection.draftId && selection.projectId === null
+        ? "draft:" + selection.draftId
+        : selection.taskId !== null
+          ? `task:${selection.taskId}`
+          : `project:${selection.projectId ?? "none"}`;
   return `${surface}|agent:${agentRef}`;
 }
 

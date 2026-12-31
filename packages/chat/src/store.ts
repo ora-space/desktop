@@ -68,6 +68,7 @@ export type {
 
 export interface SendMessageRequest {
   queued?: boolean;
+  managedIntentId?: string | undefined;
   text: string;
   images?: acp.ImageContent[];
   /**
@@ -836,6 +837,7 @@ export function createChatStore(
       text,
       images = [],
       agentText,
+      managedIntentId,
       selectedSkills = [],
       model,
       prepare,
@@ -1110,6 +1112,7 @@ export function createChatStore(
             ...(queued ? { queued: true } : {}),
             prompt,
             ...(recordPrompt === undefined ? {} : { recordPrompt }),
+            ...(managedIntentId === undefined ? {} : { managedIntentId }),
             ...(selectedSkills.length === 0 ? {} : { selectedSkills }),
             ...(model === undefined ? {} : { model }),
           },
@@ -2310,7 +2313,12 @@ async function* promptWithReattach(
     }
     return;
   } catch (error) {
-    if (request.queued || delivered || !isSessionStoppedError(error))
+    if (
+      request.queued ||
+      request.managedIntentId !== undefined ||
+      delivered ||
+      !isSessionStoppedError(error)
+    )
       throw error;
   }
   await loadSessionConversation(client, request.sessionId, signal);

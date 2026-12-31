@@ -58,6 +58,7 @@ import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selecti
 import { useWorkspaceDiffLiveSync } from "../../state/hooks/use-workspace-diff-live-sync";
 import { refreshWorkspaceReview } from "../../state/data/workspace-review";
 import { useTasks } from "../../state/hooks/use-tasks";
+import { useWorkspaces } from "../../state/hooks/use-workspaces";
 import { useSkills } from "../../state/hooks/use-skills";
 import { useGraphWorkflowRunLive } from "../../state/data/mock-workflow-runs";
 import {
@@ -77,6 +78,7 @@ import {
   shouldStealFocusForArtifactReveal,
   type TheaterFocusStatusSample,
 } from "./run-focus";
+import { useStageFold } from "../workflow-editor/use-stage-fold";
 import { RunOverviewCanvas } from "./run-overview-canvas";
 import { RunTheater } from "./run-theater";
 import { RunStatusBadge } from "./run-status-mark";
@@ -178,6 +180,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
   }, [queryClient, runDiffSignature, runId, workspaceId]);
   const changedFileCount = useMemo(() => countRunChangedFiles(run), [run]);
   const tasksQuery = useTasks();
+  const workspaces = useWorkspaces();
   const skillsQuery = useSkills(false);
   const runTask = useMemo(
     () =>
@@ -217,6 +220,14 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
   /** True while Changes/Files review panel is open (side or expanded). */
   const [reviewPanelOpen, setReviewPanelOpen] = useState(false);
   /** Re-fit Overview when the header control is activated (including while already there). */
+  const stageFold = useStageFold(
+    JSON.stringify([
+      fullRun?.id,
+      fullRun?.snapshotId,
+      fullRun?.definitionSnapshot.id,
+    ]),
+    true,
+  );
   const [overviewFitRequestKey, setOverviewFitRequestKey] = useState(0);
   const stageAreaRef = useRef<HTMLDivElement | null>(null);
 
@@ -594,8 +605,29 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
         workspaceId,
       };
     }
-    return { kind: "project", projectId: runProjectId, workspaceId };
-  }, [projectId, runQuery.data?.projectId, runTask, workspaceId]);
+    // Without a task, Files reads the project's main checkout. Never route
+    // run-relative paths there until its identity matches the run workspace.
+    const main = workspaces.data?.find(
+      (item) => item.projectId === runProjectId && item.kind === "main",
+    );
+    return {
+      kind: "project",
+      projectId: runProjectId,
+      workspaceId,
+      filesScope: workspaces.isPending
+        ? "pending"
+        : main?.id === workspaceId
+          ? "ready"
+          : "unavailable",
+    };
+  }, [
+    projectId,
+    runQuery.data?.projectId,
+    runTask,
+    workspaceId,
+    workspaces.data,
+    workspaces.isPending,
+  ]);
 
   // If the run finishes while the stop dialog is open, dismiss it so Confirm
   // (which preventDefault + early-returns when !canStop) cannot leave a stuck modal.
@@ -887,9 +919,10 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
               onClick={() => {
                 setOpenInspectorOnTheaterEnter(false);
                 setViewMode("overview");
-                // Remount already fits when leaving Theater; bumping also
-                // refits after pane resize while Overview stays mounted.
-                setOverviewFitRequestKey((key) => key + 1);
+                if (viewMode === "overview") {
+                  stageFold.remember();
+                  setOverviewFitRequestKey((key) => key + 1);
+                }
               }}
             >
               <IconMap className="size-3.5" />
@@ -1011,7 +1044,12 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
       )}
 
       {(runQuery.isLoading && run === null) ||
-      (run !== null && workspaceId !== null && tasksQuery.isPending) ? (
+      // A nested chat may retry a failed task query on mount. Keep its editor
+      // mounted while retrying or the next remount starts the same retry again.
+      (run !== null &&
+        workspaceId !== null &&
+        tasksQuery.isPending &&
+        !tasksQuery.isFetched) ? (
         <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
           <Spinner className="size-4" />
           {t("workflowRun.loading")}
@@ -1067,6 +1105,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
             ) : (
               <WorkflowMembershipProvider unusedNodeIds={excludedNodeIds}>
                 <RunOverviewCanvas
+                  stageFold={stageFold}
                   run={fullRun ?? run}
                   progressRun={run}
                   focusedNodeId={stageFocusNodeId}

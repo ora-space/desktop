@@ -6,6 +6,30 @@ const NAMESPACE: &str = "fileSystem";
 
 pub(super) const ENDPOINTS: &[FrontendEndpoint] = &[
     FrontendEndpoint {
+        operation_name: "listManagedDirectory",
+        namespace: NAMESPACE,
+        member_name: "listManagedDirectory",
+        request_type: "ListManagedDirectoryRequest",
+        response_type: "ListWorkspaceDirectoryResponse",
+        response_mode: FrontendResponseMode::Unary,
+    },
+    FrontendEndpoint {
+        operation_name: "readManagedFile",
+        namespace: NAMESPACE,
+        member_name: "readManagedFile",
+        request_type: "ManagedFileRequest",
+        response_type: "ReadWorkspaceFileResponse",
+        response_mode: FrontendResponseMode::Unary,
+    },
+    FrontendEndpoint {
+        operation_name: "saveManagedFileAs",
+        namespace: NAMESPACE,
+        member_name: "saveManagedFileAs",
+        request_type: "ManagedFileRequest",
+        response_type: "SaveManagedFileAsResponse",
+        response_mode: FrontendResponseMode::Unary,
+    },
+    FrontendEndpoint {
         operation_name: "listWorkspaceDirectory",
         namespace: NAMESPACE,
         member_name: "listWorkspaceDirectory",

@@ -42,6 +42,7 @@ fn fixture() -> Result<(DesktopTestSetup, Backend, String), Box<dyn std::error::
 fn held_prompt(session_id: &str) -> PromptSessionRequest {
     PromptSessionRequest {
         queued: false,
+        managed_intent_id: None,
         session_id: session_id.to_string(),
         prompt: vec![ContentBlock::Text(TextContent::new("[hold-for-cancel]"))],
         record_prompt: None,

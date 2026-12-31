@@ -57,6 +57,8 @@ enum PromptSource<'a> {
 /// What Ora records as the user turn of one prompt.
 pub(crate) struct RecordedTurn {
     pub(crate) queued: bool,
+    /// First delivery token is host state only: never send it to ACP or record it in history.
+    pub(crate) managed_intent_id: Option<String>,
     pub(crate) workflow: bool,
     pub(crate) allow_rebuild: bool,
     /// The blocks to record when they differ from the prompt the agent receives.
@@ -220,6 +222,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         }
         let prompt = request.prompt;
         let record_prompt = RecordedTurn {
+            managed_intent_id: request.managed_intent_id,
             queued: request.queued,
             allow_rebuild: !request.queued
                 && matches!(

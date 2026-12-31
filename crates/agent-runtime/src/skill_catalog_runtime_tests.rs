@@ -570,6 +570,7 @@ async fn send_prompt_texts(
     let mut stream = manager
         .prompt_session(PromptSessionRequest {
             queued: false,
+            managed_intent_id: None,
             session_id: session_id.to_string(),
             prompt: texts
                 .iter()
@@ -730,6 +731,7 @@ async fn run_skill_catalog_e2e_scenario() {
     let failed_admission = manager
         .prompt_session(PromptSessionRequest {
             queued: false,
+            managed_intent_id: None,
             session_id: session.id.clone(),
             prompt: vec![ContentBlock::Text(TextContent::new("blocked turn"))],
             record_prompt: None,
@@ -885,6 +887,7 @@ async fn run_skill_catalog_e2e_scenario() {
         .prompt_session_with_inactivity_policy(
             PromptSessionRequest {
                 queued: false,
+                managed_intent_id: None,
                 session_id: wf.id,
                 prompt: vec![ContentBlock::Text(TextContent::new(
                     "/alpha\n\n<required_skills>...</required_skills>",
@@ -929,6 +932,7 @@ async fn run_skill_catalog_e2e_scenario() {
         .prompt_session_with_admission(
             PromptSessionRequest {
                 queued: false,
+                managed_intent_id: None,
                 session_id: session.id.clone(),
                 prompt: vec![ContentBlock::Text(TextContent::new("rejected commit"))],
                 record_prompt: None,
@@ -1696,6 +1700,7 @@ async fn run_stale_load_rebuild_scenario() {
     let unresolved = manager
         .prompt_session(PromptSessionRequest {
             queued: false,
+            managed_intent_id: None,
             session_id: session.id.clone(),
             prompt: vec![ContentBlock::Text(TextContent::new("[skill 1: alpha]"))],
             record_prompt: None,
@@ -1810,6 +1815,7 @@ async fn run_direct_attach_reset_scenario() {
     let (commands, command_receiver) = mpsc::unbounded_channel();
     let command_sender = commands.downgrade();
     let mut actor = crate::RuntimeActor::<SkillTestHost> {
+        managed_version: None,
         cleanup_outcomes: std::collections::HashMap::new(),
         session,
         cwd: dir.path().to_path_buf(),

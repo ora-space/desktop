@@ -10,8 +10,10 @@ import { type Mark, StageContext, useStageMap } from "./workflow-stage-context";
 export function StageProvider({
   raw,
   nodes,
+  fold,
   children,
 }: {
+  fold?: import("./use-stage-fold").StageFold;
   raw: unknown;
   nodes: readonly { id: string }[];
   children: ReactNode;
@@ -29,7 +31,9 @@ export function StageProvider({
   }, [raw, nodes]);
   const active = layout.stages.some((s) => s.id === focus) ? focus : undefined;
   return (
-    <StageContext.Provider value={{ marks, layout, active, select: setFocus }}>
+    <StageContext.Provider
+      value={{ marks, layout, active, select: setFocus, fold }}
+    >
       {children}
     </StageContext.Provider>
   );
@@ -88,9 +92,20 @@ export function StageNavigation({
     [],
   );
   if (!ctx?.layout.stages.length) return null;
-  const { layout, active, select } = ctx;
+  const { layout, active, select, fold } = ctx;
+  const overview = fold?.mode.kind === "overview";
+  const chosen = fold?.mode.kind === "overview" ? fold.mode.expanded : active;
   function focus(id?: string) {
-    const next = !details && id === active ? undefined : id;
+    if (fold?.mode.kind === "overview") {
+      fold.change({
+        kind: "overview",
+        ...(id && id !== chosen
+          ? { expanded: id }
+          : { closed: chosen, origin: fold.mode.origin }),
+      });
+      return;
+    }
+    const next = id === active ? undefined : id;
     select(next);
     const nodes = Object.entries(layout.byNode)
       .filter(
@@ -131,21 +146,49 @@ export function StageNavigation({
       </button>
       {!collapsed && (
         <>
-          <button
-            type="button"
-            className="h-7 shrink-0 rounded-[var(--wf-radius-control)] px-2 font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--wf-accent)] aria-pressed:bg-[var(--wf-accent-soft)] aria-pressed:text-foreground"
-            aria-pressed={!active}
-            onClick={() => focus()}
-          >
-            {t("settings.workflow.stageAll")}
-          </button>
+          {fold && (
+            <button
+              type="button"
+              className="h-7 shrink-0 rounded px-2 font-medium text-foreground hover:bg-muted"
+              onClick={() => {
+                select();
+                fold.change(overview ? { kind: "all" } : { kind: "overview" });
+              }}
+            >
+              {t(
+                overview
+                  ? "settings.workflow.unfoldAll"
+                  : "settings.workflow.foldAll",
+              )}
+            </button>
+          )}
+          {overview && chosen && (
+            <button
+              type="button"
+              className="shrink-0 rounded px-2 hover:bg-muted"
+              onClick={() => focus()}
+            >
+              {t("settings.workflow.foldAll")}
+            </button>
+          )}
+          {!overview && (
+            <button
+              type="button"
+              className="h-7 shrink-0 rounded-[var(--wf-radius-control)] px-2 font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--wf-accent)] aria-pressed:bg-[var(--wf-accent-soft)] aria-pressed:text-foreground"
+              aria-pressed={!active}
+              onClick={() => focus()}
+            >
+              {t("settings.workflow.stageAll")}
+            </button>
+          )}
           {layout.stages.map((s, i) => {
             const stageButton = (
               <button
                 type="button"
                 title={s.name}
                 className="flex h-7 max-w-48 items-center gap-1.5 rounded-[var(--wf-radius-control)] px-2 font-medium transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--wf-accent)] aria-pressed:bg-[var(--wf-accent-soft)] aria-pressed:text-foreground aria-pressed:ring-1 aria-pressed:ring-[color:var(--wf-accent)]/40"
-                aria-pressed={active === s.id}
+                autoFocus={overview && chosen === s.id}
+                aria-pressed={chosen === s.id}
                 onClick={() => focus(s.id)}
               >
                 <StageDot stage={s} />
@@ -156,9 +199,23 @@ export function StageNavigation({
             );
             return (
               <div key={s.id} className="flex shrink-0 items-center gap-1">
-                {details ? (
+                {stageButton}
+                {details && (
                   <Popover>
-                    <PopoverTrigger render={stageButton} />
+                    <PopoverTrigger
+                      render={
+                        <button
+                          type="button"
+                          className="rounded px-1 hover:bg-muted"
+                          title={t("settings.workflow.foldDetails")}
+                          aria-label={
+                            t("settings.workflow.foldDetails") + " · " + s.name
+                          }
+                        >
+                          •••
+                        </button>
+                      }
+                    />
                     <PopoverContent
                       aria-label={s.name}
                       align="start"
@@ -167,8 +224,6 @@ export function StageNavigation({
                       {details(s.id)}
                     </PopoverContent>
                   </Popover>
-                ) : (
-                  stageButton
                 )}
               </div>
             );

@@ -70,6 +70,7 @@ fn user_messages(updates: &[SessionUpdate]) -> Vec<String> {
 fn text_prompt(session_id: &str, text: &str) -> PromptSessionRequest {
     PromptSessionRequest {
         queued: false,
+        managed_intent_id: None,
         session_id: session_id.to_string(),
         prompt: vec![ContentBlock::Text(TextContent::new(text))],
         record_prompt: None,

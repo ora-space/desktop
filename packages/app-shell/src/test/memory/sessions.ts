@@ -19,6 +19,12 @@ export function createSessionMemory(): SessionMemoryState {
 /** Registers only the sessions operations explicitly requested by a fixture. */
 export function sessionHandlers(state: SessionMemoryState) {
   return {
+    listManaged: async () => ({
+      autoAllowSessionIds: [],
+      chats: [],
+      permissions: [],
+    }),
+    discoverManaged: async () => ({ models: [], commands: [] }),
     listSessions: async () => ({ sessions: [...state.sessions] }),
     getSession: async (req) => ({
       session: state.sessions.find((s) => s.id === req.sessionId)!,

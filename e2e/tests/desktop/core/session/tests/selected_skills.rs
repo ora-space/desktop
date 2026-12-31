@@ -63,6 +63,7 @@ fn picked_namesakes_reach_the_agent_by_path_and_stay_out_of_history() -> TestRes
         let written = "compare $review with $review";
         drain_prompt(backend.sessions().prompt(PromptSessionRequest {
             queued: false,
+            managed_intent_id: None,
             session_id: session_id.clone(),
             prompt: vec![text(sent)],
             record_prompt: Some(vec![text(written)]),
