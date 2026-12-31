@@ -18,9 +18,13 @@ export function TurnDiffSummary({ turn }: TurnDiffSummaryProps) {
   const { t } = useTranslation();
   const changesNavigation = useTaskChangesNavigation();
   const cwd = changesNavigation?.workspaceCwd;
+  const onServer = changesNavigation?.onServer === true;
   const files = useMemo(
-    () => (turn.status === "streaming" ? [] : collectTurnDiffFiles(turn, cwd)),
-    [turn, cwd],
+    () =>
+      turn.status === "streaming"
+        ? []
+        : collectTurnDiffFiles(turn, cwd, onServer),
+    [turn, cwd, onServer],
   );
   const [expanded, setExpanded] = useState(true);
   const totals = files.reduce(

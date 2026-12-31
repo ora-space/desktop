@@ -51,6 +51,19 @@ function turn(
 }
 
 describe("turn diff summary", () => {
+  it("takes a path that differs from the project directory in case for a file of the project only on this computer", () => {
+    const inside = editTool("a", "/data/app/item.ts", "a", "b");
+    const other = editTool("b", "/data/App/item.ts", "c", "d");
+    const paths = (matchCase: boolean) =>
+      collectTurnDiffFiles(turn([inside, other]), "/data/app", matchCase).map(
+        ({ path }) => path,
+      );
+    // On this computer both name the same file, and its edits are merged.
+    expect(paths(false)).toEqual(["item.ts"]);
+    // On a server they are two files, and the second one is not in the project.
+    expect(paths(true)).toEqual(["item.ts", "/data/App/item.ts"]);
+  });
+
   it("keeps statusless ACP diffs only on successful turns and merges path aliases", () => {
     const first = editTool("a", "/repo/src/item.ts", "a", "b");
     delete first.status;

@@ -78,6 +78,7 @@ export function RunActFileChanges({ files }: RunActFileChangesProps) {
             const path = displayPath(
               file.path,
               changesNavigation?.workspaceCwd,
+              changesNavigation?.onServer === true,
             );
             return (
               <button
