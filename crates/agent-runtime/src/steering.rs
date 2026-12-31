@@ -1,4 +1,8 @@
 //! An owner stream survives provider retries. Its steering identity must not.
+mod drive;
+mod port;
+pub(crate) use drive::Driver;
+pub(crate) use port::Port;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 

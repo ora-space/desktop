@@ -3434,3 +3434,6 @@ fn attempt_instruction_is_sent_but_not_recorded() {
         fixture.shutdown().await;
     });
 }
+
+#[path = "prompt_policy_tests/steering_tests.rs"]
+mod steering_tests;

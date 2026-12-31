@@ -113,6 +113,14 @@ impl Sessions {
         Ok(self.agent_runtime.start_session(request).await?)
     }
 
+    /// Check or steer only the attempt held by the owning session actor.
+    pub async fn steer(
+        &self,
+        request: SteerSessionRequest,
+    ) -> Result<SteerSessionResponse, BackendError> {
+        Ok(self.agent_runtime.steer_session(request).await?)
+    }
+
     /// Applies one configuration option to a persisted session.
     pub async fn set_config(
         &self,

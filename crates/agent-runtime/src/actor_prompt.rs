@@ -210,17 +210,21 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         let mut permission_seen = false;
         let mut tool_timings = ToolTimings::default();
         let mut priority_stop = None;
+        let mut driver = steering::Driver::new(self.steering_port.clone(), turn_id.clone());
         loop {
-            if steering_enabled {
-                if !permissions.pending.is_empty() || self.turn_cancel.deadline().is_some() {
-                    drop(steering.take());
-                } else if steering.is_none() {
-                    steering = end_report.steering.open(true);
-                }
-            }
+            driver.refresh(
+                &mut steering,
+                &end_report.steering,
+                steering_enabled
+                    && permissions.pending.is_empty()
+                    && self.turn_cancel.deadline().is_none(),
+            );
             // At expiry, drain only the inputs already ready at the boundary. A flowing
             // queue of unrelated notifications must not postpone a timeout indefinitely.
-            let input = if let Some(stop) = priority_stop.take() {
+
+            let input = if let Some(response) = driver.terminal() {
+                Some(ActiveInput::Event(SessionEvent::Response(response)))
+            } else if let Some(stop) = priority_stop.take() {
                 Some(stop)
             } else if let Some(deadline) = liveness.wait_deadline() {
                 let boundary = input_state.boundary_deadline().unwrap_or(deadline);
@@ -246,16 +250,27 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         biased;
                         () = tokio::time::sleep_until(deadline) => continue,
                         input = input_state.recv(&mut channel.events, &mut channel.controls, &mut self.commands) => Some(input),
+                        wake = driver.wait() => {
+                            driver.dispatch(wake, &client, self.provider_session_id(), &self.turn_cancel).await;
+                            if driver.sent { liveness.forbid_retry(); }
+                            continue;
+                        },
                     }
                 }
             } else {
                 tokio::select! {
-                    input = input_state.recv(&mut channel.events, &mut channel.controls, &mut self.commands) => Some(input),
                     () = liveness.wait(), if inactivity_policy == PromptInactivityPolicy::Timeout => None,
+                    input = input_state.recv(&mut channel.events, &mut channel.controls, &mut self.commands) => Some(input),
+                    wake = driver.wait() => {
+                        driver.dispatch(wake, &client, self.provider_session_id(), &self.turn_cancel).await;
+                        if driver.sent { liveness.forbid_retry(); }
+                        continue;
+                    },
                 }
             };
             let Some(input) = input else {
                 drop(steering.take());
+                driver.advertise(None);
                 if liveness.wait_deadline().is_some() {
                     self.finish_expired_wait(
                         channel,
@@ -414,6 +429,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 }
                 ActiveInput::Event(SessionEvent::Permission(permission)) => {
                     drop(steering.take());
+                    driver.advertise(None);
                     receipt.on_activity();
                     permission_seen = true;
                     let result = if let Some(mode) = &self.managed_version {
@@ -472,6 +488,27 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     }
                 }
                 ActiveInput::Event(SessionEvent::Response(response)) => {
+                    if driver.matches(&response) {
+                        if driver.settle(response, self) {
+                            self.isolate_channel(channel).await;
+                            end_report.record(PromptEndCause::Unknown);
+                            self.end_timed_turn_with(
+                                StopReason::Cancelled,
+                                &tool_timings,
+                                None,
+                                None,
+                                saw_output,
+                            );
+                            followers.finish(StopReason::Cancelled);
+                            self.fail_prompt(&events, &end_report, runtime_unavailable());
+                            return;
+                        }
+                        continue;
+                    }
+                    if pending.matches_response(&response) && driver.busy() {
+                        driver.hold(response);
+                        continue;
+                    }
                     if !pending.matches_response(&response) {
                         if let Some(update) = self.settle_config_change(&mut channel, response) {
                             followers.send_update(&update, None);
@@ -484,6 +521,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         continue;
                     }
                     drop(steering.take());
+                    driver.advertise(None);
                     receipt.retry();
                     if !permissions.pending.is_empty() {
                         // The prompt answered during arbitration. Release its deferred requests before reusing the channel.
@@ -515,7 +553,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         Err(error) => {
                             // A restored workflow session can be rebuilt only after explicit
                             // rejection of this provider session, never on a generic RPC failure.
-                            let retry_cutoff = retry_cutoff.filter(|_| {
+                            let retry_cutoff = retry_cutoff.filter(|_| !driver.sent).filter(|_| {
                                 !record_prompt.workflow
                                     || (!permission_seen
                                         && crate::support::provider_session_invalid(&error))

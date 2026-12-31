@@ -190,6 +190,7 @@ commands.allow = [
     "start_managed",
     "start_session",
     "start_workflow_run",
+    "steer_session",
     "stop_plugin",
     "stop_session",
     "stream_contract",

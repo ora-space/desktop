@@ -48,6 +48,14 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         let mut waiting: Option<oneshot::Sender<ParkedResult>> = None;
         let mut refresh = false;
         loop {
+            if self.steering_port.take_retired() {
+                self.load_restoration = crate::attach::LoadRestoration::RebuildRequired {
+                    model: crate::model_config::current_model(&self.reported_config_options),
+                };
+                if let Some(channel) = self.channel.take() {
+                    self.isolate_channel(channel).await;
+                }
+            }
             self.announce_provider_change();
             // Residual events belong to the previous provider turn. Consume the current queue
             // snapshot before accepting a new command so they cannot cross turns. Turn traffic
@@ -583,6 +591,7 @@ mod tests {
         let command_sender = commands.downgrade();
         let (exit_sender, exit) = oneshot::channel();
         let actor = RuntimeActor {
+            steering_port: Default::default(),
             managed_version: None,
             cleanup_outcomes: HashMap::new(),
             session,
@@ -674,6 +683,7 @@ mod tests {
         let (commands, command_receiver) = mpsc::unbounded_channel();
         let command_sender = commands.downgrade();
         let mut actor = RuntimeActor {
+            steering_port: Default::default(),
             managed_version: None,
             cleanup_outcomes: HashMap::new(),
             session,
@@ -766,6 +776,7 @@ mod tests {
         let (commands, command_receiver) = mpsc::unbounded_channel();
         let command_sender = commands.downgrade();
         let mut actor = RuntimeActor {
+            steering_port: Default::default(),
             managed_version: None,
             cleanup_outcomes: HashMap::new(),
             session,

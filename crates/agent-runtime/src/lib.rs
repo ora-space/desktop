@@ -181,6 +181,7 @@ struct RuntimeActorHandle {
     /// Stop and untargeted cancellation invalidate sends waiting outside
     /// the actor. The counter belongs to this actor, even across handle clones.
     admission_epoch: Arc<AtomicU64>,
+    steering_port: steering::Port,
     managed_version: Option<Arc<prompt_reservation::ManagedVersion>>,
     cwd: PathBuf,
     physical_cwd: Option<ora_utils::path::PhysicalDirectory>,
@@ -190,6 +191,7 @@ struct RuntimeActorHandle {
 }
 
 struct RuntimeActor<H: AgentRuntimeHost> {
+    steering_port: steering::Port,
     managed_version: Option<Arc<prompt_reservation::ManagedVersion>>,
     cleanup_outcomes: HashMap<u64, Result<(), RuntimeError>>,
     session: Session,
@@ -719,6 +721,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 RuntimeError::internal("failed to verify workspace ownership", error)
             })?;
         let handle = RuntimeActorHandle {
+            steering_port: Default::default(),
             managed_version: managed.then(|| {
                 Arc::new(prompt_reservation::ManagedVersion::new(
                     self.inner.directory.clone(),
@@ -743,6 +746,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         tokio::spawn(
             RuntimeActor {
+                steering_port: handle.steering_port.clone(),
                 managed_version: handle.managed_version.clone(),
                 cleanup_outcomes: HashMap::new(),
                 session,
