@@ -99,10 +99,10 @@ impl Supervision {
         }
         fault::point("command-running");
         // A stop requested before this process could be signalled is found here.
-        let mut received = Received {
-            look: true,
-            ..Received::default()
-        };
+        if self.record.is_stop_requested().unwrap_or(false) {
+            self.end(StopReason::Requested);
+        }
+        let mut received = Received::default();
         loop {
             // The server's signal is looked at first: the command may have got it earlier, and
             // must not be taken for one that ended by itself.
@@ -110,7 +110,9 @@ impl Supervision {
                 self.end(StopReason::Server);
             }
             let children_left = self.reap()?;
-            if received.look && self.record.is_stop_requested() {
+            // The helper only signals to have the command stopped. It cannot leave its note in a
+            // directory that nobody can read, and that must not keep the command running.
+            if received.look && self.record.is_stop_requested().unwrap_or(true) {
                 self.end(StopReason::Requested);
             }
             let now = Instant::now();

@@ -7,14 +7,14 @@ use crate::helper::fault;
 use crate::helper::operations::output::{self, Name};
 use crate::helper::operations::record::{Effect, Started};
 use crate::helper::operations::report::mark_scope;
-use crate::helper::operations::{Found, Operations, Record, Registration, is_unfinished};
+use crate::helper::operations::{Described, Found, Operations, Record, Registration};
 use crate::helper::processes::signal;
 use crate::helper::stop::Cancellation;
 use ora_remote_protocol::limits::{OUTPUT_CHUNK_MAX_BYTES, WAIT_MAX};
 use ora_remote_protocol::{
     CommandProgress, ErrorCode, OperationOutcome, OperationReport, OperationState,
     OperationSubject, OutputChunk, ProcessRef, RemoteError, RemoteProcesses, StartCommand,
-    StopCommand, WaitCommand,
+    StopCommand, StopReply, WaitCommand,
 };
 use rustix::process::Signal;
 use std::io;
@@ -41,10 +41,11 @@ impl Operations {
             directory: request.directory.clone(),
             mode: request.mode,
         };
-        let specification = self.specify(&request.operation, subject, request)?;
+        let mut specification = self.specify(&request.operation, subject, request)?;
         // Asked for before the turn, because login scripts may take long.
         let environment = self.environment();
-        let record = match self.register(&specification)? {
+        fault::point("command-specified");
+        let record = match self.register(&mut specification)? {
             Registration::New(record) => record,
             Registration::Known(report) => return Ok(*report),
         };
@@ -70,13 +71,13 @@ impl Operations {
     ) -> Result<(), RemoteError> {
         let _turn = self.connection.turn()?;
         let failed = |error: io::Error| io_failure(record.directory.display(), &error);
-        if record.is_stop_requested() {
+        if record.is_stop_requested().map_err(failed)? {
             return Err(RemoteError::new(
                 ErrorCode::Stopped,
                 "stopped before the command was started",
             ));
         }
-        let mark = format!("{}-{}", self.connection.identity().id, request.operation);
+        let mark = self.mark(&request.operation);
         Started::now(Effect::Command { mark: mark.clone() })
             .and_then(|started| record.start(&started))
             .map_err(failed)?;
@@ -137,11 +138,14 @@ impl Operations {
     }
 
     /// Ends a command or what it left behind, and waits for it.
-    pub fn stop_command(&self, request: &StopCommand) -> Result<OperationReport, RemoteError> {
+    pub fn stop_command(&self, request: &StopCommand) -> Result<StopReply, RemoteError> {
         let deadline = Instant::now() + Duration::from_millis(request.wait_ms).min(WAIT_MAX);
         self.with(&request.operation, |found| match found {
             Found::Open(record) => self.stop_recorded(record, request, deadline),
-            Found::Closed(closed) => expect_command(closed.report.clone()),
+            Found::Closed(closed) => {
+                let report = expect_command(closed.report.clone())?;
+                Ok(StopReply::Known(Box::new(report)))
+            }
         })
     }
 
@@ -150,28 +154,40 @@ impl Operations {
         record: &Record,
         request: &StopCommand,
         deadline: Instant,
-    ) -> Result<OperationReport, RemoteError> {
-        expect_command(self.report(record)?)?;
+    ) -> Result<StopReply, RemoteError> {
+        let is_readable = match self.examine(record)? {
+            Described::Known(report) => expect_command(*report).map(|_| true)?,
+            Described::Unreadable(_) => false,
+        };
         {
             // In a turn, so that the command is either seen as stopped before it starts or
             // already has a supervisor that can be told.
             let _turn = self.connection.turn()?;
-            if !record.is_over() {
-                record
-                    .request_stop()
-                    .map_err(|error| io_failure(record.directory.display(), &error))?;
+            if !record.is_over()
+                && let Err(error) = record.request_stop()
+                // Such a record may not take the note either. The processes can be told anyway.
+                && is_readable
+            {
+                return Err(io_failure(record.directory.display(), &error));
             }
         }
         loop {
             let seen = self.watch.changes();
             self.stop_processes(record, &request.also)?;
-            let report = self.report(record)?;
-            if !is_unfinished(&report) || Instant::now() >= deadline {
-                return Ok(report);
+            let described = self.examine(record)?;
+            if !described.is_unfinished() || Instant::now() >= deadline {
+                return Ok(described.into());
             }
-            let next = match report.processes {
-                RemoteProcesses::Unsupervised(_) => Instant::now() + STOP_INTERVAL,
-                _ => deadline,
+            let is_announced = match &described {
+                Described::Known(report) => {
+                    !matches!(report.processes, RemoteProcesses::Unsupervised(_))
+                }
+                Described::Unreadable(_) => false,
+            };
+            let next = if is_announced {
+                deadline
+            } else {
+                Instant::now() + STOP_INTERVAL
             };
             self.watch.wait(seen, deadline.min(next));
         }
@@ -181,14 +197,14 @@ impl Operations {
     /// command and what the user picked from the rest.
     fn stop_processes(&self, record: &Record, also: &[ProcessRef]) -> Result<(), RemoteError> {
         let failed = |error: io::Error| io_failure("/proc", &error);
-        let Some(started) = record.started()? else {
+        let Some(started) = self.start_of(record)? else {
             return Ok(());
         };
         if record.is_over() {
             return Ok(());
         }
-        if record.is_supervised()? {
-            return match record.supervisor()? {
+        if record.has_supervisor().map_err(failed)? {
+            return match record.living_supervisor().map_err(failed)? {
                 Some(supervisor) => signal(supervisor, Signal::USR1).map_err(failed),
                 None => Ok(()),
             };
@@ -197,7 +213,11 @@ impl Operations {
             scope.kill().map_err(failed)?;
         }
         // Only what is still listed for this command: the list the user chose from may be old.
-        if let RemoteProcesses::Unsupervised(listed) = self.report(record)?.processes {
+        let processes = match self.examine(record)? {
+            Described::Known(report) => report.processes,
+            Described::Unreadable(operation) => operation.processes,
+        };
+        if let RemoteProcesses::Unsupervised(listed) = processes {
             for process in listed
                 .iter()
                 .filter(|listed| also.contains(&listed.process))

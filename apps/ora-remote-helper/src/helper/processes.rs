@@ -9,6 +9,7 @@ use rustix::process::{
 use std::collections::HashMap;
 use std::io;
 use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 
 /// Longest command line shown of a process.
 const MAX_COMMAND_LINE_CHARACTERS: usize = 300;
@@ -71,6 +72,66 @@ pub fn in_session(session: u32, since_ticks: u64) -> io::Result<Vec<ProcessRef>>
         })
         .map(reference)
         .collect())
+}
+
+/// How a file is recognized among those a process has open.
+enum OpenFile {
+    Identity(u64, u64),
+    /// Its directory cannot be entered, but the kernel still tells the names of open files.
+    Name(PathBuf),
+}
+
+impl OpenFile {
+    /// `None` when there is no such file.
+    fn at(path: &Path) -> io::Result<Option<Self>> {
+        match std::fs::metadata(path) {
+            Ok(file) => Ok(Some(Self::Identity(file.dev(), file.ino()))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => match (path.parent(), path.file_name()) {
+                (Some(directory), Some(name)) => {
+                    let directory = std::fs::canonicalize(directory)?;
+                    Ok(Some(Self::Name(directory.join(name))))
+                }
+                _ => Err(error),
+            },
+        }
+    }
+
+    /// Whether an entry of `/proc/<pid>/fd` leads to it.
+    fn is(&self, entry: &Path) -> bool {
+        match self {
+            Self::Identity(device, inode) => std::fs::metadata(entry)
+                .is_ok_and(|open| (open.dev(), open.ino()) == (*device, *inode)),
+            Self::Name(name) => std::fs::read_link(entry).is_ok_and(|open| open == *name),
+        }
+    }
+}
+
+/// The process that runs this program in `role`, leads its own session and has the file open.
+/// Supervisors do, each with the lock file of its own operation; a child between its creation and
+/// its own program has the file open too, but does not lead the session.
+pub fn session_leader_with(role: &str, file: &Path) -> io::Result<Option<ProcessRef>> {
+    let Some(file) = OpenFile::at(file)? else {
+        return Ok(None);
+    };
+    let has_role = |pid: u32| {
+        std::fs::read(format!("/proc/{pid}/cmdline"))
+            .is_ok_and(|line| line.split(|byte| *byte == 0).nth(1) == Some(role.as_bytes()))
+    };
+    let has_file_open = |pid: u32| {
+        let open = std::fs::read_dir(format!("/proc/{pid}/fd"));
+        open.into_iter()
+            .flatten()
+            .flatten()
+            .any(|open| file.is(&open.path()))
+    };
+    Ok(snapshot()?
+        .iter()
+        .filter(|stat| stat.session == stat.pid && is_running(stat))
+        .filter(|stat| has_role(stat.pid) && has_file_open(stat.pid))
+        .map(reference)
+        // The number may have been given to another process while it was looked at.
+        .find(|process| identify(process.pid) == Some(*process)))
 }
 
 /// Adds what a user needs to recognize a process.

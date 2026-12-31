@@ -14,7 +14,15 @@ pub struct OperationReport {
     /// Epoch of the helper that registered it.
     pub epoch: Epoch,
     pub registered_at_ms: u64,
+    /// Counts the registrations of that helper in the order in which they happened, which the
+    /// time does not tell. Zero from a helper that does not count.
+    #[serde(default)]
+    pub registration: u64,
     pub state: OperationState,
+    /// Whether it was marked as started, also when it is finished. An older state of the record may
+    /// deny this. `None` from a helper that does not say.
+    #[serde(default)]
+    pub was_started: Option<bool>,
     /// Processes of a command that may still run, whatever its state.
     pub processes: RemoteProcesses,
     /// Ora saved the outcome; output may be removed.
@@ -161,9 +169,21 @@ pub struct EndedCommand {
     pub report: OperationReport,
 }
 
+/// What can still be said about an operation whose record exists but cannot be read. It may have
+/// been executed, and is never executed again.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct UnreadableOperation {
+    pub operation: OperationId,
+    /// [`ErrorCode::RecordDamaged`](crate::ErrorCode) means that the outcome will stay unknown.
+    /// Any other failure may pass.
+    pub error: RemoteError,
+    /// Processes of the command that may still run. They are found without the record: by the
+    /// lock its supervisor holds, or by what they carry in their environment.
+    pub processes: RemoteProcesses,
+}
+
 /// Queries one operation. A query never executes anything, but it may settle an interrupted
-/// operation, whose outcome is then final. [`ErrorCode::RecordDamaged`](crate::ErrorCode) means
-/// that the outcome will stay unknown.
+/// operation, whose outcome is then final.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct GetOperation {
     pub operation: OperationId,
@@ -173,6 +193,7 @@ pub struct GetOperation {
 #[serde(rename_all = "snake_case")]
 pub enum OperationLookup {
     Found(Box<OperationReport>),
+    Unreadable(UnreadableOperation),
     /// Whether this proves "not executed" is for Ora to decide; see
     /// [`RecordIdentity`](crate::RecordIdentity).
     NotRecorded,
@@ -191,10 +212,8 @@ pub struct ListOperations {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct OperationPage {
     pub operations: Vec<OperationReport>,
-    /// Operations whose record cannot be read any more. They may have been executed, and their
-    /// outcome will stay unknown.
     #[serde(default)]
-    pub damaged: Vec<OperationId>,
+    pub unreadable: Vec<UnreadableOperation>,
     /// `after` of the next page; `None` at the end.
     pub next: Option<OperationId>,
 }
@@ -216,5 +235,8 @@ pub struct RemoveConnection {}
 pub enum RemoveConnectionReply {
     Removed,
     /// These may still have running processes. Nothing was removed.
-    StillRunning(Vec<OperationReport>),
+    StillRunning {
+        operations: Vec<OperationReport>,
+        unreadable: Vec<UnreadableOperation>,
+    },
 }

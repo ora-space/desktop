@@ -2,17 +2,20 @@
 //! changed, so whatever interrupts it leaves a stage that can be told.
 
 use crate::helper::clock::{boot_id, now_ms};
+use crate::helper::command::SUPERVISE;
 use crate::helper::durable::{Persist, create_json, read_json, replace_json, sync_directory};
-use crate::helper::error::io_failure;
+use crate::helper::error::{invalid, io_failure};
 use crate::helper::locks::is_held;
 use crate::helper::operations::output;
 use crate::helper::private_directory::create;
+use crate::helper::processes::session_leader_with;
 use ora_remote_protocol::{
     Epoch, ErrorCode, OperationId, OperationOutcome, OperationSubject, ProcessRef, RemoteError,
     RemotePath, Sha256Digest,
 };
 use ora_utils::process::linux_boot_ticks;
 use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::OpenOptionsExt;
@@ -39,6 +42,9 @@ pub struct Specification {
     pub request: Sha256Digest,
     pub epoch: Epoch,
     pub registered_at_ms: u64,
+    /// Place among the registrations of its helper. Zero in records of earlier versions.
+    #[serde(default)]
+    pub registration: u64,
 }
 
 /// Stage 2: from here on it may have had an effect.
@@ -151,13 +157,23 @@ impl Record {
         Ok(Self { directory })
     }
 
+    /// The id says so even when nothing in the record can be read.
+    pub fn id(&self) -> Result<OperationId, RemoteError> {
+        let name = self.directory.file_name().and_then(OsStr::to_str);
+        name.and_then(|name| OperationId::new(name).ok())
+            .ok_or_else(|| invalid(format!("{} names no operation", self.directory.display())))
+    }
+
     pub fn specification(&self) -> Result<Specification, RemoteError> {
-        self.read(SPECIFICATION)?.ok_or_else(|| {
-            RemoteError::new(
-                ErrorCode::RecordDamaged,
-                format!("{} is missing", self.path(SPECIFICATION).display()),
-            )
-        })
+        self.read(SPECIFICATION)?
+            .ok_or_else(|| self.lacks(SPECIFICATION))
+    }
+
+    fn lacks(&self, name: &str) -> RemoteError {
+        RemoteError::new(
+            ErrorCode::RecordDamaged,
+            format!("{} is missing", self.path(name).display()),
+        )
     }
 
     /// Notes where the new content of a write is collected, before that file is created.
@@ -176,8 +192,19 @@ impl Record {
         self.directory.parent().map_or(Ok(()), sync_directory)
     }
 
+    /// How it was started; `None` proves that it was not. What a supervisor leaves shows that
+    /// the mark was there and got lost.
     pub fn started(&self) -> Result<Option<Started>, RemoteError> {
-        self.read(STARTED)
+        if let Some(started) = self.read(STARTED)? {
+            return Ok(Some(started));
+        }
+        if ![GUARD, SUPERVISOR].iter().any(|it| self.path(it).exists()) {
+            return Ok(None);
+        }
+        // It may have been started since the first look.
+        self.read(STARTED)?
+            .map(Some)
+            .ok_or_else(|| self.lacks(STARTED))
     }
 
     /// Records the final outcome. The first one stays: a later call changes nothing.
@@ -214,7 +241,7 @@ impl Record {
         self.read(ACKNOWLEDGED)
     }
 
-    /// The supervisor's process. Its number is also the Linux session of the command.
+    /// The supervisor's process as recorded. Its number is also the Linux session of the command.
     pub fn supervisor(&self) -> Result<Option<ProcessRef>, RemoteError> {
         self.read(SUPERVISOR)
     }
@@ -223,9 +250,26 @@ impl Record {
         replace_json(&self.path(SUPERVISOR), &process, Persist::Eventually)
     }
 
+    /// The process that supervises the command right now. If its record is missing or cannot be
+    /// read, the lock it holds tells which one it is.
+    pub fn living_supervisor(&self) -> io::Result<Option<ProcessRef>> {
+        match self.supervisor() {
+            Ok(Some(supervisor)) => Ok(Some(supervisor)),
+            Ok(None) | Err(_) => session_leader_with(SUPERVISE, &self.path(GUARD)),
+        }
+    }
+
     /// Whether the supervisor still lives.
     pub fn is_supervised(&self) -> Result<bool, RemoteError> {
         is_held(&self.path(GUARD))
+    }
+
+    /// The same when the lock cannot be looked at: then the process that has it open tells.
+    pub fn has_supervisor(&self) -> io::Result<bool> {
+        match self.is_supervised() {
+            Ok(is_supervised) => Ok(is_supervised),
+            Err(_) => Ok(session_leader_with(SUPERVISE, &self.path(GUARD))?.is_some()),
+        }
     }
 
     /// Asks for the end of the command. It is never taken back.
@@ -233,8 +277,8 @@ impl Record {
         touch(&self.path(STOP))
     }
 
-    pub fn is_stop_requested(&self) -> bool {
-        self.path(STOP).exists()
+    pub fn is_stop_requested(&self) -> io::Result<bool> {
+        self.path(STOP).try_exists()
     }
 
     /// Notes that no process of the command is left. This is final too.

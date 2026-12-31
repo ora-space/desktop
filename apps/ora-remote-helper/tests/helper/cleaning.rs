@@ -282,7 +282,11 @@ fn a_connection_is_removed_on_request_once_nothing_runs() -> TestResult {
     helper.call(&background(&account, "done", "true")?)?;
     finish(&helper, "left")?;
     finish(&helper, "done")?;
-    let RemoveConnectionReply::StillRunning(reports) = helper.call(&RemoveConnection {})? else {
+    let RemoveConnectionReply::StillRunning {
+        operations: reports,
+        ..
+    } = helper.call(&RemoveConnection {})?
+    else {
         return Err("removed in spite of running commands".into());
     };
     let ids: Vec<_> = reports

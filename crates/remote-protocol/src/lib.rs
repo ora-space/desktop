@@ -20,7 +20,7 @@ mod session;
 
 pub use command::{
     CommandMode, CommandProgress, InvalidTimeout, OutputChunk, OutputFrom, StartCommand,
-    StopCommand, WaitCommand,
+    StopCommand, StopReply, WaitCommand,
 };
 pub use files::{
     DirectoryEntry, DirectoryListing, EditFile, EntryFilter, EntryKind, ExpectedContent,
@@ -45,7 +45,7 @@ pub use operation::{
     AcknowledgeOperation, EndStatus, EndedCommand, GetOperation, ListOperations, OperationLookup,
     OperationOutcome, OperationPage, OperationReport, OperationState, OperationSubject,
     ProcessEvidence, ProcessRef, RemoteProcess, RemoteProcesses, RemoveConnection,
-    RemoveConnectionReply, StopReason, TextChange, WriteReceipt,
+    RemoveConnectionReply, StopReason, TextChange, UnreadableOperation, WriteReceipt,
 };
 pub use package::{
     CommitPackage, InvalidManifest, OpenPackage, OpenPackageReply, PackageFile, PackageManifest,

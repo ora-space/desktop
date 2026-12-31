@@ -8,6 +8,7 @@ mod record;
 mod report;
 mod retention;
 mod settle;
+mod unreadable;
 mod watch;
 
 pub use record::{Finished, GUARD, Record, Specification, StartedChange};
@@ -22,9 +23,12 @@ use closed::Closed;
 use ora_remote_protocol::{
     ErrorCode, GetOperation, ListOperations, OperationId, OperationLookup, OperationPage,
     OperationReport, OperationState, OperationSubject, RemoteError, RemoteProcesses, Sha256Digest,
+    UnreadableOperation,
 };
 use serde::Serialize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use unreadable::Described;
 use watch::Watch;
 
 /// Operations one page holds at most.
@@ -36,6 +40,9 @@ pub struct Operations {
     outbox: Arc<Outbox>,
     watch: Watch,
     environment: OnceLock<Environment>,
+    /// Registrations of this helper so far. It only counts while it has the turn. No later helper
+    /// has the same epoch, so nothing has to be carried over.
+    registrations: AtomicU64,
 }
 
 /// Where an operation is kept.
@@ -60,6 +67,7 @@ impl Operations {
             connection,
             outbox,
             environment: OnceLock::new(),
+            registrations: AtomicU64::new(0),
         });
         operations.remove_leftovers()?;
         for (id, record) in operations.records()? {
@@ -96,7 +104,8 @@ impl Operations {
     /// Reports one operation, or that there is no record of it.
     pub fn get(&self, request: &GetOperation) -> Result<OperationLookup, RemoteError> {
         match self.look_up(&request.operation) {
-            Ok(report) => Ok(OperationLookup::Found(Box::new(report))),
+            Ok(Described::Known(report)) => Ok(OperationLookup::Found(report)),
+            Ok(Described::Unreadable(operation)) => Ok(OperationLookup::Unreadable(operation)),
             Err(error) if error.code == ErrorCode::OperationNotFound => {
                 Ok(OperationLookup::NotRecorded)
             }
@@ -117,22 +126,23 @@ impl Operations {
             if matches!(record.acknowledged(), Ok(Some(_))) && record.is_over() {
                 continue;
             }
-            let report = match self.look_up(&id) {
-                Ok(report) if report.acknowledged && !is_unfinished(&report) => continue,
-                Ok(report) => Some(report),
+            let described = match self.look_up(&id) {
+                Ok(Described::Known(report)) if report.acknowledged && !is_unfinished(&report) => {
+                    continue;
+                }
+                Ok(described) => described,
                 Err(error) if error.code == ErrorCode::OperationNotFound => continue,
-                // It cannot be described, and must not hide all the others.
-                Err(error) if error.code == ErrorCode::RecordDamaged => None,
                 Err(error) => return Err(error),
             };
-            if page.operations.len() + page.damaged.len() == limit {
+            if page.operations.len() + page.unreadable.len() == limit {
                 page.next = last;
                 break;
             }
             last = Some(id.clone());
-            match report {
-                Some(report) => page.operations.push(report),
-                None => page.damaged.push(id),
+            match described {
+                Described::Known(report) => page.operations.push(*report),
+                // It must not hide all the others.
+                Described::Unreadable(operation) => page.unreadable.push(operation),
             }
         }
         Ok(page)
@@ -145,10 +155,18 @@ impl Operations {
     }
 
     /// Reports an operation the caller says exists.
-    fn look_up(&self, id: &OperationId) -> Result<OperationReport, RemoteError> {
+    fn look_up(&self, id: &OperationId) -> Result<Described, RemoteError> {
+        if let Err(error) = self.closed(id) {
+            return Ok(Described::Unreadable(UnreadableOperation {
+                operation: id.clone(),
+                error,
+                // Only operations without any are closed.
+                processes: RemoteProcesses::None,
+            }));
+        }
         self.with(id, |found| match found {
-            Found::Open(record) => self.report(record),
-            Found::Closed(closed) => Ok(closed.report.clone()),
+            Found::Open(record) => self.examine(record),
+            Found::Closed(closed) => Ok(Described::Known(Box::new(closed.report.clone()))),
         })
     }
 
@@ -185,7 +203,7 @@ impl Operations {
         Ok(self.closed(id)?.map(Found::Closed))
     }
 
-    /// Describes a request as it is recorded.
+    /// Describes a request as it is recorded. Its place in the order comes with the registration.
     fn specify(
         &self,
         operation: &OperationId,
@@ -198,12 +216,13 @@ impl Operations {
             subject,
             request: Sha256Digest::of(&content),
             epoch: self.connection.epoch(),
-            registered_at_ms: now_ms(),
+            registered_at_ms: 0,
+            registration: 0,
         })
     }
 
     /// Registers an operation, or finds the one registered by the same request before.
-    fn register(&self, specification: &Specification) -> Result<Registration, RemoteError> {
+    fn register(&self, specification: &mut Specification) -> Result<Registration, RemoteError> {
         // A request that came before is answered even when nothing new is accepted.
         if self.find(&specification.operation)?.is_none() {
             self.ensure_space()?;
@@ -217,10 +236,15 @@ impl Operations {
         }
     }
 
-    fn register_once(&self, specification: &Specification) -> Result<Registration, RemoteError> {
+    fn register_once(
+        &self,
+        specification: &mut Specification,
+    ) -> Result<Registration, RemoteError> {
         let operations = self.connection.operations();
         let turn = self.connection.turn()?;
         let Some(found) = self.find(&specification.operation)? else {
+            specification.registered_at_ms = now_ms();
+            specification.registration = self.registrations.fetch_add(1, Ordering::Relaxed) + 1;
             return Record::register(&operations, specification)
                 .map(Registration::New)
                 .map_err(|error| io_failure(operations.display(), &error));
@@ -239,7 +263,7 @@ impl Operations {
                 ),
             ));
         }
-        let report = self.look_up(&specification.operation)?;
+        let report = self.look_up(&specification.operation)?.known()?;
         Ok(Registration::Known(Box::new(report)))
     }
 
@@ -251,7 +275,9 @@ impl Operations {
             subject: specification.subject,
             epoch: specification.epoch,
             registered_at_ms: specification.registered_at_ms,
+            registration: specification.registration,
             state: OperationState::Registered,
+            was_started: None,
             processes: RemoteProcesses::None,
             acknowledged: false,
         })

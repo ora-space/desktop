@@ -1,6 +1,9 @@
 //! The open stream to a helper: many callers share it, each request gets its own reply, and
 //! everybody learns when it is gone.
 
+#[cfg(feature = "test-support")]
+mod over;
+
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};

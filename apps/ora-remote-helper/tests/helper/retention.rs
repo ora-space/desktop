@@ -1,7 +1,7 @@
 //! Acknowledging outcomes and removing output, without ever forgetting that something ran.
 
 use crate::changes::{create, edit};
-use crate::commands::{background, finish, outcome, report, running, stop, text};
+use crate::commands::{background, end, finish, outcome, report, running, stop, text};
 use crate::harness::{Account, Helper, TestResult, eventually, operation};
 use ora_remote_protocol::{
     AcknowledgeOperation, CommandProgress, EndStatus, ErrorCode, ListOperations, OperationOutcome,
@@ -99,7 +99,7 @@ fn acknowledged_output_is_removed_after_its_time() -> TestResult {
     assert_eq!(text(finish(&helper, "kept")?.stdout)?, "output\n");
     let found = report(&helper, "old")?;
     assert_eq!(helper.call(&request)?, found);
-    assert_eq!(helper.call(&stop("old")?)?, found);
+    assert_eq!(end(&helper, &stop("old")?)?, found);
     assert_eq!(
         outcome(found)?,
         OperationOutcome::Exited(EndStatus::Code(3))

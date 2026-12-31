@@ -7,7 +7,8 @@ use crate::{
     ListDirectory, ListOperations, OpenPackage, OpenPackageReply, OperationLookup, OperationPage,
     OperationReport, PackageReady, Ping, ReadFile, RemoveConnection, RemoveConnectionReply,
     Request, SearchContents, SearchContentsReply, SearchNames, SearchNamesReply, Shutdown,
-    StartCommand, StatPaths, StatReply, StopCommand, UploadChunk, WaitCommand, WriteFile,
+    StartCommand, StatPaths, StatReply, StopCommand, StopReply, UploadChunk, WaitCommand,
+    WriteFile,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -74,7 +75,7 @@ methods! {
     CommitPackage = "package/commit" -> PackageReady;
     StartCommand = "command/start" -> OperationReport;
     WaitCommand = "command/wait" -> CommandProgress;
-    StopCommand = "command/stop" -> OperationReport;
+    StopCommand = "command/stop" -> StopReply;
     GetOperation = "operation/get" -> OperationLookup;
     ListOperations = "operation/list" -> OperationPage;
     AcknowledgeOperation = "operation/acknowledge" -> OperationReport;
