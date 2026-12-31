@@ -64,6 +64,9 @@ Short-lived readers and writers hold a shared worktree-use lease, so a deletion 
 diff or push is running cannot remove the checkout underneath it, see
 [Tasks and worktrees](tasks-and-worktrees.md#deletion-and-durable-git-cleanup).
 
+Unstaging a rename restores both index paths. If that would also unstage an unselected file,
+Gitlancer leaves the index unchanged and the client receives `workspace_unstage_conflict`.
+
 ## Refresh
 
 `state/data/workspace-review.ts` owns `refreshWorkspaceReview(queryClient, workspaceId)`. It
@@ -72,6 +75,8 @@ concurrently, inactive ones become stale, and other Workspaces keep their cache.
 
 - Staging and commit mutations await this refresh inside the operation and keep the originating
   Workspace even if the view switches while the write is pending.
+- During a workflow run, a visible Changes panel also checks active queries every two seconds.
+  This picks up edits from unopened nodes and reuses slow reads already in progress.
 - Manual refresh, prompt completion cleanup and debounced agent file-change or turn-completion
   events use the same interface; event consumption never waits for network responses.
 - Each refresh cancels earlier diff and status requests, including initial loads, before starting

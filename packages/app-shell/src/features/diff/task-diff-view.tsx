@@ -928,9 +928,6 @@ export function TaskDiffView({
         >
           <div>
             {localizeContractError(reviewError, t)}
-            {reviewError === unstageOne.error && (
-              <div>{t("diff.unstageConflictHint")}</div>
-            )}
             {refreshError !== null && <div>{t("diff.cachedPatch")}</div>}
             {refreshError !== null &&
               fileRequest !== undefined &&

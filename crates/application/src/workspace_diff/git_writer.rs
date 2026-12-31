@@ -244,6 +244,12 @@ impl WorkspaceGitWriter for GitWorkspaceGitWriter {
 
 /// Hides Git diagnostics behind the application writer port.
 fn workspace_git_operation_error(error: GitlancerError) -> WorkspaceGitWriterError {
+    if matches!(
+        error,
+        GitlancerError::Domain(DomainError::UnstageConflict(_))
+    ) {
+        return WorkspaceGitWriterError::UnstageConflict;
+    }
     WorkspaceGitWriterError::operation_failed(error)
 }
 

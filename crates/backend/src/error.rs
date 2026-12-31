@@ -456,6 +456,15 @@ mod tests {
         );
     }
 
+    #[test]
+    fn reports_unstage_conflicts_without_exposing_index_paths() {
+        let error = BackendError::from(ApplicationError::WorkspaceUnstageConflict);
+        assert_eq!(
+            error.public_error(),
+            &PublicError::WorkspaceUnstageConflict(EmptyErrorParams {})
+        );
+    }
+
     /// Verifies a blank workspace commit message is reported as a client-correctable request error.
     #[test]
     fn maps_blank_workspace_commit_messages_to_invalid_request() {
