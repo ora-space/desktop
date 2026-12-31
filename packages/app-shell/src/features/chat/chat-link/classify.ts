@@ -175,31 +175,16 @@ export function toNavigationPath(
 ): string | null {
   const normalized = normalizeDiffPath(displayPath(storedPath));
   if (normalized.split("/").includes("..")) return null;
-  if (cwd !== null && cwd !== undefined && cwd !== "") {
-    const stripped =
-      stripTaskCwdPrefix(storedPath, cwd) ??
-      stripTaskCwdPrefix(normalized, cwd);
-    if (
-      stripped !== null &&
-      stripped !== "" &&
-      !isAbsoluteWorkspacePath(stripped)
-    ) {
-      return stripped;
-    }
-    if (
-      isAbsoluteWorkspacePath(storedPath) ||
-      isAbsoluteWorkspacePath(normalized)
-    ) {
-      return null;
-    }
-  }
+  // Relative hits can start with a directory named after the checkout.
   if (
     !isAbsoluteWorkspacePath(storedPath) &&
     !isAbsoluteWorkspacePath(normalized)
-  ) {
+  )
     return normalized;
-  }
-  return null;
+  if (!cwd) return null;
+  const stripped =
+    stripTaskCwdPrefix(storedPath, cwd) ?? stripTaskCwdPrefix(normalized, cwd);
+  return stripped && !isAbsoluteWorkspacePath(stripped) ? stripped : null;
 }
 
 /** Classifies one inline-code token or Markdown href against the session artifact index. */
@@ -403,6 +388,7 @@ function navigationClassification(
 ): ChatLinkClassification {
   const rootDirectory =
     kind === "directory" &&
+    isAbsoluteWorkspacePath(storedPath) &&
     input.cwd !== null &&
     input.cwd !== undefined &&
     stripTaskCwdPrefix(storedPath, input.cwd) === "";
