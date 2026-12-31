@@ -1,4 +1,11 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createChatStore } from "@ora/chat";
 import {
@@ -1549,6 +1556,15 @@ describe("WorkspaceView", () => {
       const composer = await screen.findByRole("textbox");
       await waitFor(() => expect(composer).toBeEnabled());
       await user.type(composer, "leave mid send");
+      if (next) {
+        fireEvent.paste(composer, {
+          clipboardData: {
+            files: [new File(["fixture doc"], "spec.txt")],
+            getData: () => "",
+          },
+        });
+        await screen.findByText("1: fixture doc");
+      }
       await user.click(
         screen.getByRole("button", { name: /发送消息|Send message/ }),
       );
@@ -1595,6 +1611,15 @@ describe("WorkspaceView", () => {
               (d) => d.id !== draftId && d.text === "leave mid send",
             ),
         ).toBe(true);
+      if (next) {
+        const recovered = useDraftSessionsStore
+          .getState()
+          .drafts.find((d) => d.id !== draftId && d.text === "leave mid send");
+        expect(
+          useComposerInputStore.getState().byKey["draft:" + recovered?.id]
+            ?.documents,
+        ).toHaveLength(1);
+      }
       // Returning must not resurrect a forever-streaming pending turn.
       expect(
         screen.getByRole("button", { name: /发送消息|Send message/ }),

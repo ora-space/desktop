@@ -4,10 +4,13 @@ import { workspaceKeys } from "../../state/data/workspace";
 import { agentRuntimeKeys } from "../../state/data/agent-runtime";
 import { missingWorkspaceDirectory } from "../../state/hooks/use-missing-workspace-directory";
 import { sessionKeys } from "../../state/data/sessions";
-import { usePendingAgentStore } from "../../state/stores/pending-agent-store";
+import {
+  pendingModelKey,
+  usePendingAgentStore,
+} from "../../state/stores/pending-agent-store";
 import { VersionContext } from "../chat/version-context";
 import type * as acp from "@agentclientprotocol/sdk";
-import type { ChatTurn } from "@ora/chat";
+import type { ChatTurn, SendMessageRequest } from "@ora/chat";
 import type {
   Agent,
   BranchSessionWarning,
@@ -81,6 +84,8 @@ interface WorkspaceChatPaneProps {
   skills: Skill[];
   roles: Agent[];
   targetAgentCli: string | null;
+  intentModel?: string;
+  prepareQueue?: () => SendMessageRequest["prepare"];
   projectSelected: boolean;
   /** Resolved folder path when the workspace checkout is gone; null when present or unknown. */
   missingDirectory: string | null;
@@ -135,6 +140,8 @@ export function WorkspaceChatPane({
   skills,
   roles,
   targetAgentCli,
+  intentModel,
+  prepareQueue,
   projectSelected,
   missingDirectory,
   targetAgentReadiness,
@@ -171,7 +178,18 @@ export function WorkspaceChatPane({
   const queueTarget =
     session && session.id === sessionId
       ? (() => {
-          const { id, agentRef, workspaceId } = session;
+          const { id, workspaceId } = session;
+          const agentRef = targetAgentCli ?? session.agentRef;
+          const modelKey = pendingModelKey(
+            { sessionId: id, projectId: null, taskId: null },
+            agentRef,
+          );
+          const switching = session.agentRef !== agentRef;
+          const applied = () => {
+            const state = usePendingAgentStore.getState();
+            if (intentModel && state.models[modelKey] === intentModel)
+              state.clearPendingModel(modelKey);
+          };
           const ready = () => {
             const latest = queryClient
               .getQueryData<Session[]>(sessionKeys.sessions)
@@ -190,12 +208,27 @@ export function WorkspaceChatPane({
                   (row) => row.agentRef === agentRef && row.status === "ready",
                 )) &&
               latest?.workspaceId === workspaceId &&
-              latest?.agentRef === agentRef &&
-              (!pending || pending === agentRef)
+              (pending ?? latest?.agentRef) === agentRef &&
+              (latest?.agentRef === agentRef ||
+                (switching && pending === agentRef)) &&
+              (usePendingAgentStore.getState().models[modelKey] ??
+                intentModel) === intentModel
             );
           };
 
-          return { identity: JSON.stringify([workspaceId, agentRef]), ready };
+          return {
+            identity: JSON.stringify([workspaceId, agentRef]),
+            ready,
+            ...(switching || intentModel
+              ? {
+                  intent: {
+                    model: intentModel,
+                    prepare: switching ? prepareQueue : undefined,
+                    applied,
+                  },
+                }
+              : {}),
+          };
         })()
       : undefined;
   const canChat =

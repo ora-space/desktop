@@ -28,11 +28,12 @@ export function FollowUpList({
 }) {
   const store = useChatStore();
   const queue = useStore(store, (state) => state.queues[sessionId]);
-  const model = useStore(
+  const current = useStore(
     store,
     (state) =>
       currentModel(state.conversations[sessionId]?.configOptions ?? [])?.value,
   );
+  const model = target.intent ? target.intent.model : current;
   const edit = queue?.edit;
   const setEdit = (draft?: { id: string; text: string }) =>
     store.getState().draftQueued(sessionId, draft);
@@ -42,7 +43,10 @@ export function FollowUpList({
   const { pauseQueue, resumeQueue, removeQueued, editQueued } =
     store.getState();
   const unknown = queue.items.some((item) => item.delivery === "unknown");
-  const changed = queue.identity !== target.identity || queue.model !== model;
+  const changed =
+    !!target.intent ||
+    queue.identity !== target.identity ||
+    queue.model !== model;
   const unavailable = !target.ready();
   const action =
     "shrink-0 rounded px-1.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50";

@@ -1,3 +1,5 @@
+import { useStore } from "zustand";
+import { useChatStore } from "../../chat-store-context";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { RemoteContractError, type ProjectBranch } from "@ora/contracts";
@@ -99,6 +101,18 @@ function DeleteEntityDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const queuedCount = useStore(useChatStore(), (state) => {
+    const ids =
+      !target || target.kind === "workflowRun"
+        ? []
+        : target.kind === "session"
+          ? (target.versions?.map(([id]) => id) ?? [target.id])
+          : target.sessionIds;
+    return ids.reduce(
+      (total, id) => total + (state.queues[id]?.items.length ?? 0),
+      0,
+    );
+  });
   const [needsConfirmation, setNeedsConfirmation] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -185,6 +199,7 @@ function DeleteEntityDialog({
               : target
                 ? t(`delete.${target.kind}Description`)
                 : ""}
+            {queuedCount > 0 && t("delete.queued", { total: queuedCount })}
           </AlertDialogDescription>
           {deleteError && (
             <p

@@ -368,6 +368,100 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
    * remain structured prompt blocks. `selectedSkills` names the exact Skills
    * behind the `$skill` mentions, which the text alone cannot.
    */
+  const intentModel = usePendingAgentStore((state) =>
+    targetAgentCli
+      ? state.models[pendingModelKey(selection, targetAgentCli)]
+      : undefined,
+  );
+  const prepareBoundSend = (session: Session) => {
+    // A move the picker recorded is paid for here rather than when it was
+    // chosen: rebinding tears the current agent's connection down, which at
+    // click time could have been mid-reply. Running it inside `prepare` means
+    // a CLI that refuses the move fails the send it was part of, leaving the
+    // message and the pending pick intact to retry.
+    // Only the binding decides whether a recorded pick is a move: a record
+    // naming the CLI this session already runs on is one the user withdrew by
+    // arriving back where they started, and committing it would be refused.
+    const recorded = usePendingAgentStore.getState().switches[session.id];
+    const pendingSwitch = recorded === session.agentRef ? undefined : recorded;
+    const handoffSetup: SessionSetupPresentation | undefined =
+      pendingSwitch === undefined
+        ? undefined
+        : {
+            id: crypto.randomUUID(),
+            turnIndex:
+              chatStore.getState().conversations[session.id]?.turns.length ?? 0,
+            status: "connecting",
+            startedAt: Date.now(),
+          };
+    if (handoffSetup !== undefined) {
+      upsertSessionSetup(session.id, handoffSetup);
+    }
+    const prepare =
+      pendingSwitch === undefined || handoffSetup === undefined
+        ? undefined
+        : async () => {
+            const modelKey = pendingModelKey(selection, pendingSwitch);
+            let response: Awaited<
+              ReturnType<typeof client.session.switchAgent>
+            >;
+            // A stream of this session may bring newer options than the switch answers with.
+            const fetchedFrom = chatStore
+              .getState()
+              .optionsFetchedFrom(session.id);
+            try {
+              response = await client.session.switchAgent({
+                sessionId: session.id,
+                agentRef: pendingSwitch,
+                model: usePendingAgentStore.getState().models[modelKey] ?? null,
+              });
+            } catch (error) {
+              const failedSetup: SessionSetupPresentation = {
+                ...handoffSetup,
+                status: "failed",
+                durationMs: Math.max(0, Date.now() - handoffSetup.startedAt),
+              };
+              upsertSessionSetup(session.id, failedSetup);
+              throw error;
+            }
+            usePendingAgentStore.getState().clearPendingSwitch(session.id);
+            usePendingAgentStore.getState().clearPendingModel(modelKey);
+            queryClient.setQueryData<Session[]>(
+              sessionKeys.sessions,
+              (current) => upsertById(current, response.session),
+            );
+            // Recorded against the session being moved, so
+            // the transcript is marked where the move actually takes effect.
+            chatStore
+              .getState()
+              .adoptSwitchedAgent(
+                session.id,
+                response.configOptions,
+                fetchedFrom,
+              );
+            const completedSetup: SessionSetupPresentation = {
+              ...handoffSetup,
+              status: "connected",
+              durationMs: Math.max(0, Date.now() - handoffSetup.startedAt),
+            };
+            upsertSessionSetup(session.id, completedSetup);
+            return { availableCommands: response.availableCommands };
+          };
+    // A model recorded against the agent this session already runs on had nowhere to go
+    // while the session held no provider, so it travels with the send that attaches one. A
+    // pending move carries its own into `switchAgent` above, and the session it creates is
+    // attached before the prompt, so the two never both apply.
+    const boundModelKey =
+      pendingSwitch === undefined
+        ? pendingModelKey(selection, session.agentRef)
+        : null;
+    const boundModel =
+      boundModelKey === null
+        ? undefined
+        : usePendingAgentStore.getState().models[boundModelKey];
+
+    return { prepare, boundModelKey, boundModel };
+  };
   const dispatchSend = async (
     displayText: string,
     agentText: string | undefined,
@@ -381,94 +475,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       useWorkspaceSelectionStore.getState().selection,
     );
     if (session) {
-      // A move the picker recorded is paid for here rather than when it was
-      // chosen: rebinding tears the current agent's connection down, which at
-      // click time could have been mid-reply. Running it inside `prepare` means
-      // a CLI that refuses the move fails the send it was part of, leaving the
-      // message and the pending pick intact to retry.
-      // Only the binding decides whether a recorded pick is a move: a record
-      // naming the CLI this session already runs on is one the user withdrew by
-      // arriving back where they started, and committing it would be refused.
-      const recorded = usePendingAgentStore.getState().switches[session.id];
-      const pendingSwitch =
-        recorded === session.agentRef ? undefined : recorded;
-      const handoffSetup: SessionSetupPresentation | undefined =
-        pendingSwitch === undefined
-          ? undefined
-          : {
-              id: crypto.randomUUID(),
-              turnIndex:
-                chatStore.getState().conversations[session.id]?.turns.length ??
-                0,
-              status: "connecting",
-              startedAt: Date.now(),
-            };
-      if (handoffSetup !== undefined) {
-        upsertSessionSetup(session.id, handoffSetup);
-      }
-      const prepare =
-        pendingSwitch === undefined || handoffSetup === undefined
-          ? undefined
-          : async () => {
-              const modelKey = pendingModelKey(selection, pendingSwitch);
-              let response: Awaited<
-                ReturnType<typeof client.session.switchAgent>
-              >;
-              // A stream of this session may bring newer options than the switch answers with.
-              const fetchedFrom = chatStore
-                .getState()
-                .optionsFetchedFrom(session.id);
-              try {
-                response = await client.session.switchAgent({
-                  sessionId: session.id,
-                  agentRef: pendingSwitch,
-                  model:
-                    usePendingAgentStore.getState().models[modelKey] ?? null,
-                });
-              } catch (error) {
-                const failedSetup: SessionSetupPresentation = {
-                  ...handoffSetup,
-                  status: "failed",
-                  durationMs: Math.max(0, Date.now() - handoffSetup.startedAt),
-                };
-                upsertSessionSetup(session.id, failedSetup);
-                throw error;
-              }
-              usePendingAgentStore.getState().clearPendingSwitch(session.id);
-              usePendingAgentStore.getState().clearPendingModel(modelKey);
-              queryClient.setQueryData<Session[]>(
-                sessionKeys.sessions,
-                (current) => upsertById(current, response.session),
-              );
-              // Recorded against the session being moved, so
-              // the transcript is marked where the move actually takes effect.
-              chatStore
-                .getState()
-                .adoptSwitchedAgent(
-                  session.id,
-                  response.configOptions,
-                  fetchedFrom,
-                );
-              const completedSetup: SessionSetupPresentation = {
-                ...handoffSetup,
-                status: "connected",
-                durationMs: Math.max(0, Date.now() - handoffSetup.startedAt),
-              };
-              upsertSessionSetup(session.id, completedSetup);
-              return { availableCommands: response.availableCommands };
-            };
-      // A model recorded against the agent this session already runs on had nowhere to go
-      // while the session held no provider, so it travels with the send that attaches one. A
-      // pending move carries its own into `switchAgent` above, and the session it creates is
-      // attached before the prompt, so the two never both apply.
-      const boundModelKey =
-        pendingSwitch === undefined
-          ? pendingModelKey(selection, session.agentRef)
-          : null;
-      const boundModel =
-        boundModelKey === null
-          ? undefined
-          : usePendingAgentStore.getState().models[boundModelKey];
+      const { prepare, boundModelKey, boundModel } = prepareBoundSend(session);
       try {
         await chatStore.getState().sendMessage({
           oraSessionId: session.id,
@@ -531,12 +538,10 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       const newer = useComposerInputStore.getState().byKey[currentKey];
       const separate = newer && composerInputHasContent(newer);
       const recoveryId = separate
-        ? useDraftSessionsStore
-            .getState()
-            .ensureEmptyDraft({
-              projectId: project.id,
-              taskId: selection.taskId,
-            })
+        ? useDraftSessionsStore.getState().ensureEmptyDraft({
+            projectId: project.id,
+            taskId: selection.taskId,
+          })
         : draftIdAtSend;
       if (recoveryId !== null)
         reparkDraftComposerContent({
@@ -1366,6 +1371,10 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
             skills={skillsQuery.data ?? []}
             roles={agentsQuery.data ?? []}
             targetAgentCli={targetAgentCli}
+            intentModel={intentModel}
+            prepareQueue={
+              session ? () => prepareBoundSend(session).prepare : undefined
+            }
             projectSelected={project !== undefined}
             missingDirectory={missingDirectory}
             targetAgentReadiness={targetAgentReadiness}

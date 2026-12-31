@@ -67,6 +67,7 @@ export type {
 } from "./types.ts";
 
 export interface SendMessageRequest {
+  queued?: boolean;
   text: string;
   images?: acp.ImageContent[];
   /**
@@ -830,6 +831,7 @@ export function createChatStore(
     },
 
     sendMessage: async ({
+      queued,
       oraSessionId,
       text,
       images = [],
@@ -1023,7 +1025,7 @@ export function createChatStore(
             error: message,
             errorSource: "action",
           }));
-          get().pauseQueue(key);
+          followUps.unstarted(key);
           operations.delete(key);
           updateConversation(set, key, (conversation) =>
             conversation.diagnostics?.provider
@@ -1062,7 +1064,7 @@ export function createChatStore(
             ...conversation,
             isResponding: false,
           }));
-          get().pauseQueue(key);
+          followUps.unstarted(key);
           operations.delete(key);
           updateConversation(set, key, (conversation) =>
             conversation.diagnostics?.provider
@@ -1099,11 +1101,13 @@ export function createChatStore(
 
       openOptionsStream(key);
       let endedNormally = false;
+      let queueSafe = false;
       try {
         for await (const event of promptWithReattach(
           client,
           {
             sessionId: key,
+            ...(queued ? { queued: true } : {}),
             prompt,
             ...(recordPrompt === undefined ? {} : { recordPrompt }),
             ...(selectedSkills.length === 0 ? {} : { selectedSkills }),
@@ -1191,6 +1195,7 @@ export function createChatStore(
               activeTurnId: event.turnId,
             }));
           } else if (event.type === "prompt_accepted") {
+            queueSafe = event.queueSafe === true;
             onPromptAccepted?.({
               turnId: event.turnId,
               userMessageSeq: event.userMessageSeq ?? undefined,
@@ -1362,7 +1367,11 @@ export function createChatStore(
           isResponding: false,
           pendingPermissions: [],
         }));
-        followUps.settle(key, endedNormally && !controller.signal.aborted);
+        followUps.settle(
+          key,
+          endedNormally && !controller.signal.aborted,
+          queueSafe,
+        );
       }
     },
 
@@ -2301,7 +2310,8 @@ async function* promptWithReattach(
     }
     return;
   } catch (error) {
-    if (delivered || !isSessionStoppedError(error)) throw error;
+    if (request.queued || delivered || !isSessionStoppedError(error))
+      throw error;
   }
   await loadSessionConversation(client, request.sessionId, signal);
   yield* client.prompt(request, { signal });

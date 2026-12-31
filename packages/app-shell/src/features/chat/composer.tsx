@@ -786,6 +786,15 @@ export function Composer({
       try {
         await sendResult;
       } catch (error: unknown) {
+        const restoredDocuments = documents.map((item) =>
+          item.result?.pdf
+            ? {
+                ...item,
+                confirmed: false,
+                approvedTarget: undefined,
+              }
+            : item,
+        );
         if (
           error instanceof DraftSendAbandonedError &&
           error.recoveredDraftId
@@ -793,8 +802,11 @@ export function Composer({
           const key = "draft:" + error.recoveredDraftId;
           const inputs = useComposerInputStore.getState();
           const recovered = inputs.byKey[key];
-          if (recovered && sentDoc)
-            inputs.setInput(key, { ...recovered, doc: sentDoc });
+          inputs.setInput(key, {
+            ...(recovered ?? { text, images: sentAttachments }),
+            ...(sentDoc ? { doc: sentDoc } : {}),
+            ...(documents.length ? { documents: restoredDocuments } : {}),
+          });
           return;
         }
         const failedKey = failedSendSession(error) ?? sendConversationKey;
@@ -818,15 +830,7 @@ export function Composer({
           if (!parked?.documents?.length) {
             useComposerInputStore.getState().setInput(key, {
               ...(parked ?? { text, images: sentAttachments, doc: sentDoc }),
-              documents: documents.map((item) =>
-                item.result?.pdf
-                  ? {
-                      ...item,
-                      confirmed: false,
-                      approvedTarget: undefined,
-                    }
-                  : item,
-              ),
+              documents: restoredDocuments,
             });
           }
         }

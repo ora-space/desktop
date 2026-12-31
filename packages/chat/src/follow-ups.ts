@@ -1,6 +1,6 @@
 import type { StoreApi } from "zustand/vanilla";
 import { RemoteContractError } from "@ora/contracts";
-import type { ChatState } from "./store.ts";
+import type { ChatState, SendMessageRequest } from "./store.ts";
 import { currentModel } from "./model-option.ts";
 
 interface Entry {
@@ -10,6 +10,11 @@ interface Entry {
 }
 
 export interface QueueTarget {
+  intent?: {
+    model?: string;
+    prepare?: () => SendMessageRequest["prepare"];
+    applied: () => void;
+  };
   identity: string;
   ready: () => boolean;
 }
@@ -31,6 +36,7 @@ export interface FollowUpStorage {
 }
 export interface FollowUpState {
   queues: Queues;
+  completionReminder(session: string, fact: string, present: () => void): void;
   enqueue(session: string, text: string, target: QueueTarget): boolean;
   draftQueued(session: string, edit?: Entry): void;
   editQueued(session: string, id: string, text: string): boolean;
@@ -108,6 +114,24 @@ export function createFollowUps(
   createId: () => string,
   storage?: FollowUpStorage,
 ) {
+  // Completion facts and the prompt stream can arrive in either order.
+  const held = new Map<string, Map<string, () => void>>();
+  const suppressed = new Set<string>();
+  const awaiting = new Map<string, string>();
+  function release(key: string, accepted = false) {
+    const fact = awaiting.get(key);
+    awaiting.delete(key);
+    if (accepted && fact) {
+      suppressed.add(fact);
+      if (suppressed.size > 128)
+        suppressed.delete(suppressed.values().next().value!);
+    }
+    const reminders = held.get(key);
+    held.delete(key);
+    reminders?.forEach((present, id) => {
+      if (!suppressed.has(id)) present();
+    });
+  }
   const model = (key: string) =>
     currentModel(get().conversations[key]?.configOptions ?? [])?.value;
   function save(key: string, queue?: Queue) {
@@ -145,11 +169,12 @@ export function createFollowUps(
     return true;
   }
   function pause(key: string) {
+    release(key);
     const queue = get().queues[key];
     if (queue && !queue.paused)
       set({ queues: { ...get().queues, [key]: { ...queue, paused: true } } });
   }
-  function advance(key: string) {
+  function advance(key: string, automatic = false) {
     const queue = get().queues[key];
     if (!queue || queue.paused || busy(key)) return;
     const conversation = get().conversations[key];
@@ -160,7 +185,7 @@ export function createFollowUps(
       !conversation ||
       conversation.isResponding ||
       conversation.pendingPermissions.length ||
-      queue.model !== model(key) ||
+      (!queue.target?.intent && queue.model !== model(key)) ||
       !queue.target?.ready()
     ) {
       pause(key);
@@ -174,22 +199,42 @@ export function createFollowUps(
       })
     )
       return;
+    const seq = conversation.turns.at(-1)?.turnEndedSeq;
+    if (automatic && seq !== undefined)
+      awaiting.set(key, "session:" + key + ":" + seq);
+    else release(key);
     let accepted = false;
     void get()
       .sendMessage({
         oraSessionId: key,
         text: head.text,
+        queued: true,
+        model: queue.model,
+        prepare: queue.target.intent?.prepare?.(),
         onPromptAccepted: () => {
+          release(key, true);
           accepted = true;
+          if (queue.target?.intent) {
+            queue.target.intent.applied();
+            const current = get().queues[key];
+            if (current)
+              save(key, {
+                ...current,
+                target: { identity: queue.identity, ready: queue.target.ready },
+                model: queue.model ?? model(key),
+              });
+          }
         },
       })
       .catch((error: unknown) => {
+        if (!accepted) release(key);
         const current = get().queues[key];
         if (!current || current.items[0]?.id !== head.id) return;
         if (
           !accepted &&
           error instanceof RemoteContractError &&
-          (error.code === "session_busy" ||
+          (error.code === "agent_model_discovery_failed" ||
+            error.code === "session_busy" ||
             error.code === "workspace_busy" ||
             error.code === "selected_skill_unavailable")
         ) {
@@ -201,8 +246,9 @@ export function createFollowUps(
         }
       });
   }
-  function settle(key: string, normal: boolean) {
+  function settle(key: string, normal: boolean, queueSafe: boolean) {
     const queue = get().queues[key];
+    if (awaiting.has(key) || !queue) release(key);
     if (!queue) return;
     const [head, ...rest] = queue.items;
     if (head?.delivery === "sending") {
@@ -210,13 +256,32 @@ export function createFollowUps(
         ? rest
         : [{ ...head, delivery: "unknown" as const }, ...rest];
       if (!save(key, { ...queue, paused: queue.paused || !normal, items }))
-        return;
+        return release(key);
     }
-    if (normal) advance(key);
+    if (normal && queueSafe) advance(key, true);
     else pause(key);
+    if (!awaiting.has(key)) release(key);
   }
   const state: FollowUpState = {
     queues: restore(storage),
+    completionReminder(key, fact, present) {
+      if (suppressed.has(fact)) return;
+      const queue = get().queues[key];
+      const conversation = get().conversations[key];
+      const seq = conversation?.turns.at(-1)?.userMessageSeq;
+      if (
+        awaiting.get(key) !== fact &&
+        (!conversation?.isResponding ||
+          !queue ||
+          queue.paused ||
+          !queue.items.some((item) => !item.delivery) ||
+          (seq !== undefined && Number(fact.split(":").at(-1)) <= seq))
+      )
+        return present();
+      const pending = held.get(key) ?? new Map<string, () => void>();
+      pending.set(fact, present);
+      held.set(key, pending);
+    },
     enqueue(key, raw, target) {
       const text = raw.trim();
       const queue = get().queues[key];
@@ -224,6 +289,7 @@ export function createFollowUps(
         (!queue?.paused &&
           (!busy(key) || !get().conversations[key]?.isResponding)) ||
         get().conversations[key]?.isLoading ||
+        target.intent ||
         !valid(text) ||
         (queue?.items.length ?? 0) >= 20 ||
         (queue &&
@@ -297,7 +363,9 @@ export function createFollowUps(
         get().conversations[key]?.isLoading ||
         queue.items.some((item) => item.delivery === "unknown") ||
         (!confirmed &&
-          (queue.identity !== target.identity || queue.model !== model(key))) ||
+          (target.intent ||
+            queue.identity !== target.identity ||
+            queue.model !== model(key))) ||
         !target.ready()
       )
         return;
@@ -306,12 +374,32 @@ export function createFollowUps(
           ...queue,
           paused: false,
           identity: target.identity,
-          model: model(key),
+          model: target.intent ? target.intent.model : model(key),
           target,
         })
       )
         advance(key);
     },
   };
-  return { state, settle, forget: (key: string) => save(key) };
+  function unstarted(key: string) {
+    release(key);
+    const queue = get().queues[key];
+    const head = queue?.items[0];
+    if (queue && head?.delivery === "sending")
+      save(key, {
+        ...queue,
+        paused: true,
+        items: [{ id: head.id, text: head.text }, ...queue.items.slice(1)],
+      });
+    else pause(key);
+  }
+  return {
+    state,
+    settle,
+    unstarted,
+    forget: (key: string) => {
+      release(key);
+      return save(key);
+    },
+  };
 }

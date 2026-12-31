@@ -7,6 +7,7 @@ function fixture(
   outcome:
     "end_turn" | "cancelled" | "max_tokens" | "broken" | "missing" = "end_turn",
   storage?: { read(): string | null; write(value: string): void },
+  queueSafe = true,
 ) {
   const sent: string[] = [];
   let release!: () => void;
@@ -36,11 +37,17 @@ function fixture(
             null,
           );
         }
+        yield {
+          type: "prompt_accepted",
+          turnId: text,
+          handoffSettled: false,
+          queueSafe,
+        };
         if (text === "A") {
           await gate;
           if (outcome === "missing") return;
           if (outcome === "broken") throw new Error("broken stream");
-          yield { type: "completed", stopReason: outcome };
+          yield { type: "completed", stopReason: outcome, turnEndedSeq: 7 };
           return;
         }
         yield { type: "completed", stopReason: "end_turn" };
@@ -209,4 +216,66 @@ test("a paused queue keeps idle Enter behind the head and requires explicit reta
   state().resumeQueue("s", replacement, true);
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(sent, ["s:A", "s:B", "s:C"]);
+});
+
+for (const next of ["B", "busy", "unsupported"]) {
+  test("completion waits for acceptance: " + next, async () => {
+    const { state, done, release, enqueue, sent } = fixture(
+      "end_turn",
+      undefined,
+      next !== "unsupported",
+    );
+    assert.ok(enqueue(next));
+    let shown = 0;
+    state().completionReminder("s", "session:s:7", () => {
+      shown++;
+    });
+    assert.equal(shown, 0);
+    release();
+    await done;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(shown, next === "B" ? 0 : 1);
+    if (next === "B") {
+      state().completionReminder("s", "session:s:7", () => {
+        shown++;
+      });
+      assert.equal(shown, 0);
+      state().completionReminder("s", "session:s:9", () => {
+        shown++;
+      });
+      assert.equal(shown, 1);
+    }
+    if (next === "unsupported") {
+      assert.deepEqual(sent, ["s:A"]);
+      assert.ok(state().queues.s?.paused);
+    }
+  });
+}
+test("a confirmed switch must succeed before dispatch", async () => {
+  const { state, done, release, enqueue, sent } = fixture();
+  enqueue("B");
+  state().pauseQueue("s");
+  release();
+  await done;
+  let attempts = 0;
+  const target = {
+    identity: "other",
+    ready: () => true,
+    intent: {
+      model: "new",
+      applied: () => assert.fail(),
+      prepare: () => async () => {
+        attempts++;
+        throw new Error("refused");
+      },
+    },
+  };
+  state().resumeQueue("s", target);
+  assert.equal(attempts, 0);
+  state().resumeQueue("s", target, true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(attempts, 1);
+  assert.deepEqual(sent, ["s:A"]);
+  assert.ok(state().queues.s?.paused);
+  assert.equal(state().queues.s?.items[0]?.delivery, undefined);
 });
