@@ -1972,6 +1972,29 @@ fn provider_retry_waits_until_temporary_admission_is_released() {
     });
 }
 
+/// Even an already attached provider must confirm a restored queue's intended model.
+#[test]
+fn queued_model_mismatch_never_reaches_the_wire() {
+    run_case(async {
+        let mut fixture = Fixture::new().await;
+        fixture.add_session("queued");
+        let mut request = prompt("queued");
+        request.queued = true;
+        request.model = Some("unavailable".into());
+        let Err(error) = fixture.manager.prompt_session(request).await else {
+            panic!("unconfirmed model accepted")
+        };
+        assert_eq!(
+            error.public_error(),
+            &ora_contracts::PublicError::AgentModelDiscoveryFailed(
+                ora_contracts::EmptyErrorParams {}
+            )
+        );
+        assert!(fixture.frames.try_recv().is_err());
+        fixture.shutdown().await;
+    });
+}
+
 /// A queued message must reach the provider only once even if its reply stalls.
 #[test]
 fn queued_prompt_times_out_without_resending() {
