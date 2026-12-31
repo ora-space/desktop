@@ -451,6 +451,7 @@ impl WorkspaceApi {
             .map_err(map_diff_reader_error)?;
 
         Ok(GetWorkspaceStatusResponse {
+            workspace_prefix: snapshot.workspace_prefix,
             entries: snapshot
                 .entries
                 .into_iter()

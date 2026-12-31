@@ -435,6 +435,9 @@ export const publicErrorSchema = z.union([z.object({
         "code": z.literal("workspace_diff_commit_message_blank"),
         "params": emptyErrorParamsSchema
     }), z.object({
+        "code": z.literal("workspace_unstage_conflict"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
         "code": z.literal("workspace_diff_too_large"),
         "params": emptyErrorParamsSchema
     }), z.object({
@@ -995,6 +998,9 @@ export const contractErrorSchema = z.object({
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("workspace_diff_commit_message_blank"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("workspace_unstage_conflict"),
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("workspace_diff_too_large"),

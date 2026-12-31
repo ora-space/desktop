@@ -47,11 +47,14 @@ patch 在进入内存之前就有上限：过大的 patch 返回 `workspace_diff
 
 短时间的读取和写入持有共享的 worktree 使用租约，所以 diff 或推送进行期间提交的删除，不会把 checkout 从它们脚下删掉，见[任务与 worktree](tasks-and-worktrees.zh.md#删除与持久化的-git-清理)。
 
+取消暂存重命名时会恢复新旧两个路径的索引。如果操作会连带取消其他未选中文件的暂存，Gitlancer 会保留索引原状，客户端收到 `workspace_unstage_conflict`。
+
 ## 刷新
 
 `state/data/workspace-review.ts` 拥有 `refreshWorkspaceReview(queryClient, workspaceId)`。它让该 Workspace 的所有 diff 范围和暂存状态失效；活跃查询并发地重新拉取，不活跃的标记为过期，其他 Workspace 的缓存不受影响。
 
 - 暂存和提交在操作内部等待这次刷新，即使写入进行期间视图切换了，也仍然针对发起时的 Workspace。
+- 工作流运行时，可见的变更面板每两秒检查一次活跃查询，捕获未打开会话的节点编辑，并复用尚未完成的读取。
 - 手动刷新、prompt 完成后的清理，以及防抖后的 Agent 文件变化或回合结束事件都使用同一个接口；消费事件从不等待网络响应。
 - 每次刷新都会先取消更早的 diff 和状态请求（包括首次加载），再发起新请求，所以迟到的响应不会覆盖较新的快照。重叠的刷新在同一个 `QueryClient` 和 Workspace 上共享一次完成，直到最新一轮结束（包括重试和离线暂停）；被替代的轮次不能让这些等待者结束。
 - 刷新失败仍是查询错误，从不把一次成功的 Git 写入变成失败的变更；视图显示错误并提供重试。

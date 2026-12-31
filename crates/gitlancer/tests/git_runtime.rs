@@ -8,7 +8,7 @@ use gitlancer::git::branch::{
     BranchDeletionMode, CreateBranchRequest, DeleteBranchRequest, ListBranchesRequest,
     ResolveCurrentBranchRequest,
 };
-use gitlancer::git::commit::{AddRequest, CommitRequest};
+use gitlancer::git::commit::{AddRequest, CommitRequest, UnstageRequest};
 use gitlancer::git::diff::{DiffFile, DiffRequest, DiffScope};
 use gitlancer::git::repository::ListWorktreesRequest;
 use gitlancer::git::status::StatusRequest;
@@ -42,6 +42,206 @@ fn runtime_repository(scaffold: &TestScaffold) -> (Git<CliGitRunner>, gitlancer:
         .expect("discover repository");
 
     (git, repository)
+}
+
+#[test]
+fn unstage_protects_gitlinks_hidden_from_review_by_git_config() {
+    let scaffold = TestScaffold::new("unstage-hidden-gitlink").unwrap();
+    seed_repository(&scaffold);
+    let (git, repository) = runtime_repository(&scaffold);
+    let worktree = git
+        .find_worktree(FindWorktreeRequest {
+            repository: &repository,
+            candidate_path: scaffold.repo_path(),
+        })
+        .unwrap();
+    let head = scaffold.run_git(["rev-parse", "HEAD"]).unwrap();
+    scaffold.run_git(["mv", "README.md", "moved"]).unwrap();
+    scaffold
+        .run_git([
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{},README.md/submodule", head.trim()),
+        ])
+        .unwrap();
+    scaffold
+        .run_git(["config", "diff.ignoreSubmodules", "all"])
+        .unwrap();
+    let before = scaffold.run_git(["write-tree"]).unwrap();
+    assert!(matches!(
+        git.unstage(UnstageRequest {
+            worktree: &worktree,
+            paths: vec![worktree.resolve_repo_relative_path("moved").unwrap()],
+        }),
+        Err(GitlancerError::Domain(
+            gitlancer::DomainError::UnstageConflict(_)
+        ))
+    ));
+    assert_eq!(scaffold.run_git(["write-tree"]).unwrap(), before);
+}
+
+#[test]
+fn unstaging_a_new_child_preserves_the_staged_parent_deletion() {
+    let scaffold = TestScaffold::new("unstage-child").unwrap();
+    seed_repository(&scaffold);
+    let (git, repository) = runtime_repository(&scaffold);
+    let root = scaffold.repo_path();
+    let worktree = git
+        .find_worktree(FindWorktreeRequest {
+            repository: &repository,
+            candidate_path: root,
+        })
+        .unwrap();
+    scaffold.run_git(["rm", "README.md"]).unwrap();
+    scaffold
+        .write_file(root, "README.md/new", "different\n")
+        .unwrap();
+    scaffold.run_git(["add", "README.md/new"]).unwrap();
+    git.unstage(UnstageRequest {
+        worktree: &worktree,
+        paths: vec![
+            worktree
+                .resolve_repo_relative_path("README.md/new")
+                .unwrap(),
+        ],
+    })
+    .unwrap();
+    assert_eq!(
+        scaffold
+            .run_git(["diff", "--cached", "--name-status"])
+            .unwrap()
+            .trim(),
+        "D\tREADME.md"
+    );
+}
+
+/// A rename may cover its own destination, but never another staged blob.
+#[test]
+fn unstaging_rename_protects_partial_descendants_and_handles_nested_destinations() {
+    for nested in [true, false] {
+        let scaffold = TestScaffold::new("unstage-nested").unwrap();
+        seed_repository(&scaffold);
+        let (git, repository) = runtime_repository(&scaffold);
+        let root = scaffold.repo_path();
+        let worktree = git
+            .find_worktree(FindWorktreeRequest {
+                repository: &repository,
+                candidate_path: root,
+            })
+            .unwrap();
+        let dest = if nested { "README.md/a" } else { "moved" };
+        std::fs::remove_file(root.join("README.md")).unwrap();
+        std::fs::create_dir(root.join("README.md")).unwrap();
+        scaffold
+            .write_file(root, dest, "seed repository\n")
+            .unwrap();
+        if !nested {
+            scaffold
+                .write_file(root, "README.md/other", "index\n")
+                .unwrap();
+        }
+        scaffold.run_git(["add", "-A"]).unwrap();
+        if !nested {
+            scaffold
+                .write_file(root, "README.md/other", "working\n")
+                .unwrap();
+        }
+        let before = scaffold.run_git(["ls-files", "-s"]).unwrap();
+        let result = git.unstage(UnstageRequest {
+            worktree: &worktree,
+            paths: vec![worktree.resolve_repo_relative_path(dest).unwrap()],
+        });
+        if nested {
+            result.unwrap();
+            assert!(scaffold.run_git(["diff", "--cached"]).unwrap().is_empty());
+        } else {
+            assert!(matches!(
+                result,
+                Err(GitlancerError::Domain(
+                    gitlancer::DomainError::UnstageConflict(_)
+                ))
+            ));
+            assert_eq!(scaffold.run_git(["ls-files", "-s"]).unwrap(), before);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unstaging_rejects_lossy_rename_sources() {
+    use std::os::unix::ffi::OsStrExt;
+    let scaffold = TestScaffold::new("unstage-invalid").unwrap();
+    seed_repository(&scaffold);
+    let root = scaffold.repo_path();
+    let source = root.join(OsStr::from_bytes(b"bad\xff"));
+    std::fs::write(&source, "source\n").unwrap();
+    scaffold.run_git(["add", "-A"]).unwrap();
+    scaffold.run_git(["commit", "-m", "source"]).unwrap();
+    std::fs::rename(source, root.join("moved")).unwrap();
+    scaffold.write_file(root, "bad�", "unrelated\n").unwrap();
+    scaffold.run_git(["add", "-A"]).unwrap();
+    let (git, repository) = runtime_repository(&scaffold);
+    let worktree = git
+        .find_worktree(FindWorktreeRequest {
+            repository: &repository,
+            candidate_path: root,
+        })
+        .unwrap();
+    let before = scaffold.run_git(["write-tree"]).unwrap();
+    assert!(
+        git.unstage(UnstageRequest {
+            worktree: &worktree,
+            paths: vec![worktree.resolve_repo_relative_path("moved").unwrap()],
+        })
+        .is_err()
+    );
+    assert_eq!(scaffold.run_git(["write-tree"]).unwrap(), before);
+}
+
+/// One rename row owns both index paths, even when the name looks like a Git glob.
+#[test]
+fn unstaging_rename_keeps_unrelated_index_entries_and_worktree_content() {
+    let scaffold = TestScaffold::new("unstage-rename").expect("create scaffold");
+    seed_repository(&scaffold);
+    let (git, repository) = runtime_repository(&scaffold);
+    let worktree = git
+        .find_worktree(FindWorktreeRequest {
+            repository: &repository,
+            candidate_path: scaffold.repo_path(),
+        })
+        .expect("open worktree");
+    scaffold
+        .run_git(["mv", "README.md", "new [a].md"])
+        .expect("rename");
+    scaffold
+        .write_file(scaffold.repo_path(), "new a.md", "unrelated\n")
+        .expect("write unrelated file");
+    scaffold
+        .run_git(["add", "new a.md"])
+        .expect("stage unrelated file");
+    git.unstage(UnstageRequest {
+        worktree: &worktree,
+        paths: vec![
+            worktree
+                .resolve_repo_relative_path("new [a].md")
+                .expect("path"),
+        ],
+    })
+    .expect("unstage rename");
+    assert_eq!(
+        scaffold
+            .run_git(["diff", "--cached", "--name-status"])
+            .expect("read index")
+            .trim(),
+        "A\tnew a.md"
+    );
+    assert_eq!(
+        std::fs::read_to_string(scaffold.repo_path().join("new [a].md"))
+            .expect("read renamed file")
+            .trim(),
+        "seed repository"
+    );
 }
 
 /// Verifies the production Git runner returns the attached branch name from the real ref database.

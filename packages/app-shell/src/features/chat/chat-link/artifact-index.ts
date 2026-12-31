@@ -1,5 +1,5 @@
 import type { ChatToolCall, ChatTurn } from "@ora/chat";
-import { displayPath } from "../turn-diff-files";
+import { displayPath, rawEditDiff } from "../turn-diff-files";
 import {
   comparablePath,
   isAbsoluteWorkspacePath,
@@ -57,24 +57,6 @@ function stringField(
     if (typeof field === "string") return field;
   }
   return null;
-}
-
-/**
- * Path-only fallback matching collectTurnDiffFiles: edit tools that wrote content
- * but never received an ACP diff still count as edited artifacts.
- */
-function fallbackEditPath(tool: ChatToolCall): string | null {
-  if (tool.toolKind !== "edit" || !isRecord(tool.rawInput)) return null;
-  const newText = stringField(tool.rawInput, [
-    "content",
-    "newText",
-    "new_text",
-  ]);
-  if (newText === null) return null;
-  return (
-    tool.locations.at(-1)?.path ??
-    stringField(tool.rawInput, ["filePath", "file_path", "path"])
-  );
 }
 
 /** Extracts candidate read/reference paths from tool inputs when ACP emitted no locations. */
@@ -211,7 +193,7 @@ export function collectTurnArtifactPaths(
       edited.set(comparablePath(path, matchCase), path);
     }
     if (!receivedProtocolDiff) {
-      const fallback = fallbackEditPath(item);
+      const fallback = rawEditDiff(item)?.path ?? null;
       if (fallback !== null) {
         const path = storedArtifactPath(fallback);
         edited.set(comparablePath(path, matchCase), path);
