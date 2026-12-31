@@ -259,6 +259,12 @@ impl World {
         Ok(())
     }
 
+    /// Changes Ora's database behind its back.
+    pub fn alter_database(&self, statement: &str) -> TestResult {
+        let database = rusqlite::Connection::open(self.root.path().join(&self.database))?;
+        Ok(database.execute_batch(statement)?)
+    }
+
     fn show(&self, state: ConnectionState) {
         self.status.send_replace(ConnectionStatus {
             state,

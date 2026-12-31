@@ -4,7 +4,7 @@ use ora_domain::{
 };
 use pretty_assertions::assert_eq;
 
-use super::SqliteRemoteOperationRepository;
+use super::{RemoteOperationFindings, RemoteRecordSetback, SqliteRemoteOperationRepository};
 use crate::test_clock::TestClock;
 use crate::{DatabaseBootstrapper, DatabaseLocation, default_migration_catalog};
 
@@ -135,6 +135,61 @@ fn changes_together_or_not_at_all() {
     );
 }
 
+/// Whichever part of a check cannot be stored, none of it is.
+#[test]
+fn stores_a_check_completely_or_not_at_all() {
+    for failing in [
+        "INSERT ON remote_operations WHEN NEW.id = 'found 2'",
+        "UPDATE ON remote_operations WHEN NEW.id = 'known 2' AND NEW.phase = 'finished'",
+        "UPDATE ON remote_operations
+         WHEN OLD.registered_epoch IS NOT NULL AND NEW.registered_epoch IS NULL",
+        "",
+    ] {
+        let repository = repository();
+        let known = ["known 1", "known 2"].map(|id| RemoteOperation {
+            registration: registration(1, 1),
+            ..operation(id)
+        });
+        for operation in &known {
+            repository.insert(operation).expect("insert");
+        }
+        if !failing.is_empty() {
+            let trigger = format!(
+                "CREATE TRIGGER failing BEFORE {failing}
+                 BEGIN SELECT RAISE(ABORT, 'injected'); END"
+            );
+            repository
+                .pool
+                .with_connection(|connection| Ok(connection.execute_batch(&trigger)?))
+                .expect("trigger");
+        }
+        let found = ["found 1", "found 2"].map(operation);
+        let findings = RemoteOperationFindings {
+            settled: found.iter().chain(&known).map(|it| it.id.clone()).collect(),
+            found: found.into(),
+            setback: Some(RemoteRecordSetback {
+                connection_id: RemoteConnectionId::new("c1"),
+                record_id: "r1".to_owned(),
+                except: Vec::new(),
+            }),
+        };
+        let result = repository.settle(&findings, 2, settle);
+        let stored = repository
+            .of_session(&SessionId::new("s1"))
+            .expect("session");
+        if failing.is_empty() {
+            assert_eq!(result.expect("settle").len(), 4);
+            assert_eq!(stored.len(), 4);
+            let is_settled =
+                |it: &RemoteOperation| it.finished_at.is_some() && it.registration.is_none();
+            assert!(stored.iter().all(is_settled), "{stored:?}");
+        } else {
+            assert!(result.is_err(), "{failing}");
+            assert_eq!(stored, known, "{failing}");
+        }
+    }
+}
+
 #[test]
 fn finds_what_is_still_open() {
     let repository = repository();
@@ -224,9 +279,16 @@ fn finds_the_operation_the_server_registered_last() {
     assert_eq!(last("r4").as_deref(), Some("sent last"));
 
     let connection = RemoteConnectionId::new("c1");
-    repository
-        .forget_registrations(&connection, "r1", &[RemoteOperationId::new("old")])
-        .expect("forget");
+    let findings = RemoteOperationFindings {
+        found: Vec::new(),
+        settled: Vec::new(),
+        setback: Some(RemoteRecordSetback {
+            connection_id: connection,
+            record_id: "r1".to_owned(),
+            except: vec![RemoteOperationId::new("old")],
+        }),
+    };
+    repository.settle(&findings, 2, |_| {}).expect("settle");
     assert_eq!(last("r1").as_deref(), Some("old"));
     assert_eq!(last("r2").as_deref(), Some("other"));
 }

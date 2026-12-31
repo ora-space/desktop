@@ -636,6 +636,41 @@ async fn follows_a_takeover() -> TestResult {
     Ok(())
 }
 
+/// Ora cannot store what the check found out. Nobody hears of any of it until all of it is stored.
+#[tokio::test(flavor = "multi_thread")]
+async fn announces_only_what_is_stored() -> TestResult {
+    let mut world = World::connected().await?;
+    let command = world.run("sleep 60", CommandMode::Background).await?;
+    world
+        .until(&command.id, |now| now.state == OperationState::Started)
+        .await?;
+    world.forget_everything().await?;
+    world.alter_database(
+        "CREATE TRIGGER full BEFORE UPDATE ON remote_operations
+         BEGIN SELECT RAISE(ABORT, 'injected'); END",
+    )?;
+    let mut events = world.operations.subscribe();
+    world.log_in(&[]).await?;
+    let event = tokio::time::timeout(PATIENCE, events.recv()).await??;
+    assert!(
+        matches!(&event, OperationEvent::CheckFailed { problem, .. } if problem.contains("injected")),
+        "{event:?}"
+    );
+    assert_eq!(world.stored.open(&connection())?, []);
+
+    world.alter_database("DROP TRIGGER full")?;
+    let mut changed = Vec::new();
+    loop {
+        match tokio::time::timeout(PATIENCE, events.recv()).await?? {
+            OperationEvent::Changed { operation, .. } => changed.push(operation),
+            OperationEvent::Checked { .. } => break,
+            OperationEvent::CheckFailed { .. } => {}
+        }
+    }
+    assert_eq!(changed, [command.id]);
+    Ok(())
+}
+
 /// Ora's own data is older than the server's record.
 #[tokio::test(flavor = "multi_thread")]
 async fn adopts_operations_it_has_no_record_of() -> TestResult {

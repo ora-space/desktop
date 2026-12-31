@@ -2,7 +2,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ora_db::{DatabaseError, SqliteRemoteOperationRepository};
+use ora_db::{DatabaseError, RemoteOperationFindings, SqliteRemoteOperationRepository};
 use ora_domain::{RemoteConnectionId, RemoteOperation, RemoteOperationId, SessionId};
 use ora_remote_protocol::OperationId;
 use thiserror::Error;
@@ -60,6 +60,19 @@ impl Log {
         self.run(move |repository| repository.insert(&row)).await?;
         self.announce(std::slice::from_ref(&operation));
         Ok(operation)
+    }
+
+    /// Stores everything a check found, or nothing, and announces it afterwards.
+    pub(crate) async fn settle(
+        &self,
+        findings: RemoteOperationFindings,
+        change: impl FnMut(&mut RemoteOperation) + Send + 'static,
+    ) -> Result<(), StorageError> {
+        let rows = self
+            .run(move |repository| repository.settle(&findings, now(), change))
+            .await?;
+        self.announce_changes(&rows);
+        Ok(())
     }
 
     pub(crate) async fn find(&self, id: &OperationId) -> Result<Option<Operation>, StorageError> {
@@ -124,17 +137,6 @@ impl Log {
             .await
     }
 
-    /// See [`SqliteRemoteOperationRepository::forget_registrations`].
-    pub(crate) async fn forget_registrations(
-        &self,
-        connection: RemoteConnectionId,
-        record: String,
-        except: Vec<RemoteOperationId>,
-    ) -> Result<(), StorageError> {
-        self.run(move |repository| repository.forget_registrations(&connection, &record, &except))
-            .await
-    }
-
     /// Unknown outcomes of a session that its agent has not been told about.
     pub(crate) async fn untold_unknown(
         &self,
@@ -172,7 +174,12 @@ impl Log {
         let rows = self
             .run(move |repository| repository.update(&ids, now(), change))
             .await?;
-        for row in &rows {
+        self.announce_changes(&rows);
+        Ok(rows)
+    }
+
+    fn announce_changes(&self, rows: &[RemoteOperation]) {
+        for row in rows {
             if let Ok(operation) = OperationId::new(row.id.as_ref()) {
                 let _ = self.events.send(OperationEvent::Changed {
                     session: row.session_id.clone(),
@@ -180,7 +187,6 @@ impl Log {
                 });
             }
         }
-        Ok(rows)
     }
 
     fn announce(&self, operations: &[Operation]) {

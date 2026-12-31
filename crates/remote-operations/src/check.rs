@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 
+use ora_db::{RemoteOperationFindings, RemoteRecordSetback};
 use ora_domain::{
     RemoteConnectionId, RemoteOperation, RemoteOperationId, RemoteOperationKind,
     RemoteOperationPhase,
@@ -82,6 +83,7 @@ impl RemoteOperations {
         }
         // What the server lists may be closed here already, or unknown after Ora's own data was
         // restored from a backup.
+        let mut found = Vec::new();
         for (id, answer) in &answers {
             if rows.contains_key(id) {
                 continue;
@@ -90,7 +92,7 @@ impl RemoteOperations {
                 (Some(row), _) => row,
                 (None, Answer::Found(report)) => {
                     let row = unowned(connection, &record, report);
-                    log.insert(row.clone()).await?;
+                    found.push(row.clone());
                     row
                 }
                 // Nobody can say what it was.
@@ -126,24 +128,29 @@ impl RemoteOperations {
                     .is_none_or(|answer| rules::agrees(row, answer))
         });
         let is_intact = others.is_empty();
-        let fitting = fitting.into_iter().map(|row| row.id.clone()).collect();
-        if !is_intact {
+        let setback = (!is_intact).then(|| {
             ora_warn!(connection_id = %connection, "the server's record of operations went back to an older state");
-        }
-        let (ids, current, at) = (rows.into_keys().collect(), record.clone(), now());
-        log.update(ids, move |row| {
+            // What is missing or older than it was has served as evidence once this is stored. From
+            // then on the record is complete again.
+            RemoteRecordSetback {
+                connection_id: connection.clone(),
+                record_id: record.clone(),
+                except: fitting.into_iter().map(|row| row.id.clone()).collect(),
+            }
+        });
+        let findings = RemoteOperationFindings {
+            found,
+            settled: rows.into_keys().collect(),
+            setback,
+        };
+        let at = now();
+        log.settle(findings, move |row| {
             if let Some(answer) = answers.get(&row.id) {
-                let is_proof = is_intact && row.record_id == current;
+                let is_proof = is_intact && row.record_id == record;
                 rules::settle(row, answer, is_proof, at);
             }
         })
         .await?;
-        if !is_intact {
-            // What is missing or older than it was has served as evidence now. From here on the
-            // record is complete again.
-            log.forget_registrations(connection.clone(), record, fitting)
-                .await?;
-        }
         let unknown = log.untold_unknown_on(connection.clone()).await?;
         Ok(unknown.into_iter().map(|operation| operation.id).collect())
     }

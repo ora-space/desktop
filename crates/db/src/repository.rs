@@ -47,7 +47,9 @@ pub use pack_installation::{
 };
 pub use project::SqliteProjectRepository;
 pub use remote_connection::{DeleteRemoteConnection, SqliteRemoteConnectionRepository};
-pub use remote_operation::SqliteRemoteOperationRepository;
+pub use remote_operation::{
+    RemoteOperationFindings, RemoteRecordSetback, SqliteRemoteOperationRepository,
+};
 pub use scheduled_run::SqliteScheduledRunRepository;
 pub use scheduled_task::SqliteScheduledTaskRepository;
 pub use session::SqliteSessionRepository;
