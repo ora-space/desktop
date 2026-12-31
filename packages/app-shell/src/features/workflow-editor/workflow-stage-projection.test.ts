@@ -5,6 +5,19 @@ import {
 } from "./workflow-stage-projection";
 
 describe("projectStageScope", () => {
+  it("keeps a ten-node A/B/A chain in three contiguous segments", () => {
+    const ids = "a1 a2 a3 a4 b1 b2 b3 a5 a6 a7".split(" ");
+    const edges = ids.slice(1).map((target, i) => ({ source: ids[i], target }));
+    const stages = new Map(ids.map((id) => [id, id[0]]));
+    const view = projectStageScope([...ids].reverse(), edges, stages)!;
+    expect(view.links.map((l) => [l.source.members, l.target.members])).toEqual(
+      [
+        [ids.slice(0, 4), ids.slice(4, 7)],
+        [ids.slice(4, 7), ids.slice(7)],
+      ],
+    );
+    expect(view.segments).toHaveLength(3);
+  });
   it.each([
     [["a1:b", "b:a2", "a1:a2"], 3],
     [["a1:a2", "b1:b2", "a1:b2", "b1:a2"], 4],
@@ -74,7 +87,7 @@ describe("projectStageScope", () => {
         stages,
       )!;
       const remaining = new Set(segments);
-      for (const _ of segments) {
+      while (remaining.size) {
         const root = [...remaining].find(
           (s) => !links.some((e) => e.target === s && remaining.has(e.source)),
         );

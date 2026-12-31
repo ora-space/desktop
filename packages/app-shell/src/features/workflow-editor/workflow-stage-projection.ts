@@ -68,12 +68,47 @@ export function projectStageScope<E extends ScopeEdge>(
 
   const initial = groupEdges(owners, edges);
   if (!initial) return null;
-  // Splitting every member of each cyclic group eliminates all artificial
-  // cycles: any remaining cycle would already exist in the input DAG.
-  for (const group of groups.values()) {
-    if (group.members.length < 2 || !returnsTo(group, initial)) continue;
-    for (const id of group.members) {
-      owners.set(id, { stageId: group.stageId, members: [id] });
+  const cyclic = [...groups.values()].filter(
+    (g) => g.members.length > 1 && returnsTo(g, initial),
+  );
+  if (cyclic.length) {
+    // Levels count stage boundaries, not nodes. Parallel paths take the
+    // maximum so a join can never precede one of its inputs.
+    const levels = new Map(ids.map((id) => [id, 0]));
+    const incoming = new Map(ids.map((id) => [id, 0]));
+    const next = new Map<string, string[]>();
+    for (const { source, target } of edges) {
+      const targets = next.get(source) ?? [];
+      targets.push(target);
+      next.set(source, targets);
+      incoming.set(target, incoming.get(target)! + 1);
+    }
+    const ready = ids.filter((id) => !incoming.get(id));
+    for (const source of ready) {
+      for (const target of next.get(source) ?? []) {
+        const step = owners.get(source) === owners.get(target) ? 0 : 1;
+        levels.set(
+          target,
+          Math.max(levels.get(target)!, levels.get(source)! + step),
+        );
+        const left = incoming.get(target)! - 1;
+        incoming.set(target, left);
+        if (!left) ready.push(target);
+      }
+    }
+    if (ready.length !== ids.length) return null;
+    for (const group of cyclic) {
+      const parts = new Map<number, Segment>();
+      for (const id of group.members) {
+        const level = levels.get(id)!;
+        const part: Segment = parts.get(level) ?? {
+          stageId: group.stageId,
+          members: [],
+        };
+        part.members.push(id);
+        parts.set(level, part);
+        owners.set(id, part);
+      }
     }
   }
   const outgoing = groupEdges(owners, edges);
