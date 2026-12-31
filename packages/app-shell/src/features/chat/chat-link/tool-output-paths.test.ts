@@ -39,6 +39,39 @@ describe("extractArtifactDirectoriesFromText", () => {
     ).toEqual([".git", "docs"]);
   });
 
+  it("coalesces repeated search hits without dropping similarly named files", () => {
+    const text = [
+      "src/a.ts:1:first",
+      "src/a.ts:2:4:second",
+      "src/a.ts:2:generated.js:3:4:match",
+      "src/a.ts.map:3:third",
+      "other/a.ts:4:fourth",
+      "src/a.ts:5:fifth",
+    ].join("\n");
+    expect(
+      collectToolOutputArtifacts({
+        kind: "toolCall",
+        id: "search",
+        title: "rg",
+        toolKind: "execute",
+        status: "completed",
+        createdAt: 1,
+        updatedAt: 2,
+        locations: [],
+        content: [{ type: "content", content: { type: "text", text } }],
+      }),
+    ).toEqual({
+      files: [
+        "src/a.ts",
+        "src/a.ts:2:generated.js",
+        "src/a.ts.map",
+        "other/a.ts",
+      ],
+      directories: [],
+      unknown: [],
+    });
+  });
+
   it("keeps bare listing entries unresolved instead of guessing their type", () => {
     const output = ".git\n.github\ncli\ndocs\nLICENSE\nAGENTS.md\npackage.json";
     const tool: ChatToolCall = {
