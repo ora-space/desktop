@@ -226,6 +226,41 @@ async fn does_not_lend_what_was_read_to_an_earlier_context() -> TestResult {
     Ok(())
 }
 
+/// The link leads to the file that was read when Ora looks, and to an equal one right after.
+#[tokio::test(flavor = "multi_thread")]
+async fn does_not_change_an_equal_file_that_was_not_read() -> TestResult {
+    for is_edit in [true, false] {
+        let mut world = World::new()?;
+        let looked_up = world.log_in_pausing("paths-looked-up").await?;
+        let project = world.project()?;
+        let link = project.join("link");
+        for name in ["read", "other"] {
+            std::fs::write(project.join(name), THREE_LINES)?;
+        }
+        std::os::unix::fs::symlink("read", &link)?;
+        read_all(&world, &session(), "link").await?;
+        let edit = replace(&world, "link", "one", "1")?;
+        let overwrite = world.new_file("link", "new\n")?;
+        let operations = world.operations.clone();
+        let asked = tokio::spawn(async move {
+            if is_edit {
+                operations.edit(&owner(), edit).await
+            } else {
+                operations.write(&owner(), overwrite).await
+            }
+        });
+        appears(&looked_up).await?;
+        std::fs::remove_file(&link)?;
+        std::os::unix::fs::symlink("other", &link)?;
+        std::fs::remove_file(&looked_up)?;
+        finds_a_change(&world, asked.await?).await?;
+        for name in ["read", "other"] {
+            assert_eq!(std::fs::read_to_string(project.join(name))?, THREE_LINES);
+        }
+    }
+    Ok(())
+}
+
 /// A change whose result only a later login finds is followed like any other.
 #[tokio::test(flavor = "multi_thread")]
 async fn follows_a_change_across_a_login() -> TestResult {

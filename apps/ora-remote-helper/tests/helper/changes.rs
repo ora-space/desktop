@@ -19,6 +19,7 @@ pub fn edit(id: &str, path: &Path, project: &Path, texts: (&str, &str)) -> TestR
         path: remote(path)?,
         project: remote(project)?,
         expected: Sha256Digest::of(&fs::read(path)?),
+        expected_path: None,
         old_text: texts.0.to_owned(),
         new_text: texts.1.to_owned(),
     })
@@ -30,6 +31,7 @@ pub fn create(id: &str, path: &Path, project: &Path, content: &str) -> TestResul
         path: remote(path)?,
         project: remote(project)?,
         expected: ExpectedContent::Absent,
+        expected_path: None,
         content: content.to_owned(),
     })
 }
@@ -330,5 +332,84 @@ fn a_foreign_change_during_the_operation_is_kept() -> TestResult {
     assert_eq!(outcome(report)?, Err(ErrorCode::AlreadyExists));
     assert_eq!(fs::read_to_string(&created)?, "foreign");
     assert_eq!(names(&project)?, ["created", "edited"]);
+    Ok(())
+}
+
+/// Lets a link lead somewhere else.
+fn redirect(link: &Path, target: &str) -> TestResult {
+    fs::remove_file(link)?;
+    Ok(symlink(target, link)?)
+}
+
+/// Two files with the same content are still two files, and only one of them was read.
+#[test]
+fn a_link_to_a_file_with_the_same_content_is_not_followed() -> TestResult {
+    let account = Account::new()?;
+    let project = account.project()?;
+    let (read, other, link) = (project.join("a"), project.join("b"), project.join("link"));
+    fs::write(&read, "same\n")?;
+    fs::write(&other, "same\n")?;
+    symlink("a", &link)?;
+    let changes = |suffix: &str| -> TestResult<(EditFile, WriteFile)> {
+        let expected_path = Some(remote(&read)?);
+        Ok((
+            EditFile {
+                expected_path: expected_path.clone(),
+                ..edit(&format!("edit-{suffix}"), &link, &project, ("same", "new"))?
+            },
+            WriteFile {
+                expected: ExpectedContent::Digest(Sha256Digest::of(b"same\n")),
+                expected_path,
+                ..create(&format!("write-{suffix}"), &link, &project, "new\n")?
+            },
+        ))
+    };
+
+    // Before the change is prepared.
+    let helper = account.connect()?;
+    redirect(&link, "b")?;
+    let (edited, written) = changes("before")?;
+    for report in [helper.call(&edited)?, helper.call(&written)?] {
+        assert_eq!(outcome(report)?, Err(ErrorCode::FileChanged));
+    }
+    drop(helper);
+
+    // After the new content was written next to the file, before it is put in place.
+    let marker = account.outside("staged");
+    let fault = format!("change-staged:pause:{}", marker.display());
+    let helper = account.connect_with(&[("ORA_REMOTE_HELPER_FAULT", &fault)])?;
+    let (edited, written) = changes("between")?;
+    for is_edit in [true, false] {
+        redirect(&link, "a")?;
+        let id = if is_edit {
+            helper.send(&edited)?
+        } else {
+            helper.send(&written)?
+        };
+        eventually("the new content to be staged", || marker.exists())?;
+        redirect(&link, "b")?;
+        fs::remove_file(&marker)?;
+        let report = if is_edit {
+            helper.reply::<EditFile>(id)??
+        } else {
+            helper.reply::<WriteFile>(id)??
+        };
+        assert_eq!(outcome(report)?, Err(ErrorCode::FileChanged));
+    }
+    drop(helper);
+    for file in [&read, &other] {
+        assert_eq!(fs::read_to_string(file)?, "same\n");
+    }
+    assert_eq!(names(&project)?, ["a", "b", "link"]);
+
+    // An Ora that does not name the file gets what it always got, and a file is found by any path.
+    let helper = account.connect()?;
+    let unnamed = edit("unnamed", &link, &project, ("same", "new"))?;
+    let receipt = outcome(helper.call(&unnamed)?)?;
+    assert_eq!(receipt.map(|it| it.real_path), Ok(remote(&other)?));
+    redirect(&link, "a")?;
+    let (edited, _) = changes("after")?;
+    let receipt = outcome(helper.call(&edited)?)?;
+    assert_eq!(receipt.map(|it| it.real_path), Ok(remote(&read)?));
     Ok(())
 }

@@ -59,8 +59,8 @@ depends on the file system.
 - Only UTF-8 text is read and changed. Files up to 10 MiB carry a digest of the whole file; larger
   ones can be read in slices but not changed.
 - A change writes the complete new content to a temporary file in the same file system, takes the
-  connection's `lock`, compares the file with the digest the change was based on once more, and
-  renames. A new file is created without replacing one that appeared meanwhile.
+  connection's `lock`, compares the file with the digest the change was based on once more, checks
+  that the path still leads to the file that was read, and renames. A new file is created without replacing one that appeared meanwhile.
 - Owner, group, permissions and extended attributes are kept as far as the account may set them.
   Other hard links to a replaced file keep the old content.
 - Another program can still act between the last comparison and the rename. The lock only binds

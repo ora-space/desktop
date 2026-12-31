@@ -72,7 +72,7 @@ impl RemoteOperations {
     pub async fn edit(&self, owner: &Owner, request: EditRequest) -> Result<Operation, Refusal> {
         let context = lock(&self.0.reads).context(&owner.session);
         let link = self.admit(owner).await?;
-        let expected = self
+        let (real_path, expected) = self
             .read_before(&link, &owner.session, context, &request.path)
             .await?;
         let replaced = expected.clone();
@@ -88,6 +88,7 @@ impl RemoteOperations {
             path: request.path,
             project: request.project,
             expected,
+            expected_path: Some(real_path),
             old_text: request.old_text,
             new_text: request.new_text,
         })
@@ -98,7 +99,7 @@ impl RemoteOperations {
     pub async fn write(&self, owner: &Owner, request: WriteRequest) -> Result<Operation, Refusal> {
         let context = lock(&self.0.reads).context(&owner.session);
         let link = self.admit(owner).await?;
-        let expected = self
+        let (real_path, expected) = self
             .read_completely_before(&link, &owner.session, context, &request.path)
             .await?;
         let draft = Draft {
@@ -113,6 +114,7 @@ impl RemoteOperations {
             path: request.path,
             project: request.project,
             expected,
+            expected_path: real_path,
             content: request.content,
         })
         .await
