@@ -604,12 +604,7 @@ export function Composer({
   // never attach to it even when the agent dropped out mid-turn.
   const sendBlocked = !isResponding && sendDisabledHint !== undefined;
   const canQueue =
-    isResponding &&
-    onQueue &&
-    !disabled &&
-    hasText &&
-    !readingImages &&
-    !sendDisabledHint;
+    onQueue && !disabled && hasText && !readingImages && !sendDisabledHint;
   const canSend =
     (hasText || attachments.length > 0 || documents.length > 0) &&
     !expired &&
@@ -674,7 +669,7 @@ export function Composer({
   }
 
   const submit = () => {
-    if (isResponding && onQueue) {
+    if (onQueue) {
       if (!hasText && !attachments.length && !documents.length) return;
       const text = editorRef.current?.getText().trim() ?? "";
       if (
@@ -1641,7 +1636,7 @@ export function Composer({
                 />
               </>
             )}
-            {isResponding && onQueue && (
+            {onQueue && (
               <Button
                 type="button"
                 size="sm"
@@ -1653,69 +1648,71 @@ export function Composer({
                 {t("chat.queue")}
               </Button>
             )}
-            <Tooltip
-              // Controlled so the refusal can pin it open. `onOpenChange` is
-              // required for the `open` prop to take effect: without it Base UI
-              // keeps running on its internal hover/focus state and ignores it.
-              open={sendBlocked && (sendHintEngaged || sendHintPinned)}
-              onOpenChange={(nextOpen) => {
-                if (nextOpen) setSendHintEngaged(true);
-                else if (!sendHintPinned) setSendHintEngaged(false);
-              }}
-            >
-              <TooltipTrigger
-                render={
-                  <Button
-                    size="icon"
-                    onMouseEnter={() => setSendHintEngaged(true)}
-                    onMouseLeave={() => setSendHintEngaged(false)}
-                    onFocus={() => setSendHintEngaged(true)}
-                    onBlur={() => setSendHintEngaged(false)}
-                    // A live turn always stops on click, whether it is still starting up
-                    // (spinner) or already streaming (stop icon); only idle sends.
-                    aria-label={
-                      isResponding
-                        ? isStreaming
-                          ? t("common.stop")
-                          : t("chat.starting")
-                        : t("chat.send")
-                    }
-                    // The gate dims the control instead of disabling it so it
-                    // stays tabbable: focus is the only way a keyboard user can
-                    // ask why the send refuses, and the tooltip opens on
-                    // keyboard focus. submit's canSend guard absorbs activation,
-                    // so the enabled control is still inert while gated.
-                    aria-disabled={sendBlocked || undefined}
-                    disabled={
-                      isResponding
-                        ? onStop === undefined
-                        : !sendBlocked && !canSend
-                    }
-                    onClick={isResponding ? onStop : submit}
-                    className={cn(
-                      "size-8 rounded-full bg-foreground text-background shadow-sm transition-[background-color,color,box-shadow] duration-200 hover:bg-foreground/85 hover:shadow-md disabled:bg-muted disabled:text-muted-foreground disabled:shadow-none",
-                      sendBlocked &&
-                        "bg-muted text-muted-foreground shadow-none hover:bg-muted hover:shadow-none",
-                    )}
-                  >
-                    {isResponding ? (
-                      isStreaming ? (
-                        <IconPlayerStop className="size-[18px]" />
+            {(!onQueue || isResponding) && (
+              <Tooltip
+                // Controlled so the refusal can pin it open. `onOpenChange` is
+                // required for the `open` prop to take effect: without it Base UI
+                // keeps running on its internal hover/focus state and ignores it.
+                open={sendBlocked && (sendHintEngaged || sendHintPinned)}
+                onOpenChange={(nextOpen) => {
+                  if (nextOpen) setSendHintEngaged(true);
+                  else if (!sendHintPinned) setSendHintEngaged(false);
+                }}
+              >
+                <TooltipTrigger
+                  render={
+                    <Button
+                      size="icon"
+                      onMouseEnter={() => setSendHintEngaged(true)}
+                      onMouseLeave={() => setSendHintEngaged(false)}
+                      onFocus={() => setSendHintEngaged(true)}
+                      onBlur={() => setSendHintEngaged(false)}
+                      // A live turn always stops on click, whether it is still starting up
+                      // (spinner) or already streaming (stop icon); only idle sends.
+                      aria-label={
+                        isResponding
+                          ? isStreaming
+                            ? t("common.stop")
+                            : t("chat.starting")
+                          : t("chat.send")
+                      }
+                      // The gate dims the control instead of disabling it so it
+                      // stays tabbable: focus is the only way a keyboard user can
+                      // ask why the send refuses, and the tooltip opens on
+                      // keyboard focus. submit's canSend guard absorbs activation,
+                      // so the enabled control is still inert while gated.
+                      aria-disabled={sendBlocked || undefined}
+                      disabled={
+                        isResponding
+                          ? onStop === undefined
+                          : !sendBlocked && !canSend
+                      }
+                      onClick={isResponding ? onStop : submit}
+                      className={cn(
+                        "size-8 rounded-full bg-foreground text-background shadow-sm transition-[background-color,color,box-shadow] duration-200 hover:bg-foreground/85 hover:shadow-md disabled:bg-muted disabled:text-muted-foreground disabled:shadow-none",
+                        sendBlocked &&
+                          "bg-muted text-muted-foreground shadow-none hover:bg-muted hover:shadow-none",
+                      )}
+                    >
+                      {isResponding ? (
+                        isStreaming ? (
+                          <IconPlayerStop className="size-[18px]" />
+                        ) : (
+                          <IconLoader2 className="size-[18px] animate-spin" />
+                        )
                       ) : (
-                        <IconLoader2 className="size-[18px] animate-spin" />
-                      )
-                    ) : (
-                      <IconArrowUp className="size-[18px]" />
-                    )}
-                  </Button>
-                }
-              />
-              {sendBlocked && (
-                <TooltipContent side="top" sideOffset={8}>
-                  {sendDisabledHint}
-                </TooltipContent>
-              )}
-            </Tooltip>
+                        <IconArrowUp className="size-[18px]" />
+                      )}
+                    </Button>
+                  }
+                />
+                {sendBlocked && (
+                  <TooltipContent side="top" sideOffset={8}>
+                    {sendDisabledHint}
+                  </TooltipContent>
+                )}
+              </Tooltip>
+            )}
           </div>
         </div>
       </div>

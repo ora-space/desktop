@@ -195,3 +195,18 @@ for (const text of ["busy", "accepted"]) {
     },
   );
 }
+
+test("a paused queue keeps idle Enter behind the head and requires explicit retargeting", async () => {
+  const { state, enqueue, release, done, sent } = fixture();
+  enqueue("B");
+  state().pauseQueue("s");
+  release();
+  await done;
+  assert.equal(enqueue("C"), true);
+  const replacement = { identity: "replacement", ready: () => true };
+  state().resumeQueue("s", replacement);
+  assert.deepEqual(sent, ["s:A"]);
+  state().resumeQueue("s", replacement, true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(sent, ["s:A", "s:B", "s:C"]);
+});

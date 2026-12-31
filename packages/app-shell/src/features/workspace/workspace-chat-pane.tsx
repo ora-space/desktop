@@ -164,6 +164,10 @@ export function WorkspaceChatPane({
     sessionId === null ? undefined : state.conversations[sessionId],
   );
   const queryClient = useQueryClient();
+  const paused = useStore(
+    chatStore,
+    (state) => sessionId !== null && state.queues[sessionId]?.paused === true,
+  );
   const queueTarget =
     session && session.id === sessionId
       ? (() => {
@@ -394,7 +398,10 @@ export function WorkspaceChatPane({
         // restore unsent text when the surface never left the draft.
         queueTarget={queueTarget}
         onQueue={
-          queueTarget && sessionId && !conversation?.isLoading
+          queueTarget &&
+          sessionId &&
+          (isResponding || paused) &&
+          !conversation?.isLoading
             ? (text) =>
                 chatStore.getState().enqueue(sessionId, text, queueTarget)
             : undefined

@@ -36,7 +36,7 @@ export interface FollowUpState {
   editQueued(session: string, id: string, text: string): boolean;
   removeQueued(session: string, id: string): void;
   pauseQueue(session: string): void;
-  resumeQueue(session: string, target: QueueTarget): void;
+  resumeQueue(session: string, target: QueueTarget, confirmed?: boolean): void;
 }
 
 function valid(text: string) {
@@ -221,8 +221,8 @@ export function createFollowUps(
       const text = raw.trim();
       const queue = get().queues[key];
       if (
-        !busy(key) ||
-        !get().conversations[key]?.isResponding ||
+        (!queue?.paused &&
+          (!busy(key) || !get().conversations[key]?.isResponding)) ||
         get().conversations[key]?.isLoading ||
         !valid(text) ||
         (queue?.items.length ?? 0) >= 20 ||
@@ -289,18 +289,27 @@ export function createFollowUps(
         });
     },
     pauseQueue: pause,
-    resumeQueue(key, target) {
+    resumeQueue(key, target, confirmed = false) {
       const queue = get().queues[key];
       if (
         !queue?.paused ||
         queue.edit ||
         get().conversations[key]?.isLoading ||
         queue.items.some((item) => item.delivery === "unknown") ||
-        queue.identity !== target.identity ||
+        (!confirmed &&
+          (queue.identity !== target.identity || queue.model !== model(key))) ||
         !target.ready()
       )
         return;
-      if (save(key, { ...queue, paused: false, model: model(key), target }))
+      if (
+        save(key, {
+          ...queue,
+          paused: false,
+          identity: target.identity,
+          model: model(key),
+          target,
+        })
+      )
         advance(key);
     },
   };

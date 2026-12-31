@@ -853,6 +853,13 @@ describe("WorkspaceView", () => {
       expect(chatStore.getState().conversations.s1?.isResponding).toBe(false),
     );
     expect(calls).toHaveLength(2);
+    await user.keyboard("{Enter}");
+    expect(
+      chatStore.getState().queues.s1?.items.map((item) => item.text),
+    ).toEqual(["revised", "draft"]);
+    expect(calls).toHaveLength(2);
+    await user.click(list.getAllByRole("button", { name: /移除|Remove/ })[1]!);
+    await user.type(composer, "draft");
     await user.click(list.getByRole("button", { name: /继续|Resume/ }));
     await waitFor(() => expect(calls).toHaveLength(3));
     expect(calls[2]).toContain("revised");
