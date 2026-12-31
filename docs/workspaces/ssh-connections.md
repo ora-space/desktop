@@ -25,9 +25,11 @@ interface (`SSH_CONNECTIONS_AVAILABLE`) until projects on a server can be opened
   before anything is contacted.
 - `ssh` asks through `ora-askpass`. Ora carries that program inside itself, writes it to a private
   directory at the first login, and checks it before every login. Starting Ora writes and starts
-  nothing for SSH. The first login also removes private directories a crashed Ora left behind. The
-  program reaches Ora through a channel only the current user can open. A secret never appears in
-  arguments, environment variables or files.
+  nothing for SSH. The first login also removes private directories a crashed Ora left behind, but
+  only those that provably belong to the current user and that no other user can change: by owner
+  and mode on Unix, by owner and access list on Windows. The program reaches Ora through a channel
+  only the current user can open. A secret never appears in arguments, environment variables or
+  files.
 - A first login shows the fingerprint. The confirmed host key is stored with the connection, and a
   different one ends every later login before a secret is sent. There is no way to ignore that.
 - A password, or the passphrase of a chosen key file, is stored in the secure store only when the
