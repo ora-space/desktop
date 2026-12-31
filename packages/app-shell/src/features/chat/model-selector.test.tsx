@@ -341,7 +341,9 @@ describe("ModelSelector for a session that has not attached", () => {
       // Live: the read after the change finds its provider.
       state.sessions[0]!.status = "running";
     });
+    const key = "session:s1|agent:" + AGENT_REF.opencode;
     act(() => {
+      usePendingAgentStore.getState().setPendingModel(key, "rejected");
       chatStore.getState().setConfigOptions("s1", [
         {
           id: "model",
@@ -366,6 +368,9 @@ describe("ModelSelector for a session that has not attached", () => {
       expect(setConfig).toHaveBeenCalledWith(
         expect.objectContaining({ sessionId: "s1", value: "session/other" }),
       ),
+    );
+    await waitFor(() =>
+      expect(usePendingAgentStore.getState().models[key]).toBeUndefined(),
     );
     expect(discover).not.toHaveBeenCalled();
   });
