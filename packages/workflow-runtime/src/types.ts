@@ -216,16 +216,23 @@ export interface WorkflowAgentCompletionFile {
 
 /** Optional `agentConfig.completion` declaration checked when the node completes. */
 export interface WorkflowAgentCompletion {
-  /** Between 1 and 32 declarations. */
-  files: WorkflowAgentCompletionFile[];
+  /** Between 1 and 32 declarations; may be omitted when `checklist` is enabled. */
+  files?: WorkflowAgentCompletionFile[];
+  /**
+   * Opt into a runtime deliverable checklist declared by the Agent and confirmed by a human.
+   * Only an explicit `true` enables it, and only on a root interactive Agent with
+   * `completionSignal: "agent"` and schemaVersion 10.
+   */
+  checklist?: boolean;
 }
 
 /** Transport-neutral execution contract for an Agent node. */
 export interface WorkflowAgentConfig {
-  /** Shape version; 4 completion, 5 failureBlock, 6 handoff, 7 root interactive failureBlock, 8 scoped auto failureBlock, 9 scoped interactive. */
-  schemaVersion: 3 | 4 | 5 | 6 | 7 | 8 | 9;
+  /** Shape version; 4 completion, 5 failureBlock, 6 handoff, 7 root interactive failureBlock, 8 scoped auto failureBlock, 9 scoped interactive, 10 runtime deliverable checklist. */
+  schemaVersion: 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
   failureBlock?: { criteria: string } | null;
   executor: {
+    onlyAgent?: boolean;
     agentCli: string;
     modelId: string;
   };
@@ -375,6 +382,7 @@ export interface WorkflowDefinitionEdge {
 
 /** Frozen workflow definition shared across memory and future generated contracts. */
 export interface WorkflowDefinition {
+  stageLayout?: unknown;
   id: string;
   name: string;
   description: string;
@@ -447,7 +455,11 @@ export type WorkflowNodeCompletionBlockerKind =
   | "structured_invalid"
   | "output_missing"
   | "file_missing"
-  | "file_unchanged";
+  | "file_unchanged"
+  | "checklist_missing"
+  | "checklist_confirmation_pending"
+  | "checklist_item_missing"
+  | "checklist_item_unchanged";
 
 /** One completion blocker with implementation detail the UI may present as a hint. */
 export interface WorkflowNodeCompletionBlocker {
@@ -663,6 +675,88 @@ export interface WorkflowTaskVerdict {
   candidateValid: boolean;
 }
 
+/** One item of a runtime deliverable checklist declaration (path-keyed, never empty). */
+export interface WorkflowNodeDeliverableChecklistItem {
+  /** Workspace-relative POSIX path or minimal glob, unique within one checklist. */
+  path: string;
+  /** Whether at least one matching file must differ from the node-start baseline. */
+  mustChange?: boolean;
+  /** Plain-text explanation shown beside the path; never rendered as markup. */
+  description?: string;
+}
+
+/** One sealed declaration revision of the runtime checklist, persisted as `current` (D4.3). */
+export interface WorkflowNodeDeliverableChecklistDeclaration {
+  revision: number;
+  declarationId: string;
+  attemptId: string;
+  turnKey: WorkflowNodeTurnKey;
+  declaredAt: number;
+  digest: string;
+  items: WorkflowNodeDeliverableChecklistItem[];
+}
+
+/** One human confirmation sealed against the revision and digest the user saw (D4.4). */
+export interface WorkflowNodeDeliverableChecklistConfirmation {
+  revision: number;
+  digest: string;
+  by: "human";
+  at: number;
+  /** Normalized items snapshot taken at confirmation time, used for the add/remove/change diff. */
+  items: WorkflowNodeDeliverableChecklistItem[];
+}
+
+/** One park-time observation of the items whose `mustChange` could not be proven (D5.2). */
+export interface WorkflowNodeDeliverableChecklistObservation {
+  revision: number;
+  turnKey: WorkflowNodeTurnKey;
+  /** Original declared path/pattern of each item that could not be verified. */
+  undecidablePaths: string[];
+}
+
+/** One item whose confirmed snapshot differs from the current declaration. */
+export interface WorkflowNodeDeliverableChecklistChange {
+  path: string;
+  /** Item fields whose value changed since the confirmation snapshot. */
+  fields: ("mustChange" | "description")[];
+  previous: WorkflowNodeDeliverableChecklistItem;
+  current: WorkflowNodeDeliverableChecklistItem;
+}
+
+/** Add/remove/change diff between `confirmation.items` and `current.items`, keyed by path. */
+export interface WorkflowNodeDeliverableChecklistDiff {
+  added: WorkflowNodeDeliverableChecklistItem[];
+  removed: WorkflowNodeDeliverableChecklistItem[];
+  changed: WorkflowNodeDeliverableChecklistChange[];
+  /** True when the confirmation snapshot equals the current items. */
+  unchanged: boolean;
+}
+
+/**
+ * Projection status boundary of the runtime checklist (D5.3).
+ *
+ * `missing` covers an absent key or `current`; `invalid` means `current` exists but cannot be
+ * parsed or is malformed; `unconfirmed` covers a missing, corrupt or stale `confirmation` while
+ * `current` stays valid; `confirmed` requires a structurally valid confirmation sealed against the
+ * exact current `revision` and `digest`. Missing, invalid or unconfirmed states never read as
+ * confirmed.
+ */
+export type WorkflowNodeDeliverableChecklistStatus =
+  "missing" | "invalid" | "unconfirmed" | "confirmed";
+
+/** Read-only projection of `payload.deliverableChecklist`; reads no history or workspace. */
+export interface WorkflowNodeDeliverableChecklist {
+  status: WorkflowNodeDeliverableChecklistStatus;
+  /** Valid current revision; absent for `missing` and `invalid`. */
+  current?: WorkflowNodeDeliverableChecklistDeclaration;
+  /** Structurally valid latest confirmation, even when it no longer matches `current`. */
+  confirmation?: WorkflowNodeDeliverableChecklistConfirmation;
+  /** Structurally valid park observation; only meaningful when its revision matches `current`. */
+  observation?: WorkflowNodeDeliverableChecklistObservation;
+  /** Confirmation snapshot versus current items; absent until both exist and parse. */
+  diff?: WorkflowNodeDeliverableChecklistDiff;
+}
+
 /** One settled attempt's host-submitted node handoff observation. */
 export interface WorkflowNodeHandoff {
   status: "submitted" | "missing" | "unsupported";
@@ -683,6 +777,12 @@ export interface WorkflowNodeHandoff {
 }
 
 export interface GraphWorkflowNodeState {
+  executorRoute?: {
+    requested: WorkflowAgentConfig["executor"];
+    reason: string;
+    skipped: { agent: string; reason: string }[];
+  };
+  effectiveExecutor?: WorkflowAgentConfig["executor"];
   taskVerdict?: WorkflowTaskVerdict;
   /** Persisted handoff observation from `payload.handoff`; absent when never settled. */
   handoff?: WorkflowNodeHandoff;
@@ -728,6 +828,11 @@ export interface GraphWorkflowNodeState {
   stopReason?: string;
   /** Parked interactive completion gate from `payload.completion`; absent on older node runs. */
   completion?: WorkflowNodeCompletion;
+  /**
+   * Runtime deliverable checklist projected from `payload.deliverableChecklist`; absent when the
+   * payload carries no such key (an enabled node treats that as `missing`).
+   */
+  checklist?: WorkflowNodeDeliverableChecklist;
   /** What this step received when it started (kickoff, upstream, schema…). */
   input?: GraphWorkflowNodeIo;
   /** What this step produced when it finished (or HITL answer summary). */

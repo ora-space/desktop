@@ -17,6 +17,7 @@ use ora_utils::http::ProgressCallback;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod default_installs;
 mod mutation_locks;
 mod pack_uninstall;
 mod workflow_import_log;
@@ -48,6 +49,7 @@ impl<'a> SuspendedAgents<'a> {
             members: Vec::with_capacity(members.len()),
         };
         for member in members {
+            ora_logging::ora_debug!(plugin_id = %member, "suspending plugin agent for package mutation");
             runtime.suspend_plugin_agent(&member);
             guard.members.push(member.clone());
             runtime.retire_plugin_agent(&member).await?;
@@ -108,6 +110,12 @@ pub struct Plugins {
 }
 
 impl Plugins {
+    /// Substitute only the network transfer for an offline marketplace integration test.
+    #[cfg(feature = "test-support")]
+    pub fn use_local_marketplace_release(&self, plugin_id: &str, artifact: PathBuf) {
+        self.host.use_local_marketplace_release(plugin_id, artifact);
+    }
+
     pub(crate) fn new(
         host: Arc<PluginApi>,
         agent_runtime: Arc<AgentRuntimeManager>,
@@ -352,6 +360,7 @@ impl Plugins {
         let plugin_id = request.plugin_id.clone();
         let suspended =
             SuspendedAgents::retire(&self.agent_runtime, vec![plugin_id.clone()]).await?;
+        let intent = self.record_uninstall(&plugin_id)?;
         // Deinitialization runs before the package is removed, and only when the user authorized
         // it: the command is the package's own program, and it can only run while the package is
         // still on disk. A Hook whose command fails still uninstalls (D8).
@@ -359,6 +368,9 @@ impl Plugins {
             self.host.deinitialize_installed_hook(&plugin_id).await;
         }
         let result = self.host.uninstall(request).await;
+        if let Some(intent) = intent {
+            intent.finish(result.is_ok());
+        }
         drop(suspended);
         let response = result?;
         // The package is gone, so no identity of it may keep presenting health.

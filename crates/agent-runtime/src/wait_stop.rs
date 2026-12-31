@@ -70,7 +70,7 @@ impl WaitStop {
                 notify_owner: false,
                 completion,
             }),
-            Some(RuntimeCommand::Stop { response }) => Some(Self::Stop { response }),
+            Some(RuntimeCommand::Stop { response, .. }) => Some(Self::Stop { response }),
             Some(command) => {
                 queue.hand_back(command);
                 None
@@ -151,28 +151,32 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
     ) {
         stop.end_report.record(PromptEndCause::UserStopped);
         stop.end_report.mark_cancel_applied();
-        self.end_timed_turn_with(
+        let turn_ended_seq = self.end_timed_turn_with(
             StopReason::Cancelled,
             stop.tool_timings,
             Some(TurnEndedBy::CallerCancel),
             None,
+            false,
         );
         stop.followers.finish(StopReason::Cancelled);
         if answer.reusable {
             self.record_cleanup(stop.operation_id, Ok(()));
-            let receiver =
-                TurnReceiver::from_send(&stop.events.try_send(Ok(PromptSessionEvent::Completed {
+            let receiver = TurnReceiver::from_send(&stop.end_report.send_terminal(
+                stop.events,
+                Ok(PromptSessionEvent::Completed {
                     stop_reason: StopReason::Cancelled,
                     token_usage: None,
-                })));
+                    turn_ended_seq,
+                }),
+            ));
             // Reusable already: only an invalid session is lost.
             let session = SessionAfterTurn::after(/*reusable*/ true, answer.session_invalid);
             self.end_on_channel(channel, TurnChannelEnd::of(session, receiver))
                 .await;
         } else {
             let _ = stop
-                .events
-                .try_send(Err(RuntimeError::turn_cancel_unanswered()));
+                .end_report
+                .send_terminal(stop.events, Err(RuntimeError::turn_cancel_unanswered()));
             self.isolate_channel(channel).await;
         }
     }
@@ -198,6 +202,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             stop.tool_timings,
             Some(TurnEndedBy::SessionEnd),
             None,
+            false,
         );
         stop.followers.finish(StopReason::Cancelled);
         self.isolate_channel(channel).await;
@@ -223,6 +228,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             stop.tool_timings,
             Some(TurnEndedBy::SessionEnd),
             None,
+            false,
         );
         stop.followers.finish(StopReason::Cancelled);
         self.isolate_channel(channel).await;
@@ -231,33 +237,33 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
     /// Fails the running turn because its event queue overflowed: an Ora-side failure, not the
     /// Agent's (D2), so the turn is cancelled and the channel isolated.
     ///
-    /// The overflow detached the route, so what is still queued is never streamed; permission
-    /// requests among it are still answered `Cancelled`, or the Agent would wait on them forever.
+    /// Seal the queue before draining so later permissions take the connection's orphan path
+    /// even while provider isolation is waiting for a close response.
     pub(crate) async fn fail_overflowed_prompt(
         &mut self,
         mut channel: SessionChannel,
         stop: PromptStop<'_>,
+        context: &'static str,
     ) {
         stop.end_report.record(PromptEndCause::Unknown);
+        let failure = crate::turn_failure::internal_failure();
         self.end_timed_turn_with(
             StopReason::Cancelled,
             stop.tool_timings,
             None,
-            Some(crate::turn_failure::internal_failure()),
+            Some(failure.clone()),
+            *stop.saw_output,
         );
         stop.followers.finish(StopReason::Cancelled);
         self.cancel(stop.client, stop.permissions).await;
-        for _ in 0..channel.events.len() {
-            let Ok(event) = channel.events.try_recv() else {
-                break;
-            };
+        channel.events.close();
+        while let Some(event) = channel.events.recv().await {
             crate::events::settle_idle_event(stop.client, event).await;
         }
-        let _ = stop
-            .events
-            .try_send(Err(crate::support::session_event_overflow(
-                "session event queue overflowed",
-            )));
+        let _ = stop.end_report.send_terminal(
+            stop.events,
+            Err(crate::support::session_event_overflow(context).with_turn_failure(failure)),
+        );
         self.isolate_channel(channel).await;
     }
 }

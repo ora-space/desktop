@@ -139,6 +139,7 @@ where
                 let _ = events.try_send(Ok(PromptSessionEvent::SessionUpdate {
                     update: update.update,
                     tool_timing: None,
+                    seq: None,
                 }));
             }
             Some(SessionEvent::Permission(permission)) => {
@@ -156,6 +157,7 @@ where
                         let _ = events.try_send(Ok(PromptSessionEvent::SessionUpdate {
                             update,
                             tool_timing: None,
+                            seq: None,
                         }));
                     }
                     continue;
@@ -193,6 +195,7 @@ pub(super) async fn drain_queued_prompt_events<H: AgentRuntimeHost>(
                 let _ = events.try_send(Ok(PromptSessionEvent::SessionUpdate {
                     update: update.update,
                     tool_timing: None,
+                    seq: None,
                 }));
             }
             SessionEvent::Permission(permission) => {
@@ -209,6 +212,7 @@ pub(super) async fn drain_queued_prompt_events<H: AgentRuntimeHost>(
                     let _ = events.try_send(Ok(PromptSessionEvent::SessionUpdate {
                         update,
                         tool_timing: None,
+                        seq: None,
                     }));
                 }
             }

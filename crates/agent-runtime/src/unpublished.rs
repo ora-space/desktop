@@ -16,6 +16,7 @@ use tokio::time::sleep;
 pub(super) struct UnpublishedProvider {
     pub(super) connection: RuntimeConnection,
     pub(super) session_id: String,
+    model_unconfirmed: bool,
 }
 
 impl UnpublishedProvider {
@@ -118,17 +119,30 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             .map(|sessions| sessions.contains_key(session_id))
             .map_err(|_| runtime_unavailable())
     }
+    /// A failed or timed-out set_config_option cannot authorize sending on the old model.
+    pub fn workflow_model_unconfirmed(&self, id: &SessionId) -> bool {
+        self.inner
+            .unpublished_workflow_sessions
+            .read()
+            .map_or(true, |sessions| {
+                sessions
+                    .get(id)
+                    .is_none_or(|provider| provider.model_unconfirmed)
+            })
+    }
     pub(super) fn remember_unpublished_provider(
         &self,
         session_id: &SessionId,
         connection: &RuntimeConnection,
         agent_session_id: &str,
+        model_unconfirmed: bool,
     ) -> Result<(), RuntimeError> {
         self.unpublished_workflow_sessions_write()?.insert(
             session_id.clone(),
             UnpublishedProvider {
                 connection: connection.clone(),
                 session_id: agent_session_id.to_owned(),
+                model_unconfirmed,
             },
         );
         Ok(())

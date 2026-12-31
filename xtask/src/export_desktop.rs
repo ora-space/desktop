@@ -119,7 +119,11 @@ fn validate<'a>(
     }
     // Streams must remain reachable when native bindings change independently of the SDK catalog.
     if !catalog.streams.is_empty() {
-        for command in ["stream_contract", "cancel_contract_stream"] {
+        for command in [
+            "stream_contract",
+            "cancel_contract_stream",
+            "ack_contract_stream",
+        ] {
             if !catalog.commands.contains_key(command) {
                 return Err(format!("missing shared stream command: {command}"));
             }
@@ -153,7 +157,13 @@ fn insert_command(
 /// Emits the registry consumed by both Tauri's build script and runtime invoke handler.
 fn render_commands(catalog: &DesktopCatalog<'_>) -> String {
     let mut source = format!("{GENERATED_FILE_HEADER}desktop_command_registry! {{\n");
-    for (handler, _) in catalog.commands.values() {
+    if let Some((handler, _)) = catalog.commands.get("stream_contract") {
+        source.push_str(&format!("    @stream\n    {handler},\n"));
+    }
+    for (command, (handler, _)) in &catalog.commands {
+        if *command == "stream_contract" {
+            continue;
+        }
         source.push_str(&format!("    {handler},\n"));
     }
     source.push_str("}\n");
@@ -312,6 +322,7 @@ mod tests {
         for handler in [
             "commands::stream::stream_contract",
             "commands::stream::cancel_contract_stream",
+            "commands::stream::ack_contract_stream",
         ] {
             bindings.push(Binding::Native {
                 handler,

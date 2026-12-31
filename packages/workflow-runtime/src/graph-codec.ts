@@ -14,6 +14,7 @@ import {
 /** The persisted graph envelope: editor geometry plus optional metadata. */
 export interface WorkflowGraphEnvelope {
   schemaVersion?: number;
+  stageLayout?: unknown;
   nodes: WorkflowDefinitionNode[];
   edges: WorkflowDefinitionEdge[];
   viewport: WorkflowViewport;
@@ -50,12 +51,64 @@ const WORKFLOW_NODE_KIND_SET: ReadonlySet<string> = new Set(
 
 /** A parsed graph plus the nodes this version had to drop to render it. */
 export interface WorkflowGraphParseResult {
+  extensions?: WorkflowGraphExtensions;
   /** The envelope the editor loads, with unrenderable nodes and their edges removed. */
   envelope: WorkflowGraphEnvelope;
   /** How many nodes were dropped because this version cannot render them. */
   droppedNodeCount: number;
   /** Distinct `data.kind` values among the dropped nodes, in encounter order. */
   droppedNodeKinds: string[];
+}
+
+/** Keep unknown graph fields separate from editor state and exchange identity. */
+export interface WorkflowGraphExtensions {
+  inner: Record<string, unknown>;
+  outer: Record<string, unknown>;
+}
+
+const graphKeys = new Set([
+  "nodes",
+  "edges",
+  "viewport",
+  "annotations",
+  "globalVariables",
+  "description",
+  "stageLayout",
+  "schemaVersion",
+]);
+const exchangeKeys = new Set(["name", "id", "updatedAt", "skillDigests"]);
+
+export function workflowGraphExtensions(
+  root: Record<string, unknown>,
+  graph: Record<string, unknown>,
+  exchange = false,
+): WorkflowGraphExtensions | undefined {
+  const wrapped = root.schemaVersion === 3;
+  const inner = Object.fromEntries(
+    Object.entries(graph).filter(
+      ([key]) =>
+        !graphKeys.has(key) && (wrapped || !exchange || !exchangeKeys.has(key)),
+    ),
+  );
+  const outer = wrapped
+    ? Object.fromEntries(
+        Object.entries(root).filter(
+          ([key]) =>
+            !["schemaVersion", "graph", "description"].includes(key) &&
+            (!exchange || !exchangeKeys.has(key)),
+        ),
+      )
+    : {};
+  return Object.keys(inner).length || Object.keys(outer).length
+    ? { inner, outer }
+    : undefined;
+}
+
+/** Flattening must never silently choose between incompatible field values. */
+export class WorkflowExtensionConflict extends Error {
+  constructor(readonly paths: string[]) {
+    super("Cannot flatten workflow graph: " + paths.join(", "));
+  }
 }
 
 /**
@@ -103,6 +156,8 @@ export function serializeWorkflowGraph<
   nodes: readonly WorkflowDefinitionNode[];
   edges: readonly Edge[];
   viewport: WorkflowViewport;
+  stageLayout?: unknown;
+  graphExtensions?: WorkflowGraphExtensions;
   annotations?: readonly WorkflowGraphAnnotation[];
   globalVariables?: readonly WorkflowGlobalVariable[];
   description?: string;
@@ -111,7 +166,12 @@ export function serializeWorkflowGraph<
   const usesLoopContainers = nodes.some(
     (node) => node.data.kind === "loop" || node.data.containerId !== undefined,
   );
+  const { inner, outer } = input.graphExtensions ?? { inner: {}, outer: {} };
   const graph = {
+    ...inner,
+    ...(input.stageLayout === undefined
+      ? {}
+      : { stageLayout: input.stageLayout }),
     ...(usesLoopContainers ? { schemaVersion: 2 } : {}),
     nodes,
     edges: input.edges,
@@ -122,11 +182,18 @@ export function serializeWorkflowGraph<
       ? {}
       : { description: input.description }),
   };
-  return JSON.stringify(
-    nodes.some((node) => node.data.failureStrategy === "failBranch")
-      ? { schemaVersion: 3, graph }
-      : graph,
-  );
+  if (nodes.some((node) => node.data.failureStrategy === "failBranch")) {
+    return JSON.stringify({ ...outer, schemaVersion: 3, graph });
+  }
+  const conflicts = Object.entries(outer)
+    .filter(
+      ([key, value]) =>
+        (graphKeys.has(key) || Object.hasOwn(graph, key)) &&
+        JSON.stringify(Reflect.get(graph, key)) !== JSON.stringify(value),
+    )
+    .map(([key]) => "$." + key);
+  if (conflicts.length) throw new WorkflowExtensionConflict(conflicts);
+  return JSON.stringify({ ...outer, ...graph });
 }
 
 /** Reads both graph formats for consumers that need raw, unnormalized node definitions. */
@@ -265,7 +332,12 @@ export function parseWorkflowGraphWithReport(
   } else {
     delete envelope.description;
   }
+  const extensions = workflowGraphExtensions(
+    value as Record<string, unknown>,
+    record,
+  );
   return {
+    ...(extensions ? { extensions } : {}),
     envelope,
     droppedNodeCount: rawNodes.length - nodes.length,
     droppedNodeKinds,

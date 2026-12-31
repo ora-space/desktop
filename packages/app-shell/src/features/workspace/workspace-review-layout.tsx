@@ -69,6 +69,7 @@ export type WorkspaceReviewContext =
 
 interface WorkspaceReviewLayoutProps {
   context: WorkspaceReviewContext;
+  workspaceCwd?: string;
   children: ReactNode;
   /** Fires when the side/expanded review panel opens or closes (not on expand-only). */
   onOpenChange?: (open: boolean) => void;
@@ -81,6 +82,7 @@ type ReviewPanel = "changes" | "files" | "surface";
 /** Hosts every workspace review surface while preserving Ora's established panel interaction. */
 export function WorkspaceReviewLayout({
   context,
+  workspaceCwd,
   children,
   onOpenChange,
   preserveWorkspaceOnReviewOpen = false,
@@ -716,6 +718,7 @@ export function WorkspaceReviewLayout({
 
   return (
     <TaskChangesNavigationProvider
+      workspaceCwd={workspaceCwd}
       onOpenDiff={openDiff}
       onOpenWorkspaceFile={openWorkspaceFile}
       onOpenWorkspaceDirectory={openWorkspaceDirectory}

@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 /// Groups workflow-run handlers while resolving the selected workspace.
 pub(crate) struct WorkflowRunApi {
+    auto_accepts: Arc<super::auto_accept::AutoAccepts>,
     pool: RepositoryPool,
     /// Skill catalog root used to validate and resolve workflow skill bindings.
     skills_root: PathBuf,
@@ -34,10 +35,16 @@ pub(crate) struct WorkflowRunApi {
 
 impl WorkflowRunApi {
     /// Builds run handlers from shared persistence and the skill catalog root used for validation.
-    pub(crate) fn new(pool: RepositoryPool, skills_root: PathBuf, clock: SystemClock) -> Self {
+    pub(crate) fn new(
+        pool: RepositoryPool,
+        skills_root: PathBuf,
+        clock: SystemClock,
+        auto_accepts: Arc<super::auto_accept::AutoAccepts>,
+    ) -> Self {
         let repository = Arc::new(SqliteWorkflowRunRepository::new(pool.clone()));
 
         Self {
+            auto_accepts,
             pool,
             skills_root,
             get: GetWorkflowRunHandler::new(repository.clone()),
@@ -72,7 +79,11 @@ impl WorkflowRunApi {
         &self,
         request: GetWorkflowRunRequest,
     ) -> Result<GetWorkflowRunResponse, ApplicationError> {
-        self.get.handle(request)
+        self.auto_accepts.read(|| {
+            let mut detail = self.get.handle(request.clone())?;
+            self.auto_accepts.project_detail(&mut detail);
+            Ok(detail)
+        })
     }
 
     /// Lists run summaries for the requested project.
@@ -80,7 +91,12 @@ impl WorkflowRunApi {
         &self,
         request: ListWorkflowRunsRequest,
     ) -> Result<ListWorkflowRunsResponse, ApplicationError> {
-        self.list.handle(request)
+        self.auto_accepts.read(|| {
+            let mut response = self.list.handle(request.clone())?;
+            self.auto_accepts
+                .project_summaries(&self.pool, &mut response.runs)?;
+            Ok(response)
+        })
     }
 
     /// Lists run summaries for the requested workflow.
@@ -88,7 +104,12 @@ impl WorkflowRunApi {
         &self,
         request: ListWorkflowRunsByWorkflowRequest,
     ) -> Result<ListWorkflowRunsByWorkflowResponse, ApplicationError> {
-        self.list_by_workflow.handle(request)
+        self.auto_accepts.read(|| {
+            let mut response = self.list_by_workflow.handle(request.clone())?;
+            self.auto_accepts
+                .project_summaries(&self.pool, &mut response.runs)?;
+            Ok(response)
+        })
     }
 
     /// Lists the node-run history of one run.

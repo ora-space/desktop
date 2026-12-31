@@ -75,6 +75,17 @@ const STEP_CARD_COPY = {
     "en-US":
       "You stopped this turn, so its output may be incomplete. Completing it advances the workflow and records the forced completion.",
   },
+  "workflowRun.stepCard.forceDescriptionAgentReported": {
+    "zh-CN": "本轮已正常结束，智能体也已上报完成；当前只有清单检查阻止完成。",
+    "en-US":
+      "The turn ended normally and the agent reported completion; only the checklist check currently blocks completion.",
+  },
+  "workflowRun.stepCard.forceDescriptionChecklistConfirmed": {
+    "zh-CN":
+      "仍然完成时仍会现场检查当前已确认的清单；若强制完成覆盖了阻断项，运行记录会记下实际覆盖的原因。清单的确认状态保持不变。",
+    "en-US":
+      "Completing anyway still runs the live check of the currently confirmed checklist; if the forced completion overrides a blocker, the run history records the reasons actually overridden. The checklist's confirmation status stays unchanged.",
+  },
   "workflowRun.stepCard.continueUnconfirmedPrompt": {
     "zh-CN":
       "请继续当前步骤。首轮结果尚未确认：本轮自动回合已经结束，但还没有我的确认；如果还需要我提供信息，请直接问我。只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
@@ -92,6 +103,30 @@ const STEP_CARD_COPY = {
       "请继续当前步骤。上一轮是我主动停止的，不是系统故障——你已停止本轮。\n只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
     "en-US":
       "Please continue the current step. I stopped the previous turn myself; this was not a system failure — you stopped this turn.\nOnly complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
+  },
+  "workflowRun.stepCard.continueChecklistMissingPrompt": {
+    "zh-CN":
+      "请继续当前步骤。本步骤启用了运行时交付物清单，但你还没有通过宿主工具声明清单，或已保存的清单无法解析。请先用宿主的清单声明工具声明本步骤的交付物清单，再继续完成本步骤。\n只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
+    "en-US":
+      "Please continue the current step. This step requires a runtime deliverable checklist, but you have not declared one through the host tool yet, or the saved checklist cannot be read. Declare this step's deliverables with the host's checklist tool first, then continue.\nOnly complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
+  },
+  "workflowRun.stepCard.continueChecklistRejectedPrompt": {
+    "zh-CN":
+      "请继续当前步骤。上一次完成被拒绝：{{reason}}\n请按上述原因补齐或修改交付物后继续；只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
+    "en-US":
+      "Please continue the current step. The last completion was rejected: {{reason}}\nFix the deliverables as described above and continue; only complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
+  },
+  "workflowRun.stepCard.continueAgentReportedPrompt": {
+    "zh-CN":
+      "请继续当前步骤。你已上报完成，但我还没有确认，需要你继续处理本步骤。\n只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
+    "en-US":
+      "Please continue the current step. You reported completion, but I have not confirmed it and need you to keep working on this step.\nOnly complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
+  },
+  "workflowRun.stepCard.continueAwaitingSignalPrompt": {
+    "zh-CN":
+      "请继续当前步骤。上一轮已经结束，但还没有收到你对本步骤的完成上报。\n只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
+    "en-US":
+      "Please continue the current step. The previous turn has ended, but you have not reported this step as complete.\nOnly complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
   },
   "workflowRun.stepCard.reasonSeparator": {
     "zh-CN": "；",

@@ -167,6 +167,7 @@ impl WorkflowRunCallback for WorkflowRunEngineCallback {
                 for id in cancelled {
                     self.agent_signals.revoke_node(id);
                     self.agent_signals.handoffs.revoke_node(id);
+                    self.agent_signals.checklists.revoke_node(id);
                 }
             }
         }
@@ -205,8 +206,7 @@ pub(crate) struct WorkflowRunInvalidations {
 }
 
 impl WorkflowRunInvalidations {
-    /// Bridges the engine's invalidation port onto the application event hub.
-    #[cfg(test)]
+    /// Broadcasts a view change without reloading admission state from SQLite.
     pub(super) fn new(events: AppEventPublisher) -> Self {
         Self {
             events,
@@ -216,6 +216,14 @@ impl WorkflowRunInvalidations {
 }
 
 impl WorkflowRunInvalidationPublisher for WorkflowRunInvalidations {
+    fn publish_model_switch(&self, run: &WorkflowRunId, agent: &str, model: &str) {
+        self.events.try_publish(AppEvent::WorkflowModelSwitched {
+            run_id: run.to_string(),
+            agent_ref: agent.to_owned(),
+            model_id: model.to_owned(),
+        });
+    }
+
     fn publish_run_invalidated(&self, run_id: &WorkflowRunId) {
         if let Some((admissions, pool)) = &self.admissions {
             admissions.refresh_status(pool, run_id);
@@ -264,8 +272,13 @@ pub(crate) fn build_workflow_run_engine(
         admissions: Some((admissions.clone(), pool.clone())),
     });
     let transitions = Arc::new(
-        WorkflowRunTransitions::new(pool.clone(), invalidations.clone(), run_locks.clone())
-            .with_attention(Arc::new(app_events)),
+        WorkflowRunTransitions::with_view_events(
+            pool.clone(),
+            invalidations.clone(),
+            run_locks.clone(),
+            Arc::new(WorkflowRunInvalidations::new(app_events.clone())),
+        )
+        .with_attention(Arc::new(app_events)),
     );
     #[cfg(feature = "test-support")]
     let owner_stream_drop = Arc::new(OwnerStreamDropControl::default());

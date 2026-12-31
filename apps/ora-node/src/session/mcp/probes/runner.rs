@@ -9,6 +9,8 @@ use ora_process::{ManagedProcess, ProcessSpawner, ProcessSpec, ProcessStdio};
 use ora_utils::mcp::ProbeError;
 use std::{path::PathBuf, time::Duration};
 
+mod diagnostics;
+
 /// Resolution runs after permit assignment and uses exactly the session's package placement.
 pub(crate) fn register<L, C, P, R>(
     shared: &Arc<Shared<L, C, P, R>>,
@@ -149,14 +151,16 @@ async fn run<L, C, P, R>(
         return;
     };
     let mut leases = Some(leases);
-    let result = tokio::time::timeout_at(admitted + Duration::from_secs(8), async {
+    let mut evidence = diagnostics::StderrEvidence::default();
+    let handshake_deadline = admitted + Duration::from_secs(8);
+    let result = tokio::time::timeout_at(handshake_deadline, async {
         use agent_client_protocol_schema::v1::McpServer;
         match server {
             McpServer::Stdio(server) => {
                 let mut spec = ProcessSpec::new(server.command)
                     .args(server.args)
                     .cwd(cwd)
-                    .stderr(ProcessStdio::Null);
+                    .stderr(ProcessStdio::Piped);
                 let mut environment = std::collections::BTreeMap::new();
                 crate::session::process::ModelProcessIsolation::Isolated
                     .extend_environment(&mut environment);
@@ -169,15 +173,22 @@ async fn run<L, C, P, R>(
                 let mut child = spawner.spawn(spec).map_err(|_| ProbeError::SpawnFailed)?;
                 let mut stdin = child.take_stdin().ok_or(ProbeError::SpawnFailed)?;
                 let stdout = child.take_stdout().ok_or(ProbeError::SpawnFailed)?;
-                let result = ora_utils::mcp::probe_stdio_handshake(
-                    &mut stdin,
-                    &mut tokio::io::BufReader::new(stdout),
-                )
-                .await;
-                drop(stdin);
-                let _ = child.kill().await;
-                let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
-                result
+                let stderr = child.take_stderr();
+                let exchange = async {
+                    let result = ora_utils::mcp::probe_stdio_handshake(
+                        &mut stdin,
+                        &mut tokio::io::BufReader::new(stdout),
+                    )
+                    .await;
+                    drop(stdin);
+                    let _ = child.kill().await;
+                    let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+                    result
+                };
+                match stderr {
+                    Some(pipe) => evidence.observe(pipe, exchange, handshake_deadline).await,
+                    None => exchange.await,
+                }
             }
             McpServer::Http(server) => {
                 ora_utils::mcp::probe_http(
@@ -200,6 +211,18 @@ async fn run<L, C, P, R>(
     .await
     .unwrap_or(Err(ProbeError::Timeout));
     spawner.close();
+    if let Err(error) = result {
+        ora_logging::ora_warn!(
+            execution_id = %execution,
+            plugin_id = identity.packages.first().map(|package| package.plugin_id.as_str()),
+            probe_error = ?error,
+            stderr_hint = (identity.kind == SessionStopKind::StdioProbe).then(|| evidence.hint()),
+            stderr_truncated = (identity.kind == SessionStopKind::StdioProbe).then(|| evidence.truncated()),
+            "node MCP health probe failed"
+        );
+    }
+    // Stop reconciliation may wait indefinitely. Do not retain the raw bytes with it.
+    drop(evidence);
     let now = stop::now_ms();
     let mut bound = now.saturating_add(shared.config.stop.confirmation_timeout_ms as i64);
     if shared

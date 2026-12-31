@@ -2,6 +2,7 @@
 
 mod end_to_end;
 mod fakes;
+mod shared_entry;
 mod stub_cloud;
 
 use std::time::Duration;

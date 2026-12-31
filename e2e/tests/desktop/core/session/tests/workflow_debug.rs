@@ -8,6 +8,181 @@ use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use std::{fs, time::Duration};
 
+/// Each graph binds once, even when it came from a different installation.
+#[test]
+fn workflow_routes_portable_models_before_prompt() -> Result<(), TestError> {
+    run_case(async {
+        for (agent, model, expected) in [
+            (
+                agent_ref().to_string(),
+                "retired",
+                "anthropic/claude-sonnet-4",
+            ),
+            (
+                "foreign/missing".to_owned(),
+                "retired",
+                "anthropic/claude-sonnet-4",
+            ),
+            (agent_ref().to_string(), "openai/gpt-5", "openai/gpt-5"),
+            (format!(" {} ", agent_ref()), "openai/gpt-5", "openai/gpt-5"),
+        ] {
+            let setup = DesktopTestSetup::new()?;
+            let graph = single_agent_graph(json!({
+                "executor":{"agentCli":agent,"modelId":model},"prompt":"check routing"
+            }));
+            let published = Published::new(&setup, graph)?;
+            let run = published.start_run(None)?;
+            let detail = published.settle(&run, WorkflowRunStatus::Succeeded).await?;
+            assert_eq!(
+                worker(&detail)?.1["effectiveExecutor"],
+                json!({"agentCli":agent_ref(),"modelId":expected})
+            );
+            let route = worker(&detail)?.1["executorRoute"].clone();
+            assert_eq!(
+                route["requested"],
+                json!({"agentCli":agent,"modelId":model})
+            );
+            assert_eq!(
+                route["skipped"]
+                    .as_array()
+                    .ok_or("missing route exclusions")?
+                    .len(),
+                usize::from(model == "retired")
+            );
+            assert_eq!(prompt_texts(&published.package_root)?.len(), 1);
+        }
+        Ok(())
+    })
+}
+
+/// Incomplete author intent is a repair request, unlike a complete foreign pair.
+#[test]
+fn workflow_rejects_incomplete_executors_before_prompt() -> Result<(), TestError> {
+    run_case(async {
+        for executor in [
+            json!(null),
+            json!({"agentCli": "@auto", "modelId": "@auto"}),
+            json!({"agentCli": agent_ref(), "modelId": "@auto"}),
+            json!({"agentCli": "@auto", "modelId": "known"}),
+            json!({"agentCli": agent_ref()}),
+            json!({"agentCli": " ", "modelId": "known"}),
+            json!({"agentCli": agent_ref(), "modelId": "  "}),
+        ] {
+            let setup = DesktopTestSetup::new()?;
+            let graph = single_agent_graph(json!({"executor": executor, "prompt": "never send"}));
+            let published = Published::new(&setup, graph)?;
+            let Err(error) = published.start_run(None) else {
+                return Err("invalid executor was dispatched".into());
+            };
+            let error = error
+                .downcast_ref::<ora_backend::BackendError>()
+                .ok_or("backend error")?;
+            let PublicError::WorkflowExecutorRequired(params) = error.public_error() else {
+                return Err(format!("unexpected error: {error:?}").into());
+            };
+            assert_eq!(params.nodes, ["worker"]);
+            assert!(prompt_texts(&published.package_root)?.is_empty());
+        }
+        Ok(())
+    })
+}
+
+/// A deliberate whole-run restart rechecks the author's preference rather
+/// than persisting the temporary binding from a previous attempt.
+#[test]
+fn workflow_restart_rechecks_the_restored_model() -> Result<(), TestError> {
+    run_case(async {
+        let setup = DesktopTestSetup::new()?;
+        let original = "openai/gpt-5";
+        let graph = single_agent_graph(json!({
+            "executor":{"agentCli":agent_ref(),"modelId":original},
+            "prompt":"[observe-model] review"
+        }));
+        let published = Published::new(&setup, graph)?;
+        let marker = published.package_root.join("retire_gpt");
+        fs::write(&marker, "")?;
+        let run = published.start_run(None)?;
+        for (index, expected) in ["anthropic/claude-sonnet-4", original]
+            .into_iter()
+            .enumerate()
+        {
+            if index == 1 {
+                fs::remove_file(&marker)?;
+                published.runs.restart(RestartWorkflowRunRequest {
+                    run_id: run.clone(),
+                })?;
+            }
+            let detail = published.settle(&run, WorkflowRunStatus::Succeeded).await?;
+            let payload = worker(&detail)?.1;
+            assert_eq!(payload["executorRoute"]["requested"]["modelId"], original);
+            assert_eq!(payload["effectiveExecutor"]["modelId"], expected);
+            assert_eq!(
+                fs::read_to_string(published.package_root.join("observed-model.txt"))?,
+                expected
+            );
+            assert_eq!(prompt_texts(&published.package_root)?.len(), index + 1);
+        }
+        Ok(())
+    })
+}
+
+/// Managed defaults can run even if the agent rejects every external model change.
+#[test]
+fn workflow_routes_leave_an_already_selected_model_untouched() -> Result<(), TestError> {
+    run_case(async {
+        let setup = DesktopTestSetup::new()?;
+        let graph = single_agent_graph(json!({
+            "executor":{"agentCli":agent_ref(),"modelId":"anthropic/claude-sonnet-4"},
+            "prompt":"use the current model"
+        }));
+        let published = Published::new(&setup, graph)?;
+        fs::write(published.package_root.join("reject_model_selection"), "")?;
+        let run = published.start_run(None)?;
+        published.settle(&run, WorkflowRunStatus::Succeeded).await?;
+        assert_eq!(prompt_texts(&published.package_root)?.len(), 1);
+        Ok(())
+    })
+}
+
+/// A listed model rejected during setup must never fall back to the old current value.
+#[test]
+fn workflow_routes_stop_on_rejected_selection() -> Result<(), TestError> {
+    run_case(async {
+        let setup = DesktopTestSetup::new()?;
+        let graph = single_agent_graph(
+            json!({"executor":{"agentCli":agent_ref(),"modelId":"openai/gpt-5"},"prompt":"must not send"}),
+        );
+        let published = Published::new(&setup, graph)?;
+        fs::write(published.package_root.join("reject_model_selection"), "")?;
+        let run = published.start_run(None)?;
+        let detail = published.settle(&run, WorkflowRunStatus::Failed).await?;
+        assert!(worker(&detail)?.1["effectiveExecutor"].is_null());
+        assert!(prompt_texts(&published.package_root)?.is_empty());
+        Ok(())
+    })
+}
+
+/// An author's explicit restriction prevents even a ready local fallback from receiving data.
+#[test]
+fn workflow_routes_respect_agent_restrictions() -> Result<(), TestError> {
+    run_case(async {
+        let setup = DesktopTestSetup::new()?;
+        let graph = single_agent_graph(json!({
+            "executor":{"agentCli":"foreign/missing","modelId":"retired","onlyAgent":true},
+            "prompt":"must not be sent"
+        }));
+        let published = Published::new(&setup, graph)?;
+        let run = published.start_run(None)?;
+        let detail = published.settle(&run, WorkflowRunStatus::Failed).await?;
+        assert_eq!(
+            worker(&detail)?.1["executorRoute"]["reason"],
+            json!("unavailable")
+        );
+        assert!(prompt_texts(&published.package_root)?.is_empty());
+        Ok(())
+    })
+}
+
 /// A provider can confirm the original close after the first cleanup grace has elapsed.
 #[test]
 fn late_provider_close_releases_the_original_cancel_fence() -> Result<(), TestError> {
@@ -100,6 +275,7 @@ fn setup_failure_is_reported_even_while_provider_cleanup_remains_unconfirmed()
             "prompt": "must not reach the provider"
         }));
         let published = Published::new(&setup, graph)?;
+        fs::write(published.package_root.join("no_session_models"), "")?;
         fs::write(published.package_root.join("observe_session_close"), "")?;
         fs::write(published.package_root.join("reject_session_cleanup"), "")?;
         let run = published.start_run(None)?;
@@ -268,6 +444,7 @@ fn failed_startup_recovers_local_cleanup(delete_externally: bool) -> Result<(), 
             "prompt": "must not reach the provider"
         }));
         let published = Published::new(&setup, graph)?;
+        fs::write(published.package_root.join("no_session_models"), "")?;
         fs::write(published.package_root.join("observe_session_close"), "")?;
         let database = rusqlite::Connection::open(
             setup.backend_paths().app_data_directory.join("ora.sqlite3"),

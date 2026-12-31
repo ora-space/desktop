@@ -11,8 +11,8 @@ use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 
 /// How many events wait for one client before its stream ends; it reconnects and re-queries.
-const APP_EVENT_QUEUE_CAPACITY: usize = 64;
-const APP_EVENT_STREAM_CAPACITY: usize = 64;
+const APP_EVENT_QUEUE_CAPACITY: usize = 256;
+const APP_EVENT_STREAM_CAPACITY: usize = 256;
 
 /// Owns best-effort application invalidations shared by every active subscriber.
 #[derive(Clone)]
@@ -137,10 +137,16 @@ impl ClientQueue {
             if state.end.is_some() {
                 return;
             }
-            // The waiting one is delivered after this change too, so it stands for both.
+            // Pure invalidations carry no state of their own: an already-queued event for the
+            // same target is delivered after this change too, so it stands for both.
             if matches!(
                 event,
-                AppEvent::AgentModelsInvalidated { .. } | AppEvent::SessionOptionsChanged { .. }
+                AppEvent::AgentModelsInvalidated { .. }
+                    | AppEvent::SessionOptionsChanged { .. }
+                    | AppEvent::WorkflowRunInvalidated { .. }
+                    | AppEvent::SessionTitleUpdated { .. }
+                    | AppEvent::PluginStatusChanged { .. }
+                    | AppEvent::McpHealthChanged { .. }
             ) && state.events.contains(&event)
             {
                 return;
@@ -441,5 +447,61 @@ mod tests {
         assert_eq!(second.recv().await.unwrap().unwrap(), event);
         second.cancel_and_wait().await.expect("final unsubscribe");
         assert_eq!(hub.subscriber_count(), 0);
+    }
+
+    /// Simulates 50 concurrent workflows emitting bursts of invalidations while a client lags:
+    /// duplicate invalidations per run/session coalesce so the stream never overflows.
+    #[tokio::test]
+    async fn stress_fifty_concurrent_workflows_coalesce_invalidations_without_overflow() {
+        const WORKFLOW_COUNT: usize = 50;
+        const BURSTS_PER_WORKFLOW: usize = 40;
+        let hub = AppEventHub::new();
+        let mut stream = hub.subscribe();
+        let publisher = hub.publisher();
+
+        for _ in 0..BURSTS_PER_WORKFLOW {
+            for run in 0..WORKFLOW_COUNT {
+                publisher.try_publish(AppEvent::WorkflowRunInvalidated {
+                    run_id: format!("run-{run}"),
+                });
+                publisher.try_publish(AppEvent::SessionTitleUpdated {
+                    session_id: format!("session-{run}"),
+                });
+            }
+        }
+
+        let mut received = Vec::new();
+        for _ in 0..(1 + WORKFLOW_COUNT * 2) {
+            received.push(
+                tokio::time::timeout(Duration::from_secs(5), stream.recv())
+                    .await
+                    .expect("event arrives")
+                    .expect("stream stays open")
+                    .expect("no error"),
+            );
+        }
+        assert_eq!(received[0], AppEvent::Ready);
+        let run_ids: std::collections::HashSet<_> = received
+            .iter()
+            .filter_map(|event| match event {
+                AppEvent::WorkflowRunInvalidated { run_id } => Some(run_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let session_ids: std::collections::HashSet<_> = received
+            .iter()
+            .filter_map(|event| match event {
+                AppEvent::SessionTitleUpdated { session_id } => Some(session_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(run_ids.len(), WORKFLOW_COUNT);
+        assert_eq!(session_ids.len(), WORKFLOW_COUNT);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), stream.recv())
+                .await
+                .is_err(),
+            "no duplicates remain and the stream stays open"
+        );
     }
 }

@@ -20,8 +20,9 @@ use agent_client_protocol_schema::v1::{
     ContentBlock, MessageId, SessionUpdate, StopReason, TextContent,
 };
 use ora_contracts::{
-    EmptyErrorParams, LoadSessionEvent, LoadSessionRequest, PromptSessionEvent,
-    PromptSessionRequest, PublicError, SelectedSkill, StartSessionRequest, StopSessionRequest,
+    BranchSessionRequest, EmptyErrorParams, LoadSessionEvent, LoadSessionRequest,
+    PromptSessionEvent, PromptSessionRequest, PublicError, SelectedSkill, StartSessionRequest,
+    StopSessionRequest,
 };
 use ora_domain::{
     AgentRef, PluginId, PromptInactivityPolicy, SessionHostCapabilities, SessionMcpSelection,
@@ -1816,6 +1817,8 @@ async fn run_direct_attach_reset_scenario() {
         sessions_root: dir.path().join("sessions"),
         connections,
         handoff: crate::HandoffDebt::Settled,
+        branch_handoff_in_turn: false,
+        prompt_accepted: false,
         rebuilt_binding: None,
         load_restoration: Default::default(),
         reported_config_options: Vec::new(),
@@ -1888,4 +1891,132 @@ async fn restore_and_rebuild_provider_session_independently_clear_announced_skil
     tokio::time::timeout(Duration::from_secs(10), run_direct_attach_reset_scenario())
         .await
         .expect("direct attach reset scenario timed out");
+}
+
+/// A branch transcript near the 128 KiB budget that mentions a Skill is converged after the
+/// Skill reference rewrite rather than rejected at send time.
+async fn run_branch_transcript_skill_rewrite_scenario() {
+    ora_logging::initialize_test_clock();
+    let dir = TempDir::new().unwrap();
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let fail_next_prompt = Arc::new(AtomicBool::new(false));
+    let next_prompt_updates = Arc::new(Mutex::new(Vec::new()));
+    let next_load_updates = Arc::new(Mutex::new(Vec::new()));
+    let attach = Arc::new(MockAgentAttach::default());
+    attach
+        .install(
+            dir.path(),
+            /*provider_prefix*/ "branch",
+            /*additional_directories_supported*/ true,
+            /*legacy_effect_resources*/ false,
+            frames.clone(),
+            fail_next_prompt,
+            next_prompt_updates,
+            next_load_updates,
+        )
+        .await;
+
+    let skills = DynamicSkillCatalog::default();
+    skills.set_entries(vec![entry(
+        "review",
+        "Reviews code changes.",
+        &dir.path()
+            .join("atoms/skills/review/SKILL.md")
+            .to_string_lossy(),
+        &dir.path().join("atoms/skills/review").to_string_lossy(),
+    )]);
+
+    let store = MemorySessionStore::default();
+    let scheduler = Scheduler::new(chrono_tz::Asia::Shanghai);
+    let manager = AgentRuntimeManager::new(AgentRuntimeSetup::<SkillTestHost> {
+        redactions: RedactionRegistry::default(),
+        attach,
+        store,
+        directory: FixedDir(dir.path().to_path_buf()),
+        session_setup: ControllableMcpSetup::default(),
+        skill_catalog: skills,
+        events: RecordedEvents::default(),
+        home_directory: dir.path().to_path_buf(),
+        sessions_root: dir.path().join("sessions"),
+        scheduler: scheduler.clone(),
+    })
+    .unwrap();
+    manager
+        .wait_for_agent(&AgentRef::parse(PLUGIN_ID).unwrap())
+        .await
+        .unwrap();
+
+    let parent = manager
+        .start_session(StartSessionRequest {
+            workspace_id: "ws-1".into(),
+            agent_ref: PLUGIN_ID.into(),
+            model: None,
+        })
+        .await
+        .unwrap()
+        .session;
+    let mentions = vec!["$review"; 100].join(" ");
+    let filler = "a".repeat(31_900usize.saturating_sub(mentions.len()));
+    let huge_prompt = format!("{filler}{mentions}");
+    for _ in 0..4 {
+        send_prompt(&manager, parent.id.as_ref(), &huge_prompt).await;
+    }
+
+    let history =
+        ora_history::read_session_history(&manager.inner.sessions_root, parent.id.as_ref())
+            .unwrap();
+    let cutoff = history
+        .lines
+        .iter()
+        .rev()
+        .find_map(|line| match line.record {
+            ora_history::HistoryRecord::TurnEnded { .. } => line.seq.checked_add(1),
+            _ => None,
+        })
+        .expect("turn boundary");
+    let identity =
+        ora_history::render_branch_transcript(&history, ora_history::BRANCH_TRANSCRIPT_MAX_BYTES)
+            .unwrap()
+            .unwrap();
+    assert!(identity.text.len() <= ora_history::BRANCH_TRANSCRIPT_MAX_BYTES);
+    assert!(
+        identity.text.replace("$review", "[skill: review]").len()
+            > ora_history::BRANCH_TRANSCRIPT_MAX_BYTES,
+        "test history must exceed the budget only after the Skill rewrite"
+    );
+
+    let branch = manager
+        .branch_session(BranchSessionRequest {
+            session_id: parent.id.to_string(),
+            fork_from_seq: cutoff,
+            cutoff_seq: cutoff,
+            fork_kind: ora_contracts::SessionForkKind::AfterTurn,
+            replacement_prompt: None,
+            model: None,
+        })
+        .await
+        .unwrap()
+        .session;
+    send_prompt(&manager, branch.id.as_ref(), "continue on the branch").await;
+    let recorded = frames.lock().unwrap();
+    let prompts = acp_methods(&recorded, "session/prompt");
+    let transcript = prompt_texts(prompts.last().unwrap())
+        .into_iter()
+        .find(|text| text.contains("<ora_session_handoff>"))
+        .expect("branch transcript block");
+    assert!(transcript.len() <= ora_history::BRANCH_TRANSCRIPT_MAX_BYTES);
+    assert!(transcript.contains("[skill: review]"));
+    assert!(transcript.contains("Branch transcript convergence"));
+
+    scheduler.shutdown().await;
+}
+
+#[tokio::test]
+async fn branch_transcript_containing_skill_references_converges_within_budget() {
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        run_branch_transcript_skill_rewrite_scenario(),
+    )
+    .await
+    .expect("branch transcript skill rewrite scenario timed out");
 }

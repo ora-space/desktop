@@ -12,7 +12,7 @@ pub(crate) use transport::PluginAcpTransport;
 
 use std::path::Path;
 
-use ora_acp::AcpMessages;
+pub(crate) use inbound::PluginMessages;
 use ora_plugin_runtime::PluginRuntime;
 
 use crate::host::AgentPluginAttachment;
@@ -20,7 +20,8 @@ use crate::host::AgentPluginAttachment;
 /// Holds one running agent plugin together with the ACP stream it feeds.
 pub(crate) struct LaunchedPluginAgent {
     pub runtime: PluginRuntime,
-    pub messages: AcpMessages,
+    pub messages: PluginMessages,
+    pub budget: crate::ingress::Budget,
 }
 
 /// Brings up the agent behind one already-running plugin process.
@@ -51,8 +52,27 @@ pub(crate) async fn attach(
     control::start_agent(&runtime, home_directory, host_version, model_context).await?;
     inbound::discard_frames_before_start(&mut notifications, &plugin_id.canonical());
 
+    let (messages, budget) = claim_acp(&runtime).await?;
     Ok(LaunchedPluginAgent {
         runtime,
-        messages: inbound::spawn_frame_forwarding(notifications, plugin_id.to_string()),
+        messages,
+        budget,
     })
+}
+
+/// Install admission before the first initialize request can reach the plugin.
+pub(crate) async fn claim_acp(
+    runtime: &PluginRuntime,
+) -> Result<(PluginMessages, crate::ingress::Budget), PluginAgentError> {
+    let budget = crate::ingress::Budget::default();
+    budget.on_abandoned_permission(runtime.settlement_notifier(control::AGENT_ACP_METHOD));
+    let admission = budget.clone();
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    runtime
+        .claim_notifications(control::AGENT_ACP_METHOD, move |params, bytes| {
+            inbound::forward(&admission, &sender, params, bytes)
+        })
+        .await
+        .map_err(|err| PluginAgentError::Failed(err.to_string()))?;
+    Ok((PluginMessages(receiver), budget))
 }

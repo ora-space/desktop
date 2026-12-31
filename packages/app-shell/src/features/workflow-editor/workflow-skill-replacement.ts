@@ -1,16 +1,17 @@
 import type { Skill } from "@ora/contracts";
 import {
-  localSkillReferenceName,
+  localSkillNameForReference,
   rebindWorkflowSkills,
   resolveWorkflowSkill,
+  retiredLocalSkillName,
   workflowSkillReferenceKey,
 } from "./workflow-skill-reference";
 
-/** Swaps one missing local Skill for the plugin Skill the user confirmed. */
+/** Swaps one missing local Skill for the plugin Skill or current local Skill the user confirmed. */
 export interface LocalSkillReplacement {
-  /** Any spelling of the `local:<name>` reference; every spelling of it is rewritten. */
+  /** The missing local reference (any spelling of `local:<name>` or a retired local catalog ID). */
   reference: string;
-  /** Catalog ID of the plugin Skill that takes its place. */
+  /** Catalog ID of the Skill that takes its place. */
   catalogId: string;
 }
 
@@ -34,10 +35,43 @@ export function isMissingLocalSkill(
   reference: string,
   skills: readonly Skill[],
   retiredIds: readonly string[] = [],
+  localSkillNames: Readonly<Record<string, string>> = {},
 ): boolean {
+  const localName = localSkillNameForReference(
+    reference,
+    retiredIds,
+    localSkillNames,
+  );
+  if (localName === null) return false;
+  if (retiredLocalSkillName(reference, retiredIds, localSkillNames) !== null) {
+    return true;
+  }
   return (
-    localSkillReferenceName(reference) !== null &&
     resolveWorkflowSkill(reference, skills, retiredIds).status === "missing"
+  );
+}
+
+/**
+ * Returns the current active local Skill that matches a retired local catalog ID by name.
+ *
+ * Existing workflows store a local catalog UUID. After delete and re-import (especially before
+ * identity continuity existed) that UUID is retired while a same-named local row is available.
+ */
+export function currentLocalSkillReplacement(
+  reference: string,
+  skills: readonly Skill[],
+  retiredIds: readonly string[] = [],
+  localSkillNames: Readonly<Record<string, string>> = {},
+): Skill | null {
+  const name = retiredLocalSkillName(reference, retiredIds, localSkillNames);
+  if (name === null) return null;
+  const key = workflowSkillReferenceKey(`local:${name}`);
+  return (
+    skills.find(
+      (skill) =>
+        skill.source.kind === "local" &&
+        workflowSkillReferenceKey(`local:${skill.name}`) === key,
+    ) ?? null
   );
 }
 
@@ -45,15 +79,32 @@ export function isMissingLocalSkill(
  * Lists the plugin Skills that may stand in for a missing local Skill.
  *
  * Candidates are a suggestion the user confirms, never a resolution rule: a shared name does not
- * mean shared content. A reference that resolves, even to an unusable Skill, has none.
+ * mean shared content. A reference that resolves, even to an unusable Skill, has none. A retired
+ * local catalog ID with a usable same-named local Skill offers that local Skill instead.
  */
 export function localSkillReplacementCandidates(
   reference: string,
   skills: readonly Skill[],
   retiredIds: readonly string[] = [],
+  localSkillNames: Readonly<Record<string, string>> = {},
 ): Skill[] {
-  if (!isMissingLocalSkill(reference, skills, retiredIds)) return [];
-  const key = workflowSkillReferenceKey(reference);
+  if (!isMissingLocalSkill(reference, skills, retiredIds, localSkillNames)) {
+    return [];
+  }
+  const currentLocal = currentLocalSkillReplacement(
+    reference,
+    skills,
+    retiredIds,
+    localSkillNames,
+  );
+  if (currentLocal?.availability === "available") return [];
+  const name = localSkillNameForReference(
+    reference,
+    retiredIds,
+    localSkillNames,
+  );
+  if (name === null) return [];
+  const key = workflowSkillReferenceKey(`local:${name}`);
   return skills.filter(
     (skill) =>
       skill.source.kind === "plugin" &&
@@ -94,12 +145,31 @@ export function localSkillReplacementsStillValid(
   replacements: readonly LocalSkillReplacement[],
   skills: readonly Skill[],
   retiredIds: readonly string[] = [],
+  localSkillNames: Readonly<Record<string, string>> = {},
 ): boolean {
-  return replacements.every(({ reference, catalogId }) =>
-    localSkillReplacementCandidates(reference, skills, retiredIds).some(
-      (skill) => skill.id === catalogId,
-    ),
-  );
+  return replacements.every(({ reference, catalogId }) => {
+    if (
+      localSkillReplacementCandidates(
+        reference,
+        skills,
+        retiredIds,
+        localSkillNames,
+      ).some((skill) => skill.id === catalogId)
+    ) {
+      return true;
+    }
+    const currentLocal = currentLocalSkillReplacement(
+      reference,
+      skills,
+      retiredIds,
+      localSkillNames,
+    );
+    return (
+      currentLocal !== null &&
+      currentLocal.id === catalogId &&
+      currentLocal.availability === "available"
+    );
+  });
 }
 
 /** Reports whether a node binds the same local Skill as `reference`, enabled or not. */

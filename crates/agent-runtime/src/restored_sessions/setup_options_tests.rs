@@ -204,6 +204,7 @@ async fn views(acquired: Acquired, intent: Intent) -> (Vec<State>, Vec<State>, V
         match event.unwrap() {
             PromptSessionEvent::SessionUpdate { update, .. } => prompted.push(state(update)),
             PromptSessionEvent::TurnStarted { .. } => {}
+            PromptSessionEvent::PromptAccepted { .. } => {}
             PromptSessionEvent::Completed { .. } => break,
             unexpected => panic!("unexpected prompt event: {unexpected:?}"),
         }

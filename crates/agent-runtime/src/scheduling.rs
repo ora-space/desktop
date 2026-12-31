@@ -153,7 +153,12 @@ impl ActiveInputState {
                         self.events_since_command_poll.saturating_add(1);
                     ActiveInput::Event(event)
                 }
-                None => ActiveInput::EventsClosed,
+                // Detach publishes the terminal reason before dropping the last
+                // sender. A ready EOF must not overwrite an accepted seal.
+                None => match controls.try_recv() {
+                    Ok(control) => ActiveInput::Control(control),
+                    Err(_) => ActiveInput::EventsClosed,
+                },
             },
             control = controls.recv() => {
                 self.events_since_command_poll = 0;
@@ -286,6 +291,33 @@ mod tests {
             state.recv(&mut events, &mut controls, &mut commands).await,
             ActiveInput::Control(SessionControl::QueueOverflow)
         ));
+    }
+
+    /// Both channel branches can win select after the last prefix item.
+    #[tokio::test]
+    async fn eof_never_masks_a_published_seal() {
+        for _ in 0..64 {
+            let (tx, mut events) = mpsc::channel(1);
+            let (terminal, mut controls) = mpsc::unbounded_channel();
+            let (_commands, rx) = mpsc::unbounded_channel();
+            let mut commands = crate::command::CommandQueue::new(rx);
+            tx.try_send(SessionEvent::update(SessionNotification::new(
+                "session",
+                SessionUpdate::SessionInfoUpdate(SessionInfoUpdate::new()),
+            )))
+            .unwrap();
+            terminal.send(SessionControl::QueueOverflow).unwrap();
+            drop((tx, terminal));
+            let mut state = ActiveInputState::default();
+            assert!(matches!(
+                state.recv(&mut events, &mut controls, &mut commands).await,
+                ActiveInput::Event(SessionEvent::Update(..))
+            ));
+            assert!(matches!(
+                state.recv(&mut events, &mut controls, &mut commands).await,
+                ActiveInput::Control(SessionControl::QueueOverflow)
+            ));
+        }
     }
 
     /// Verifies a ready command is forced through after a bounded event burst.

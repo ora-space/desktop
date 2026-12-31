@@ -116,6 +116,7 @@ export type ContractError =
     | { "code": "agent_model_discovery_failed"; "params": EmptyErrorParams }
     | { "code": "session_busy"; "params": EmptyErrorParams }
     | { "code": "session_stopped"; "params": EmptyErrorParams }
+    | { "code": "prompt_cancelled"; "params": EmptyErrorParams }
     | { "code": "session_load_unsupported"; "params": EmptyErrorParams }
     | {
       "code": "session_mcp_setup_failed";
@@ -123,6 +124,12 @@ export type ContractError =
     }
     | { "code": "session_history_degraded"; "params": EmptyErrorParams }
     | { "code": "session_agent_unchanged"; "params": EmptyErrorParams }
+    | { "code": "session_branch_not_allowed"; "params": EmptyErrorParams }
+    | { "code": "session_branch_message_unchanged"; "params": EmptyErrorParams }
+    | {
+      "code": "session_branch_transcript_too_large";
+      "params": EmptyErrorParams;
+    }
     | { "code": "permission_request_not_pending"; "params": EmptyErrorParams }
     | { "code": "permission_option_invalid"; "params": EmptyErrorParams }
     | { "code": "prompt_empty"; "params": EmptyErrorParams }
@@ -231,8 +238,16 @@ export type ContractError =
       "params": WorkflowRunInputInvalidParams;
     }
     | {
+      "code": "workflow_executor_required";
+      "params": WorkflowExecutorRequiredParams;
+    }
+    | {
       "code": "workflow_skill_not_found";
       "params": WorkflowSkillNotFoundParams;
+    }
+    | {
+      "code": "workflow_local_skill_read_failed";
+      "params": WorkflowLocalSkillReadFailedParams;
     }
     | {
       "code": "workflow_skill_ambiguous";
@@ -287,6 +302,10 @@ export type ContractError =
     | {
       "code": "workflow_node_signal_changed";
       "params": WorkflowNodeSignalChangedParams;
+    }
+    | {
+      "code": "workflow_node_checklist_changed";
+      "params": WorkflowNodeChecklistChangedParams;
     }
     | { "code": "workflow_debug_stale_preview"; "params": EmptyErrorParams }
     | {
@@ -476,6 +495,7 @@ export type PublicError =
   | { "code": "agent_model_discovery_failed"; "params": EmptyErrorParams }
   | { "code": "session_busy"; "params": EmptyErrorParams }
   | { "code": "session_stopped"; "params": EmptyErrorParams }
+  | { "code": "prompt_cancelled"; "params": EmptyErrorParams }
   | { "code": "session_load_unsupported"; "params": EmptyErrorParams }
   | {
     "code": "session_mcp_setup_failed";
@@ -483,6 +503,12 @@ export type PublicError =
   }
   | { "code": "session_history_degraded"; "params": EmptyErrorParams }
   | { "code": "session_agent_unchanged"; "params": EmptyErrorParams }
+  | { "code": "session_branch_not_allowed"; "params": EmptyErrorParams }
+  | { "code": "session_branch_message_unchanged"; "params": EmptyErrorParams }
+  | {
+    "code": "session_branch_transcript_too_large";
+    "params": EmptyErrorParams;
+  }
   | { "code": "permission_request_not_pending"; "params": EmptyErrorParams }
   | { "code": "permission_option_invalid"; "params": EmptyErrorParams }
   | { "code": "prompt_empty"; "params": EmptyErrorParams }
@@ -576,8 +602,16 @@ export type PublicError =
     "params": WorkflowRunInputInvalidParams;
   }
   | {
+    "code": "workflow_executor_required";
+    "params": WorkflowExecutorRequiredParams;
+  }
+  | {
     "code": "workflow_skill_not_found";
     "params": WorkflowSkillNotFoundParams;
+  }
+  | {
+    "code": "workflow_local_skill_read_failed";
+    "params": WorkflowLocalSkillReadFailedParams;
   }
   | {
     "code": "workflow_skill_ambiguous";
@@ -629,6 +663,10 @@ export type PublicError =
   | {
     "code": "workflow_node_signal_changed";
     "params": WorkflowNodeSignalChangedParams;
+  }
+  | {
+    "code": "workflow_node_checklist_changed";
+    "params": WorkflowNodeChecklistChangedParams;
   }
   | { "code": "workflow_debug_stale_preview"; "params": EmptyErrorParams }
   | {
@@ -793,6 +831,23 @@ export type WorkflowDebugTargetRejectedParams = {
 };
 
 /**
+ * Display names of nodes without an explicit executor in the scheduled scope.
+ */
+export type WorkflowExecutorRequiredParams = { nodes: Array<string> };
+
+/**
+ * Names the node and the local Skill whose package could not be read.
+ */
+export type WorkflowLocalSkillReadFailedParams = {
+  nodeId: string;
+  /**
+   * Node label to show; equal to `node_id` when the node carries no title.
+   */
+  nodeTitle: string;
+  localSkillName: string;
+};
+
+/**
  * Names the workflow node and the MCP plugin its frozen graph declares, for a run that cannot
  * start because the MCP plugin is no longer installed.
  */
@@ -803,6 +858,20 @@ export type WorkflowMcpNotFoundParams = {
    */
   nodeTitle: string;
   mcpId: string;
+};
+
+/**
+ * Reports that a checklist confirmation referenced a stale revision or digest.
+ *
+ * The confirmation must be retried against the current revision instead of being applied to a
+ * newer declaration.
+ */
+export type WorkflowNodeChecklistChangedParams = {
+  nodeId: string;
+  expectedRevision: number;
+  expectedDigest: string;
+  actualRevision: number | null;
+  actualDigest: string | null;
 };
 
 /**
@@ -837,14 +906,18 @@ export type WorkflowNodeCompletionBlockerKind =
   | "structured_invalid"
   | "output_missing"
   | "file_missing"
-  | "file_unchanged";
+  | "file_unchanged"
+  | "checklist_missing"
+  | "checklist_confirmation_pending"
+  | "checklist_item_missing"
+  | "checklist_item_unchanged";
 
 /**
  * Carries the declared input a blocker refers to, so a client can name it without parsing text.
  */
 export type WorkflowNodeCompletionBlockerParams = {
   /**
-   * The original `completion.files[].path` declaration that produced the blocker.
+   * The original static file or runtime checklist declaration that produced the blocker.
    */
   path?: string;
 };
@@ -968,6 +1041,11 @@ export type WorkflowSkillNotFoundParams = {
    */
   nodeTitle: string;
   skillId: string;
+  /**
+   * Name of the local Skill this reference points at, including a retired local catalog ID,
+   * so clients can label it without exposing the raw identifier.
+   */
+  localSkillName?: string;
 };
 
 /**

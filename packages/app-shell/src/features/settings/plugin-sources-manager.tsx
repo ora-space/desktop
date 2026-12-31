@@ -1,12 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  Breadcrumb,
-  BreadcrumbItem,
-  BreadcrumbLink,
-  BreadcrumbList,
-  BreadcrumbPage,
-  BreadcrumbSeparator,
   Button,
   Dialog,
   DialogContent,
@@ -28,6 +22,7 @@ import type {
   MarketplaceArtifactRetrievalUpdate,
   MarketplaceSource,
 } from "@ora/contracts";
+import { OverflowText } from "../../components/overflow-text";
 import { PluginSourceAddDialog } from "./plugin-source-add-dialog";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
 import {
@@ -39,12 +34,12 @@ import {
 /**
  * Lists, adds, and removes the backend-persisted marketplace Git sources.
  *
- * Sources are shown in backend precedence order; the first source wins when
- * two sources publish the same plugin id. Adding and removing writes the
+ * Each listing belongs to its publishing source, regardless of list order.
+ * Adding or removing a source writes the
  * configuration immediately, while the cached registry index is refreshed
  * through the normal marketplace sync button owned by `PluginsSettings`.
  */
-export function PluginSourcesManager({ onBack }: { onBack: () => void }) {
+export function PluginSourcesManager() {
   const { t } = useTranslation();
   const showContractError = useContractErrorToast();
   const sourcesQuery = useMarketplaceSources();
@@ -84,26 +79,10 @@ export function PluginSourcesManager({ onBack }: { onBack: () => void }) {
 
   return (
     <div className="space-y-5">
-      <Breadcrumb>
-        <BreadcrumbList>
-          <BreadcrumbItem>
-            <BreadcrumbLink render={<button type="button" onClick={onBack} />}>
-              {t("settings.plugins.title")}
-            </BreadcrumbLink>
-          </BreadcrumbItem>
-          <BreadcrumbSeparator />
-          <BreadcrumbItem>
-            <BreadcrumbPage>
-              {t("settings.plugins.manageSources")}
-            </BreadcrumbPage>
-          </BreadcrumbItem>
-        </BreadcrumbList>
-      </Breadcrumb>
-
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-lg font-semibold">
-          {t("settings.plugins.manageSources")}
-        </h2>
+        <p className="min-w-[min(12rem,100%)] flex-1 text-sm leading-6 text-muted-foreground">
+          {t("settings.plugins.sourcesDescription")}
+        </p>
         <PluginSourceAddDialog />
       </header>
 
@@ -121,13 +100,19 @@ export function PluginSourcesManager({ onBack }: { onBack: () => void }) {
               <span
                 className={`min-w-0 flex-1 ${source.enabled ? "" : "opacity-50"}`}
               >
-                <span className="block truncate text-sm font-medium">
-                  {source.url}
-                </span>
-                <span className="block truncate text-xs text-muted-foreground">
+                <OverflowText
+                  text={source.url}
+                  keyboardReachable
+                  className="text-sm font-medium"
+                />
+                <OverflowText
+                  text={source.branch}
+                  keyboardReachable
+                  className="text-xs text-muted-foreground"
+                >
                   {t("settings.plugins.sourceBranch")}:{" "}
                   <span className="font-mono">{source.branch}</span>
-                </span>
+                </OverflowText>
               </span>
               <label className="flex items-center gap-2">
                 <Switch

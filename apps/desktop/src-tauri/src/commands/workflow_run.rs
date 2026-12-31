@@ -178,6 +178,13 @@ async_backend_command!(
     "Completes one awaiting interactive workflow node through its owned interface."
 );
 async_backend_command!(
+    confirm_workflow_node_checklist,
+    ConfirmWorkflowNodeChecklistRequest,
+    ConfirmWorkflowNodeChecklistResponse,
+    workflow_runs.confirm_workflow_node_checklist,
+    "Confirms the current runtime deliverable checklist revision of an awaiting workflow node."
+);
+async_backend_command!(
     diagnose_workflow_node_failure,
     DiagnoseWorkflowNodeFailureRequest,
     DiagnoseWorkflowNodeFailureResponse,

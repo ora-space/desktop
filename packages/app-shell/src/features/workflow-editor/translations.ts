@@ -1,6 +1,26 @@
 // Pure translation data: safe to compose without importing feature implementation.
 export const workflowEditorTranslations = {
   "zh-CN": {
+    "settings.workflow.stageClean": "本次阶段编辑已清理无效归属",
+    "settings.workflow.stage": "所属阶段",
+    "settings.workflow.stageNew": "新建阶段",
+    "settings.workflow.stageNone": "未分组",
+    "settings.workflow.stageMixed": "多个阶段",
+    "settings.workflow.stageManage": "管理阶段",
+    "settings.workflow.stageReuse": "已使用此颜色",
+    "settings.workflow.stageName": "阶段名称",
+    "settings.workflow.stageDelete": "删除阶段",
+    "settings.workflow.stageUp": "上移",
+    "settings.workflow.stageDown": "下移",
+    "settings.workflow.stageEdit": "编辑阶段",
+    "settings.workflow.stageAll": "显示全部",
+    "settings.workflow.stageNav": "阶段导航",
+    "settings.workflow.stageInvalid": "阶段数据异常，原文已保留",
+    "settings.workflow.stageClear": "移除异常布局",
+    "settings.workflow.stageWarning": "阶段数据提示",
+    "settings.workflow.stageConflict":
+      "无法安全转换图格式，请恢复失败出口。冲突字段",
+    "settings.workflow.stageCount": "已选 {{count}} 个节点",
     "settings.workflow.debug.feedback": "{{name}} 的反馈变量",
     "settings.workflow.debug.review": "预览改动",
     "settings.workflow.debug.invalid": "请检查{{field}}的值及其变量作用域。",
@@ -49,6 +69,8 @@ export const workflowEditorTranslations = {
     "settings.workflow.exportError": "无法导出工作流文件。",
     "settings.workflow.transfer.importTitle": "确认导入",
     "settings.workflow.transfer.importFailedTitle": "无法导入",
+    "settings.workflow.transfer.definitionInvalid":
+      "工作流定义无效：{{details}}",
     "settings.workflow.transfer.pickDescription":
       "选择一个由 Ora 导出的 .reactflow.json 文件，确认内容后再创建。",
     "settings.workflow.transfer.dropZoneTitle": "拖入文件，或点击选择",
@@ -109,6 +131,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.transfer.status.unavailable": "不可用",
     "settings.workflow.transfer.status.unknown": "读取失败",
     "settings.workflow.transfer.status.missing": "未安装",
+    "settings.workflow.transfer.status.needsUpdate": "需更新",
     "settings.workflow.transfer.status.ambiguous": "来源有歧义",
     "settings.workflow.transfer.chooseSkillSource":
       "导入后请到工作流编辑器移除该绑定，并选择具体 Skill 来源。",
@@ -132,6 +155,13 @@ export const workflowEditorTranslations = {
     "settings.workflow.replacement.importReady":
       "导入后，{{total}} 个本地 Skill 将改用插件版，其他依赖都已就绪。",
     "settings.workflow.replacement.applyNodes": "替换 {{total}} 个节点",
+    "settings.workflow.replacement.updateLocal": "更新为当前本地 Skill",
+    "settings.workflow.replacement.updateLocalNodes":
+      "更新为当前本地 Skill（{{total}} 个节点）",
+    "settings.workflow.replacement.updatedLocal":
+      "已更新 {{total}} 个节点中的本地 Skill「{{name}}」",
+    "settings.workflow.replacement.localUnavailable":
+      "当前同名本地 Skill 不可用，请到 Skills 页修复或重新导入，或先替换为同名插件 Skill。",
     "settings.workflow.replacement.applied":
       "已在 {{total}} 个节点中替换「{{name}}」",
     "settings.workflow.replacement.publish": "替换并发布新版本",
@@ -187,6 +217,9 @@ export const workflowEditorTranslations = {
     "settings.workflow.emptyDescription":
       "新建或导入一个工作流，开始在画布中编排节点。",
     "settings.workflow.loading": "正在加载工作流…",
+    "settings.workflow.creationWorkspace":
+      "请先创建或选择工作区，再添加 Agent 节点。",
+    "settings.workflow.chooseCreationModel": "请选择这个节点使用的模型。",
     "settings.workflow.loadError": "无法加载工作流。",
     "settings.workflow.canvas": "工作流画布",
     "settings.workflow.duplicateNodes": "原位复制",
@@ -263,6 +296,13 @@ export const workflowEditorTranslations = {
     "settings.workflow.nodeSuffix": "{{type}}节点",
     "settings.workflow.section.inputVariables": "输入变量",
     "settings.workflow.section.parameters": "参数",
+    "settings.workflow.section.core": "基础配置",
+    "settings.workflow.section.capabilities": "能力与工具",
+    "settings.workflow.section.interactionAndOutput": "交互与输出",
+    "settings.workflow.section.faultTolerance": "容错与重试",
+    "settings.workflow.section.scriptSource": "运行环境与来源",
+    "settings.workflow.section.scriptIo": "输入与输出",
+    "settings.workflow.section.scriptRuntime": "执行配置",
     "settings.workflow.field.initialPrompt": "初始 Prompt",
     "settings.workflow.field.inputVariableName": "变量名 {{index}}",
     "settings.workflow.field.inputVariableNamePlaceholder": "变量名",
@@ -475,6 +515,10 @@ export const workflowEditorTranslations = {
     "settings.workflow.field.condition": "分支条件",
     "settings.workflow.field.aggregation": "聚合候选",
     "settings.workflow.field.instruction": "执行指令",
+    "settings.workflow.onlyOriginalAgent": "仅限原 Agent（{{agent}}）",
+    "settings.workflow.onlyAgent": "仅限此 Agent",
+    "settings.workflow.localModelPreview": "本机自动匹配 · 原配置 {{original}}",
+    "settings.workflow.chooseAgentModel": "请重新选择 Agent 和模型",
     "settings.workflow.field.agentModel": "Agent 模型",
     "settings.workflow.field.role": "角色",
     "settings.workflow.nodeParameters": "配置参数",
@@ -592,7 +636,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.promptInactivity.wait": "持续等待",
     "settings.workflow.promptInactivity.unbounded": "无限等待（需手动停止）",
     "settings.workflow.promptInactivity.hint":
-      "持续等待时，收到进展会重新计时。连续 {{minutes}} 分钟无进展后本轮失败；节点按失败重试设置处理。",
+      "持续等待时，收到进展会重新计时。连续 {{minutes}} 分钟无进展后本轮失败，不会自动重发。",
     "settings.workflow.field.interactiveDescription":
       "开启后节点首轮结束会停在等待人工输入，可在节点内持续对话。",
     "settings.workflow.field.completionSignal": "完成判定",
@@ -611,7 +655,8 @@ export const workflowEditorTranslations = {
     "settings.workflow.failureBlock.invalid": "请输入 1 到 4000 个字符。",
     "settings.workflow.failureBlock.strategyChanged":
       "完成策略已切换为 Agent 完成信号。",
-    "settings.workflow.failureBlock.unavailable": "容器内仅自动 Agent 节点支持任务阻塞。",
+    "settings.workflow.failureBlock.unavailable":
+      "容器内仅自动 Agent 节点支持任务阻塞。",
     "settings.workflow.failureBlock.requiresMcp":
       "Agent 需要支持 HTTP MCP 才能提交任务判定。",
     "settings.workflow.handoff.toggle": "交接说明",
@@ -628,6 +673,21 @@ export const workflowEditorTranslations = {
     "settings.workflow.completion.remove": "移除文件 {{index}}",
     "settings.workflow.completion.add": "添加文件",
     "settings.workflow.completion.count": "{{count}} / {{max}} 个文件",
+    "settings.workflow.completion.checklist.toggle": "运行时交付物清单",
+    "settings.workflow.completion.checklist.hint":
+      "启用后，Agent 在运行时声明文件交付物清单，由你确认后按该修订验收；启用会写入 schemaVersion 10。",
+    "settings.workflow.completion.checklist.unavailable.nonInteractive":
+      "交付物清单仅支持交互式 Agent 节点。",
+    "settings.workflow.completion.checklist.unavailable.container":
+      "交付物清单仅支持根级 Agent 节点，容器内成员暂不支持。",
+    "settings.workflow.completion.checklist.unavailable.endTurn":
+      "交付物清单需要完成判定为“智能体显式上报完成”。",
+    "settings.workflow.completion.checklist.invalid":
+      "当前配置不满足交付物清单的启用条件（根级交互式 Agent、completionSignal: agent、schemaVersion 10）。",
+    "settings.workflow.completion.checklist.invalidValue":
+      "completion.checklist 只能显式为 true；false、null 或其他值都会被图校验拒绝。",
+    "settings.workflow.completionSignal.checklistRequiresAgent":
+      "已启用交付物清单，完成判定必须保持为“智能体显式上报完成”；如需切换，请先关闭交付物清单。",
     "settings.workflow.completion.pathIssue.empty": "请填写文件路径。",
     "settings.workflow.completion.pathIssue.tooLong":
       "路径不能超过 {{max}} 个 UTF-8 字节。",
@@ -654,13 +714,13 @@ export const workflowEditorTranslations = {
       "单段路径不能超过 255 个字节或 UTF-16 编码单元。",
     "settings.workflow.completion.pathIssue.tooDeep":
       "路径不能超过 32 层目录。",
-    "settings.workflow.field.retry": "失败自动重试",
+    "settings.workflow.field.retry": "发送前失败自动重试",
     "settings.workflow.field.retryMaxRetries": "最多重试次数",
     "settings.workflow.field.retryInitialDelay": "首次等待（秒）",
     "settings.workflow.retry.hintFailures":
-      "Agent 会话出错，或 Agent 的回复不符合结构化输出 Schema、拒绝执行、因未知原因停止时，自动重新运行本节点。",
+      "只有确认本轮尚未发送指令时，才会自动重试启动失败。",
     "settings.workflow.retry.hintFeedback":
-      "因回复问题重试时，会告诉 Agent 上一次失败的原因。",
+      "会话绑定后，即使超时、断连或回复格式错误，也不会自动重新运行节点。",
     "settings.workflow.retry.hintBackoff":
       "首次等待之后，每次等待时间翻倍，最长 {{max}} 秒；重试前不会回滚文件改动。",
     "settings.workflow.retry.hintInteractive": "交互模式的节点不会自动重试。",
@@ -722,6 +782,27 @@ export const workflowEditorTranslations = {
     "settings.workflow.deleteNode": "删除节点",
   },
   "en-US": {
+    "settings.workflow.stageClean":
+      "Removed dangling assignments during stage editing",
+    "settings.workflow.stage": "Stage",
+    "settings.workflow.stageNew": "New stage",
+    "settings.workflow.stageNone": "Ungrouped",
+    "settings.workflow.stageMixed": "Mixed stages",
+    "settings.workflow.stageManage": "Manage stages",
+    "settings.workflow.stageReuse": "Color already used",
+    "settings.workflow.stageName": "Stage name",
+    "settings.workflow.stageDelete": "Delete stage",
+    "settings.workflow.stageUp": "Move up",
+    "settings.workflow.stageDown": "Move down",
+    "settings.workflow.stageEdit": "Edit stages",
+    "settings.workflow.stageAll": "Show all",
+    "settings.workflow.stageNav": "Stage navigation",
+    "settings.workflow.stageInvalid": "Invalid stage data retained",
+    "settings.workflow.stageClear": "Remove invalid layout",
+    "settings.workflow.stageWarning": "Stage data warning",
+    "settings.workflow.stageConflict":
+      "Restore the failure route to avoid losing fields",
+    "settings.workflow.stageCount": "{{count}} nodes selected",
     "settings.workflow.debug.feedback": "Feedback for {{name}}",
     "settings.workflow.debug.review": "Preview changes",
     "settings.workflow.debug.invalid":
@@ -778,6 +859,8 @@ export const workflowEditorTranslations = {
     "settings.workflow.exportError": "The workflow file could not be exported.",
     "settings.workflow.transfer.importTitle": "Review import",
     "settings.workflow.transfer.importFailedTitle": "Can’t import",
+    "settings.workflow.transfer.definitionInvalid":
+      "Invalid workflow definition: {{details}}",
     "settings.workflow.transfer.pickDescription":
       "Choose a .reactflow.json file exported from Ora, then review it before anything is created.",
     "settings.workflow.transfer.dropZoneTitle":
@@ -846,6 +929,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.transfer.status.unavailable": "Unavailable",
     "settings.workflow.transfer.status.unknown": "Read failed",
     "settings.workflow.transfer.status.missing": "Not installed",
+    "settings.workflow.transfer.status.needsUpdate": "Needs update",
     "settings.workflow.transfer.status.ambiguous": "Ambiguous source",
     "settings.workflow.transfer.chooseSkillSource":
       "After importing, remove this binding in the workflow editor and select a specific Skill source.",
@@ -870,6 +954,14 @@ export const workflowEditorTranslations = {
     "settings.workflow.replacement.importReady":
       "After import, {{total}} local Skills will use the plugin version. Every other dependency is ready.",
     "settings.workflow.replacement.applyNodes": "Replace in {{total}} nodes",
+    "settings.workflow.replacement.updateLocal":
+      "Update to current local Skill",
+    "settings.workflow.replacement.updateLocalNodes":
+      "Update to current local Skill ({{total}} nodes)",
+    "settings.workflow.replacement.updatedLocal":
+      "Updated the local Skill in {{total}} nodes: “{{name}}”",
+    "settings.workflow.replacement.localUnavailable":
+      "The same-named local Skill is unavailable. Repair or re-import it on the Skills page, or replace it with a same-named plugin Skill.",
     "settings.workflow.replacement.applied":
       "Replaced “{{name}}” in {{total}} nodes",
     "settings.workflow.replacement.publish": "Replace and publish new version",
@@ -929,6 +1021,9 @@ export const workflowEditorTranslations = {
     "settings.workflow.emptyDescription":
       "Create or import a workflow to start arranging nodes on the canvas.",
     "settings.workflow.loading": "Loading workflow…",
+    "settings.workflow.creationWorkspace":
+      "Create or select a workspace before adding an Agent node.",
+    "settings.workflow.chooseCreationModel": "Choose a model for this node.",
     "settings.workflow.loadError": "Unable to load the workflow.",
     "settings.workflow.canvas": "Workflow canvas",
     "settings.workflow.duplicateNodes": "Duplicate",
@@ -1011,6 +1106,13 @@ export const workflowEditorTranslations = {
     "settings.workflow.nodeSuffix": "{{type}} node",
     "settings.workflow.section.inputVariables": "Input variables",
     "settings.workflow.section.parameters": "Parameters",
+    "settings.workflow.section.core": "Core",
+    "settings.workflow.section.capabilities": "Capabilities",
+    "settings.workflow.section.interactionAndOutput": "Interaction & output",
+    "settings.workflow.section.faultTolerance": "Reliability & retry",
+    "settings.workflow.section.scriptSource": "Runtime & source",
+    "settings.workflow.section.scriptIo": "Inputs & outputs",
+    "settings.workflow.section.scriptRuntime": "Execution settings",
     "settings.workflow.field.initialPrompt": "Initial prompt",
     "settings.workflow.field.inputVariableName": "Variable name {{index}}",
     "settings.workflow.field.inputVariableNamePlaceholder": "Variable name",
@@ -1247,6 +1349,12 @@ export const workflowEditorTranslations = {
     "settings.workflow.field.condition": "Branch condition",
     "settings.workflow.field.aggregation": "Aggregation candidates",
     "settings.workflow.field.instruction": "Instructions",
+    "settings.workflow.onlyOriginalAgent":
+      "Only use the original agent ({{agent}})",
+    "settings.workflow.onlyAgent": "Only use this agent",
+    "settings.workflow.localModelPreview":
+      "Matched locally · Original {{original}}",
+    "settings.workflow.chooseAgentModel": "Choose an Agent and model",
     "settings.workflow.field.agentModel": "Agent model",
     "settings.workflow.field.role": "Role",
     "settings.workflow.nodeParameters": "Configured parameters",
@@ -1375,7 +1483,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.promptInactivity.unbounded":
       "Wait indefinitely (stop manually)",
     "settings.workflow.promptInactivity.hint":
-      "Progress renews the wait. The turn fails after {{minutes}} minutes without progress and the node follows its retry-on-failure setting.",
+      "Progress renews the wait. The turn fails after {{minutes}} minutes without progress without automatically resending the prompt.",
     "settings.workflow.field.interactiveDescription":
       "When enabled the node pauses for human input after its first turn, so you can keep conversing inside the node.",
     "settings.workflow.field.completionSignal": "Completion rule",
@@ -1416,6 +1524,22 @@ export const workflowEditorTranslations = {
     "settings.workflow.completion.remove": "Remove file {{index}}",
     "settings.workflow.completion.add": "Add file",
     "settings.workflow.completion.count": "{{count}} / {{max}} files",
+    "settings.workflow.completion.checklist.toggle":
+      "Runtime deliverable checklist",
+    "settings.workflow.completion.checklist.hint":
+      "When enabled, the Agent declares a file deliverable checklist at runtime, you confirm it, and completion is checked against that revision. Enabling writes schemaVersion 10.",
+    "settings.workflow.completion.checklist.unavailable.nonInteractive":
+      "The deliverable checklist is only supported on interactive Agent nodes.",
+    "settings.workflow.completion.checklist.unavailable.container":
+      "The deliverable checklist is only supported on root-level Agent nodes; container members are not supported yet.",
+    "settings.workflow.completion.checklist.unavailable.endTurn":
+      'The deliverable checklist requires the completion rule "agent explicit signal".',
+    "settings.workflow.completion.checklist.invalid":
+      "This configuration cannot keep the deliverable checklist (it needs a root interactive Agent, completionSignal: agent and schemaVersion 10).",
+    "settings.workflow.completion.checklist.invalidValue":
+      "completion.checklist must be explicitly true; false, null or other values are rejected by graph validation.",
+    "settings.workflow.completionSignal.checklistRequiresAgent":
+      'The runtime deliverable checklist is enabled, so the completion rule must stay "agent explicit signal"; turn off the checklist first to switch it.',
     "settings.workflow.completion.pathIssue.empty": "Enter a file path.",
     "settings.workflow.completion.pathIssue.tooLong":
       "The path must not exceed {{max}} UTF-8 bytes.",
@@ -1443,13 +1567,13 @@ export const workflowEditorTranslations = {
       "Each path segment must not exceed 255 bytes or UTF-16 units.",
     "settings.workflow.completion.pathIssue.tooDeep":
       "The path must not nest deeper than 32 directories.",
-    "settings.workflow.field.retry": "Retry on failure",
+    "settings.workflow.field.retry": "Retry before sending",
     "settings.workflow.field.retryMaxRetries": "Max retries",
     "settings.workflow.field.retryInitialDelay": "First wait (seconds)",
     "settings.workflow.retry.hintFailures":
-      "Reruns this node when the agent session fails, or when the agent's reply doesn't match the structured output schema, is a refusal, or stops for an unknown reason.",
+      "Retries setup failures only when the workflow can confirm the prompt was never sent.",
     "settings.workflow.retry.hintFeedback":
-      "When retrying after a reply problem, the agent is told why the previous attempt failed.",
+      "After session binding, a timeout, disconnect or invalid reply will not restart this node.",
     "settings.workflow.retry.hintBackoff":
       "After the first wait, each wait doubles, up to {{max}} seconds. File changes are not rolled back before a retry.",
     "settings.workflow.retry.hintInteractive":

@@ -66,11 +66,27 @@ pub(super) fn is_interactive_verdict_turn(
 
 /// Materializes the current turn's verdict and blockers before the guarded park commits.
 /// Unsignaled or abnormal turns discard their report and explicitly clear any previous turn.
+#[cfg(test)]
 pub(crate) fn completion_payload_with_task_verdict(
+    snapshot: CompletionSnapshot,
+    meta: &CompletionMeta,
+    park: Option<&InteractiveVerdictPark>,
+    completion: Option<&AgentCompletion>,
+) -> serde_json::Value {
+    completion_payload_with_task_verdict_and_declared(
+        snapshot, meta, park, completion, /*declared_files*/ None,
+    )
+}
+
+/// Builds the park payload with an explicit declared-files binding when the checklist gate
+/// already computed it; `Some(None)` records an incomplete binding as JSON null (fail-closed)
+/// instead of letting an empty array prove equality at completion time.
+pub(crate) fn completion_payload_with_task_verdict_and_declared(
     mut snapshot: CompletionSnapshot,
     meta: &CompletionMeta,
     park: Option<&InteractiveVerdictPark>,
     completion: Option<&AgentCompletion>,
+    declared_files_override: Option<Option<BTreeMap<String, String>>>,
 ) -> serde_json::Value {
     let Some(park) = park else {
         return completion_payload_with_meta(&snapshot, meta);
@@ -96,11 +112,14 @@ pub(crate) fn completion_payload_with_task_verdict(
     verdict["declaredFiles"] = serde_json::Value::Null;
     if park.verdict.is_some() {
         verdict["outputDigest"] = serde_json::json!(snapshot.output_digest);
-        let declared_files = match completion {
-            None => Some(BTreeMap::new()),
-            Some(completion) => park.workspace_root.as_ref().and_then(|root| {
-                observe_declared_worktree_files(root, completion).content_digests()
-            }),
+        let declared_files = match declared_files_override {
+            Some(declared_files) => declared_files,
+            None => match completion {
+                None => Some(BTreeMap::new()),
+                Some(completion) => park.workspace_root.as_ref().and_then(|root| {
+                    observe_declared_worktree_files(root, completion).content_digests()
+                }),
+            },
         };
         verdict["declaredFiles"] =
             serde_json::json!(declared_files.map(|files| files.into_iter().collect::<Vec<_>>()));

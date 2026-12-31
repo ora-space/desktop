@@ -25,6 +25,51 @@ pub(crate) struct ConfigChangeRequest {
     pub(crate) accepted: oneshot::Sender<Result<ConfigChangeRoute, RuntimeError>>,
 }
 
+/// Answers whether a session actor can currently be branched and what options it holds.
+pub(crate) enum BranchActorState {
+    /// No prompt is running; branching is allowed and live options may be inherited.
+    Idle {
+        config_options: Option<Vec<SessionConfigOption>>,
+        prompt_accepted: bool,
+    },
+    /// A prompt or active turn currently holds the session.
+    Busy,
+}
+
+/// One send, returned intact to the manager if eviction won the admission race.
+pub(crate) struct PromptCommand {
+    pub(crate) resumed: Option<crate::prompt::ParkedAdmission>,
+    pub(crate) operation_id: u64,
+    pub(crate) prompt: Vec<ContentBlock>,
+    pub(crate) record_prompt: RecordedTurn,
+    pub(crate) commit_admission:
+        Option<Box<dyn FnOnce() -> Result<(), RuntimeError> + Send + Sync>>,
+    pub(crate) inactivity_policy: PromptInactivityPolicy,
+    /// Applied by the attach this prompt performs, and ignored when none is needed.
+    pub(crate) model: Option<String>,
+    /// Where the actor reports why this turn ended, read by the turn's owner.
+    pub(crate) end_report: PromptEndReport,
+    pub(crate) events: mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
+}
+
+/// A completed close permits revalidation. An explicit stop cancels the pending send.
+pub(crate) type ParkedResult = Result<crate::routing::ChannelIdentity, RuntimeError>;
+
+/// The manager must release lifecycle before waiting for an old registration.
+pub(crate) enum PromptAdmission {
+    Accepted,
+    Parked {
+        request: Box<PromptCommand>,
+        closed: oneshot::Receiver<ParkedResult>,
+    },
+}
+
+/// Only an explicit session stop cancels a send waiting for an idle close.
+pub(crate) enum StopOrigin {
+    Explicit,
+    Retirement,
+}
+
 /// Carries one owned operation or lifecycle observation to the session's serialized actor.
 pub(crate) enum RuntimeCommand {
     McpDesiredMaybeChanged,
@@ -35,23 +80,15 @@ pub(crate) enum RuntimeCommand {
         accepted: oneshot::Sender<Result<(), RuntimeError>>,
     },
     Prompt {
-        operation_id: u64,
-        prompt: Vec<ContentBlock>,
-        record_prompt: RecordedTurn,
-        commit_admission: Option<Box<dyn FnOnce() -> Result<(), RuntimeError> + Send + Sync>>,
-        inactivity_policy: PromptInactivityPolicy,
-        /// Applied by the attach this prompt performs, and ignored when none is needed.
-        model: Option<String>,
-        /// Where the actor reports why this turn ended, read by the turn's owner.
-        end_report: PromptEndReport,
-        events: mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
-        accepted: oneshot::Sender<Result<(), RuntimeError>>,
+        request: PromptCommand,
+        accepted: oneshot::Sender<Result<PromptAdmission, RuntimeError>>,
     },
     RespondToPermission {
         request: RespondToPermissionRequest,
         response: oneshot::Sender<Result<RespondToPermissionResponse, RuntimeError>>,
     },
     Stop {
+        origin: StopOrigin,
         response: oneshot::Sender<Result<StopSessionResponse, RuntimeError>>,
     },
     CancelActivePrompt {
@@ -68,6 +105,10 @@ pub(crate) enum RuntimeCommand {
     /// Drains idle traffic and answers whether any of it belonged to a turn.
     TakeIdleTurnTraffic {
         response: oneshot::Sender<bool>,
+    },
+    /// Reports whether a branch can be created from this session right now.
+    InspectBranchState {
+        response: oneshot::Sender<BranchActorState>,
     },
     Cancel {
         operation_id: u64,
@@ -113,6 +154,35 @@ impl CommandQueue {
     /// A queue no host can reach, lent to the actor while its real queue is read elsewhere.
     pub(crate) fn detached() -> Self {
         Self::new(mpsc::unbounded_channel().1)
+    }
+
+    /// Wait for a stop of this prompt only. A cancelled wait leaves all other commands
+    /// in FIFO order for the active loop, including cancels of following views.
+    pub(crate) async fn wait_for_prompt_stop(
+        &mut self,
+        operation_id: u64,
+        turn_id: &str,
+    ) -> Option<RuntimeCommand> {
+        let matches_stop = |command: &RuntimeCommand| match command {
+            RuntimeCommand::Stop { .. } => true,
+            RuntimeCommand::Cancel {
+                operation_id: id, ..
+            } => *id == operation_id,
+            RuntimeCommand::CancelActivePrompt { target_turn_id } => {
+                target_turn_id.as_deref().is_none_or(|id| id == turn_id)
+            }
+            _ => false,
+        };
+        if let Some(index) = self.returned.iter().position(matches_stop) {
+            return self.returned.remove(index);
+        }
+        while let Some(command) = self.recv_new().await {
+            if matches_stop(&command) {
+                return Some(command);
+            }
+            self.hand_back(command);
+        }
+        None
     }
 
     /// Receives the next command, a handed-back one first; `None` once the host dropped its handle.

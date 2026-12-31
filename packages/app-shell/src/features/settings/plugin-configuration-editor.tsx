@@ -555,7 +555,7 @@ function ConfigurationBreadcrumb({
       <BreadcrumbList>
         <BreadcrumbItem>
           <BreadcrumbLink render={<button type="button" onClick={onBack} />}>
-            {t("settings.plugins.manageInstalled")}
+            {t("settings.plugins.installed")}
           </BreadcrumbLink>
         </BreadcrumbItem>
         <BreadcrumbSeparator />

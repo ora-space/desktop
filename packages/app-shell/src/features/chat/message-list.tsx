@@ -31,18 +31,23 @@ import {
   ChatLinkContext,
   type ChatLinkContextValue,
 } from "./chat-link/context";
-import { MessageListRowView } from "./message-list-row";
 import {
   buildMessageListRows,
   estimateMessageListRowSize,
   MESSAGE_LIST_VIRTUALIZE_MIN_ROWS,
   rowIndexForAnchor,
+  type BranchDividerPlacement,
 } from "./message-list-rows";
+import {
+  MessageListRowView,
+  type MessageActionsProps,
+} from "./message-list-row";
 import type * as acp from "@agentclientprotocol/sdk";
 import type { SessionSetupPresentation } from "./session-setup";
 
 interface MessageListProps {
   turns: ChatTurn[];
+  hideInitialUserMessage?: boolean;
   /** Model switches to draw between the turns they happened after. */
   modelChanges?: ChatModelChange[];
   userName: string;
@@ -55,6 +60,10 @@ interface MessageListProps {
   availableCommands?: acp.AvailableCommand[];
   /** Optional presentation override for chats embedded inside another surface. */
   conversationNavigation?: ConversationNavigationPresentation;
+  /** Branch inheritance boundary drawn between inherited and new turns. */
+  branchDivider?: BranchDividerPlacement;
+  /** Edit and branch actions for historical turns. */
+  actions?: MessageActionsProps;
 }
 
 const EMPTY_MODEL_CHANGES: ChatModelChange[] = [];
@@ -62,6 +71,7 @@ const EMPTY_MODEL_CHANGES: ChatModelChange[] = [];
 /** The scrollable turn thread, kept pinned to live ACP activity unless the reader scrolls away. */
 export function MessageList({
   turns,
+  hideInitialUserMessage = false,
   modelChanges = EMPTY_MODEL_CHANGES,
   userName,
   isResponding,
@@ -71,6 +81,8 @@ export function MessageList({
   workspaceId,
   availableCommands = [],
   conversationNavigation,
+  branchDivider,
+  actions,
 }: MessageListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -86,7 +98,6 @@ export function MessageList({
   const [artifactCache] = useState(
     () => new Map<string, TurnArtifactCacheEntry>(),
   );
-  const [viewportHeight, setViewportHeight] = useState(0);
   const artifactIndices = useMemo(
     () => collectCumulativeArtifactIndices(turns, artifactCache),
     [artifactCache, turns],
@@ -105,10 +116,13 @@ export function MessageList({
     return null;
   }, [artifactIndex, cwd, projectId, taskId]);
   const lastTurn = turns.at(-1);
+  const awaitingResponse =
+    lastTurn?.items.length === 0 && lastTurn.status === "streaming";
   const lastAnchorId =
-    lastTurn === undefined
+    lastTurn === undefined ||
+    (hideInitialUserMessage && turns.length === 1 && awaitingResponse)
       ? null
-      : `${lastTurn.id}:${lastTurn.items.length === 0 && lastTurn.status === "streaming" ? "user" : "response"}`;
+      : `${lastTurn.id}:${awaitingResponse ? "user" : "response"}`;
   const lastItem = lastTurn?.items.at(-1);
   const lastUserMessageId = lastTurn?.userMessage.id;
   // Hide the running indicator while the answer itself is streaming: the growing
@@ -127,26 +141,30 @@ export function MessageList({
     (sessionSetups.every((setup) => setup.turnIndex !== turns.length - 1) ||
       lastTurn?.responseStartedAt !== undefined) &&
     (!streamingBody || retrying);
-  const rows = useMemo(
-    () => buildMessageListRows(turns, modelChanges, showRunning, sessionSetups),
-    [modelChanges, sessionSetups, showRunning, turns],
-  );
-  const windowed =
-    viewportHeight > 0 && rows.length >= MESSAGE_LIST_VIRTUALIZE_MIN_ROWS;
-
-  useLayoutEffect(() => {
-    const element = scrollRef.current;
-    if (element === null) return;
-    const sync = () => {
-      const next = element.clientHeight;
-      setViewportHeight((current) => (current === next ? current : next));
-    };
-    sync();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(sync);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
+  const embedded = conversationNavigation?.placement === "container";
+  const rows = useMemo(() => {
+    const list = buildMessageListRows(
+      turns,
+      modelChanges,
+      showRunning,
+      sessionSetups,
+      branchDivider,
+      hideInitialUserMessage,
+    );
+    // Keep the last answer in view when the step controls leave only a few lines.
+    return embedded ? list.filter((row) => row.type !== "pad") : list;
+  }, [
+    embedded,
+    branchDivider,
+    hideInitialUserMessage,
+    modelChanges,
+    sessionSetups,
+    showRunning,
+    turns,
+  ]);
+  // The virtualizer measures the viewport after mounting. Rendering every row
+  // before that measurement can block the first paint of a loaded transcript.
+  const windowed = rows.length >= MESSAGE_LIST_VIRTUALIZE_MIN_ROWS;
 
   // eslint-disable-next-line react-hooks/incompatible-library -- the virtualizer instance is consumed during render (getTotalSize / getVirtualItems); compiler memoization of this list is not required
   const virtualizer = useVirtualizer({
@@ -253,7 +271,11 @@ export function MessageList({
             key={row.key}
             data-index={virtualItem.index}
             ref={virtualizer.measureElement}
-            className="absolute left-0 top-0 w-full"
+            className={
+              embedded
+                ? "absolute inset-x-5 top-0"
+                : "absolute left-0 top-0 w-full"
+            }
             style={{ transform: `translateY(${virtualItem.start}px)` }}
           >
             <MessageListRowView
@@ -262,6 +284,7 @@ export function MessageList({
               userName={userName}
               availableCommands={availableCommands}
               chatLinkForTurn={chatLinkForTurn}
+              {...actions}
             />
           </div>
         );
@@ -274,13 +297,16 @@ export function MessageList({
           userName={userName}
           availableCommands={availableCommands}
           chatLinkForTurn={chatLinkForTurn}
+          {...actions}
         />
       ));
 
   return (
     <ChatLinkContext.Provider value={chatLinkValue}>
-      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-        <div className="min-h-0 flex-1 overflow-hidden">
+      <div
+        className={`relative flex flex-1 flex-col overflow-hidden ${embedded ? "min-h-12 has-[nav]:min-h-16" : "min-h-0"}`}
+      >
+        <div className="relative min-h-0 flex-1 overflow-hidden">
           <TextEditContextMenu
             editable={false}
             hasSelection={menuHasSelection}
@@ -305,6 +331,9 @@ export function MessageList({
                 ref={scrollRef}
                 onScroll={navigation.handleScroll}
                 onWheel={(event) => navigation.handleWheel(event.deltaY)}
+                onKeyDown={(event) =>
+                  navigation.handleKeyDown(event.key, event.shiftKey)
+                }
                 onPointerDown={navigation.beginPointerScroll}
                 onPointerUp={navigation.endPointerScroll}
                 onPointerCancel={navigation.endPointerScroll}
@@ -349,20 +378,36 @@ export function MessageList({
           >
             <div
               ref={contentRef}
-              className="mx-auto w-full max-w-[760px] px-3 pb-4 pt-5 sm:px-5 sm:pt-8"
+              className={
+                embedded
+                  ? "mx-auto w-full max-w-[760px] px-5 pt-2 pb-1"
+                  : "mx-auto w-full max-w-[760px] px-3 pb-6 pt-5 sm:px-5 sm:pt-8"
+              }
               style={
                 windowed
-                  ? { height: virtualizer.getTotalSize(), position: "relative" }
+                  ? {
+                      height: `calc(${virtualizer.getTotalSize()}px + var(--spacing) * ${embedded ? 1 : 6})`,
+                      position: "relative",
+                    }
                   : undefined
               }
             >
               {renderedRows}
             </div>
           </TextEditContextMenu>
+          {/* The thread dissolves at its lower edge instead of ending in a glyph sliced in half by
+              whatever sits below it (the composer, the workflow step bar). The extra bottom
+              padding above keeps a settled last line clear of the fade. */}
+          <div
+            aria-hidden="true"
+            data-slot="transcript-fade"
+            className={`pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-background to-transparent ${embedded ? "h-1" : "h-5"}`}
+          />
         </div>
         <ConversationNavigator
           {...conversationNavigation}
           turns={turns}
+          hideInitialUserMessage={hideInitialUserMessage}
           activeAnchorId={navigation.activeAnchorId}
           isAtTail={navigation.isAtTail}
           onNavigate={navigation.navigateToAnchor}

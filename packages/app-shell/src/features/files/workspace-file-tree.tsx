@@ -29,12 +29,14 @@ import {
   IconFolderPlus,
   IconFolderShare,
   IconPencil,
+  IconAt,
   IconTrash,
 } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import { localizeContractError } from "../../i18n/contract-error";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
 import { joinOsAbsolutePath } from "../../lib/workspace-path";
+import { addComposerFileSelection } from "../../state/actions/add-composer-file-selection";
 import { usePlatform } from "../../platform";
 import {
   directoryQueryKey,
@@ -447,6 +449,16 @@ function FileTreeContextMenu({
           </ContextMenuItem>
         )}
         <ContextMenuSeparator />
+        {targetKind !== "root" && (
+          <ContextMenuItem
+            onClick={() =>
+              addComposerFileSelection({ path: relativePath, kind: targetKind })
+            }
+          >
+            <IconAt />
+            {t("files.referenceInChat")}
+          </ContextMenuItem>
+        )}
         <ContextMenuItem
           disabled={absolutePath === null}
           onClick={() => {

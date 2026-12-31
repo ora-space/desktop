@@ -22,6 +22,14 @@ started have no row; the frontend derives "not started" by comparing graph nodes
 An interactive node waiting for follow-up input is persisted as `Pending`, and the contract reports
 a running run with such a node as `AwaitingInput` so the sidebar can show that a person is needed.
 
+While Desktop is accepting an agent completion signal, that turn stays `Pending` in storage
+but does not count as a human wait in either list or the run detail. Another waiting node still
+triggers the marker. If the attempt fails or stops and the node remains parked, it counts again.
+Enabling auto-accept alone does not hide a wait. A truncated turn or another known blocker
+that the signal cannot clear stays visible.
+
+The sidebar shows the same amber warning icon for a run with any waiting node and a chat with an outstanding permission request. It replaces the normal status icon until the last request clears or the turn or run ends. Selecting another row or running another branch does not dismiss it.
+
 ## Lifecycle
 
 | Operation                                                                                  | Effect                                                                              |
@@ -67,7 +75,22 @@ interpreters for any script nodes. Creation checks roles and Skills; an enabled 
 needs a valid MCP package at dispatch. A missing Skill, unavailable MCP, or missing script
 interpreter fails with `workflow_skill_not_found`, `workflow_mcp_not_found`, or
 `workflow_script_interpreter_not_found`, naming the node and dependency or runtime. Repairing the
-dependency allows the same run to proceed. A repeated
+dependency allows the same run to proceed. For a local Skill reference (including a retired local
+catalog ID or `local:<name>`), `workflow_skill_not_found` also carries the optional
+`localSkillName`, so the UI names the local Skill instead of exposing a raw UUID. A frozen run
+keeps its exact catalog IDs and never switches to a re-imported local Skill automatically: when a
+same-named local Skill with a different ID exists, resume and restart refuse with the local name,
+and the UI explains the frozen binding and opens the affected node in the editor so the user can
+update it and start a new run; when no same-named local Skill exists or the same-ID local Skill is
+unavailable, the UI prompts re-importing the same-named local Skill to continue this run (when the
+frozen ID is an earlier deleted same-named row, re-import restores only the latest deleted row, so
+the first prompt asks for re-import and after importing another ID the next attempt switches to
+the editor guidance). When switching snapshots or using a receipt without a frozen ID,
+a missing `local:<name>` reference is checked by name in the local library. An absent or
+unavailable entry prompts re-import. An unreadable entry prompts restoring read access.
+If the bound local Skill package cannot be read, precheck returns
+`workflow_local_skill_read_failed` with the node and local Skill name. Desktop asks the operator
+to check the disk or permissions and retry once the package is readable. A repeated
 start of a running run returns that run; restart of a running run returns
 `workflow_run_not_restartable`. Whether an Agent is installed is not part of this precheck: the
 runtime resolves the frozen Agent identity when it opens the node's session and fails with
@@ -205,7 +228,7 @@ parsing or validation fails. The session history is the only source of the full 
 
 A workflow Agent configured with `promptInactivity: "wait"` fails its turn after 30 consecutive
 minutes without progress. Select unbounded waiting explicitly to disable the silence deadline. Nonempty output, changes to a source’s plan, tool status or output, and completed parent-tool permission replies renew the window. A tool stalled in progress
-still reaches the deadline. Silence never resends the prompt. A noninteractive node applies its retry policy after cancellation settles or the old channel is isolated. An interactive first turn fails directly. A human follow-up parks with its session and history. The frozen setting covers all node attempts, loop rounds, and interactive follow-ups.
+still reaches the deadline. Silence never resends the prompt. A timeout fails the attempt after cancellation settles or the old channel is isolated. An interactive first turn fails directly. A human follow-up parks with its session and history. The frozen setting covers all node attempts, loop rounds, and interactive follow-ups.
 See [Agent runtime](../agents/agent-runtime.md#prompt-inactivity-and-retries).
 
 ### Interactive nodes
@@ -237,9 +260,8 @@ blockers completes normally. A stopped, truncated, refused or unknown turn keeps
 input, and `completeWorkflowNode` rejects it with `workflow_node_incomplete` (carrying every blocker)
 unless `force` is requested; a changed turn or output digest returns
 `workflow_node_turn_changed` or `workflow_node_output_changed`, naming the expected and actual
-identity. The step card at the end of the conversation and the bottom-right action are the two
-explicit ways to advance: continue, a confirmed forced completion, or complete-and-advance when the
-card is ready. A confirmation names the `signalId` the user saw; a stale id returns
+identity. The single-line step bar docked at the top of the composer card is the explicit way to
+advance: continue, a confirmed forced completion, or complete-and-advance when the step is ready. A confirmation names the `signalId` the user saw; a stale id returns
 `workflow_node_signal_changed` instead of confirming a newer turn. A failed attempt, a completed node
 and a cancelled run all revoke their attempt tokens, and a restarted Desktop restores the completion
 tool with the persisted session.
@@ -252,7 +274,11 @@ in `completion_forced.retry_reason`. The warning is `retry_without_result`, and 
 remains in `payload.promptFailures` after recovery. Parking, normal completion, automatic
 acceptance and forced completion all use the same final-attempt output window.
 
-A node may declare 1–32 workspace-relative deliverables in `agentConfig.completion.files`, using paths or the minimal glob set: `*` (within one segment), `**` (across directories) and `?`. Character classes, braces, escaping and negation are rejected; matching is case-sensitive with no Unicode normalization, and directories, gitlinks and symbolic links that escape the workspace never count. A graph declaring `completion` requires agent config schema version 4 through 9; version 3 with `completion`, a version above 9, or undefined fields such as `criteria` or `checklist` are rejected by graph parsing instead of being dropped. Version 6 is a superset of v5 and supports `handoff`; any present `handoff` key (including explicit `false`, `null` or a non-boolean) requires version 6. The inspector writes version 4 when the first file is added and clears the declaration, returning to version 3, when the last file is removed and no completion policy remains.
+A node may declare 1–32 workspace-relative deliverables in `agentConfig.completion.files`, using paths or the minimal glob set: `*` (within one segment), `**` (across directories) and `?`. Character classes, braces, escaping and negation are rejected; matching is case-sensitive with no Unicode normalization, and directories, gitlinks and symbolic links that escape the workspace never count. A graph declaring `completion` requires agent config schema version 4 or higher; version 3 with `completion`, a version above 10, or undefined fields such as `criteria` are rejected by graph parsing instead of being dropped. Version 6 is a superset of v5 and supports `handoff`; any present `handoff` key (including explicit `false`, `null` or a non-boolean) requires version 6. The inspector writes version 4 when the first file is added and clears the declaration, returning to version 3, when the last file is removed and no completion policy remains.
+
+Interactive Agent nodes can additionally opt into a **runtime deliverable checklist** with `agentConfig.completion.checklist: true`. Only an explicit `true` is accepted; `false`, `null` and non-boolean values are rejected. The opt-in requires a root-level flat interactive Agent with an explicit `completionSignal: "agent"` and agent config schema version 10; `end_turn`, non-interactive nodes and `foreach`/`while` container members are rejected, while container members may still write version 10 without the checklist. `files` may be omitted when the checklist is enabled, but at least one of `files` or `checklist: true` must be present. The inspector enables the switch only for eligible nodes and writes version 10; turning it off removes the key and falls back to the lowest version the remaining configuration needs, deleting the last static file keeps `completion.checklist: true`, turning interactive off removes the checklist (and a checklist-only completion), and `end_turn` stays disabled while the checklist is enabled.
+
+At runtime the Agent declares 1–32 workspace-relative file items (path, optional `mustChange`, optional plain-text `description`) through the host-only `ora_declare_workflow_checklist` tool on `/mcp/checklist/{server_token}`; the declaration is a separate host capability that never counts as a completion signal. Settled `EndTurn` turns seal a revision (`revision`, `digest`, normalized items sorted by `path`, declaration source) into `payload.deliverableChecklist`, and each park records an `observation` whose `undecidablePaths` list the items whose `mustChange` cannot be proven against the node-start baseline. A human confirms the displayed revision and digest from the step card (`confirmWorkflowNodeChecklist`); confirmation only lifts the checklist gate, never advances or completes the node, and a later agent revision invalidates it. The card shows the checklist items, declaration source, confirmation state, the add/remove/change diff against the confirmed snapshot and the undecidable items of the current revision; `missing`/`invalid` and `unconfirmed` states offer continue or confirm-checklist plus an explicit force, never an ordinary completion, and the continue instruction tells the agent that this step requires a checklist that must be declared through the host tool first, without claiming how the previous turn ended, while a confirmed checklist restores the existing initial-turn, agent-signal and ready branches. Completing checks the current items against the live workspace even while unconfirmed and rejects with `checklist_missing`, `checklist_confirmation_pending`, `checklist_item_missing` or `checklist_item_unchanged`, after which the continue instruction names the refused items; `force` overrides them and records `completion_forced` but never writes a confirmation, and `autoAcceptAgentCompletion` never confirms a checklist. Repeating the same content is idempotent (no new revision); a corrupt `current` is replaced by the next declaration at revision 1, and a corrupt `confirmation` stays `unconfirmed` so confirming again repairs it. Nodes without the opt-in keep their previous behavior.
 
 Automatic Agent nodes at the root and inside foreach and while containers can enable **Block the workflow if the task fails its criteria**. Write the success criteria in the node inspector. An Agent with HTTP MCP support can report its verdict after completing the task. A failed or missing verdict pauses downstream work. Review the outcome in the run inspector, then retry that node with an optional additional prompt. **Continue anyway** requires a candidate that meets the configured output contract. Root automatic nodes require Desktop Agent config schema version 5 or higher; container members require version 8 or higher. A blocked member holds its current item or round, and a retry replaces only that attempt. If a sibling has already made the item fail, the blocked member is cancelled with its outcome evidence retained. After a restart, a valid parked item or round remains waiting, while unrelated ready work can continue under the ordinary scheduling rules. Notifications identify the original attempt.
 
@@ -264,10 +290,10 @@ The file check runs against the live workspace on every completion click and is 
 
 The opening, workflow-owned turn never reads as ready on its own. Its `EndTurn` only means the
 agent finished that reply, which may be a question for the user, so the snapshot carries a
-`turn_unconfirmed` blocker. The step card offers "confirm and complete" — a normal completion sent
-with `confirmInitialTurn`, never audited as forced — beside "continue this step", and the
-bottom-right action stays disabled until the turn is ready. A turn opened by the user's reply keeps
-the rule above: an `EndTurn` without blockers completes normally and the card names the next step.
+`turn_unconfirmed` blocker. The step bar offers "confirm and complete" — a normal completion sent
+with `confirmInitialTurn`, never audited as forced — beside "continue this step", and its primary
+action stays disabled until the turn is ready. A turn opened by the user's reply keeps the rule
+above: an `EndTurn` without blockers completes normally and the step bar names the next step.
 For an `agent`-policy opening turn with a signal, the confirmation must carry both
 `confirmInitialTurn` and `confirmAgentCompletion`; one field cannot lift the other gate. Without a
 signal, the user can still advance through the second-confirm path, which sends
@@ -279,8 +305,8 @@ opening turn, a turn waiting for the agent signal or the user's confirmation, th
 or a provisional snapshot, and `abnormal` for a timeout,
 truncation, refusal, unknown end, session crash, stream drop, or output-contract failure; `stopCause`
 names why the owning prompt ended (`user_stopped`, `prompt_timed_out`, `stream_dropped`,
-`session_crashed`, `unknown`). The card shows an abnormal stop with its reason and offers only
-continue or a confirmed forced completion; the bottom-right action is enabled only for a ready turn.
+`session_crashed`, `unknown`). The step bar shows an abnormal stop with its reason and offers only
+continue or a confirmed forced completion; its primary action is enabled only for a ready turn.
 Older snapshots without these fields keep their previous paused/unknown display, and a repaired
 provisional snapshot keeps the turn origin and stop cause it was parked with.
 
@@ -379,8 +405,11 @@ stop guard remains and Desktop restart is still the recovery path.
 
 ### Automatic retry
 
-Only Agent nodes retry, including agents inside Iteration regions and Loop bodies, and never
-interactive ones. Retry `n` waits `initialDelaySeconds × 2^(n-1)` seconds, capped at 600; the default
+Noninteractive Agent nodes can retry setup failures, including inside Iteration regions and Loop bodies.
+Every attempt since the last manual action must be verifiably unbound. Binding happens before sending.
+After binding, even a timeout, disconnect or invalid response can follow a tool call. Desktop stops
+instead of dispatching the node again. On a restored session, only an explicit rejection of a missing or closed session without output, tools or permission activity allows one rebuild of a human follow-up, subject to the retry switch and budget. Check files and external actions before resuming.
+Disabling retries or setting the budget to zero also disables automatic setup retries. Retry `n` waits `initialDelaySeconds × 2^(n-1)` seconds, capped at 600; the default
 policy waits 10 s and 20 s, so a node runs at most three attempts.
 
 A covered failure records the failed attempt's `error_detail`, soft-deletes that attempt and inserts
@@ -389,8 +418,8 @@ the next one in the same run, scope and round as a waiting row (`Running`, no `s
 stays running, independent branches continue and successors wait. When `due_at` passes, a timer
 wakes the engine under the run lock, which re-reads the marker and dispatches the attempt in the
 scope it failed in; an early or stale wake is a no-op. There is no rollback before a retry, and the
-attempt takes its own checkpoint. The silence-triggered prompt resend inside a session is separate;
-`"wait"` disables only that, not retries after real failures.
+attempt takes its own checkpoint. Neither `"timeout"` nor `"wait"` resends a silent workflow prompt.
+The waiting policy does not change which startup failures qualify for retry.
 
 `payload.auto_retry = { retry, max_retries }` counts the budget; a first attempt, a resumed attempt
 or one after a restart starts fresh, while `error_detail.attempt` keeps counting (a resume after three

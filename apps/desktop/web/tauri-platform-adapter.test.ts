@@ -25,6 +25,7 @@ vi.mock("@tauri-apps/api/webview", () => ({
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
     isFocused: isFocusedMock,
+    onDragDropEvent: onDragDropEventMock,
     onFocusChanged: onFocusChangedMock,
   }),
 }));
@@ -383,6 +384,67 @@ describe("TauriPlatformAdapter", () => {
     });
   });
 
+  it.each([
+    ["Windows", 1.5, { x: 200, y: 80 }],
+    ["Linux", 2, { x: 300, y: 120 }],
+  ] as const)(
+    "maps %s hover and drops to logical coordinates and only reads on demand",
+    async (userAgent, devicePixelRatio, expected) => {
+      vi.stubGlobal("navigator", { userAgent });
+      vi.stubGlobal("window", { __TAURI_INTERNALS__: {}, devicePixelRatio });
+      const stop = vi.fn();
+      const stopHover = vi.fn();
+      listenMock.mockResolvedValue(stop);
+      onDragDropEventMock.mockResolvedValue(stopHover);
+      const listener = vi.fn();
+      const hover = vi.fn();
+      const dispose = createTauriPlatformAdapter().subscribeChatDrop(
+        listener,
+        hover,
+      );
+      const move = onDragDropEventMock.mock.calls[0][0];
+      const drop = listenMock.mock.calls.find(
+        ([event]) => event === "chat-file-drop",
+      )![1];
+      const position = { x: 300, y: 120 };
+      move({ payload: { type: "over", position } });
+      move({ payload: { type: "leave" } });
+      const event = {
+        event: "chat-file-drop",
+        id: 1,
+        payload: { ...position, id: 7, names: ["a.txt"], overflow: false },
+      };
+      drop(event);
+      expect(hover.mock.calls).toEqual([[expected], [null]]);
+      expect(listener.mock.calls[0][0]).toMatchObject({
+        ...expected,
+        names: ["a.txt"],
+      });
+      expect(invokeMock).not.toHaveBeenCalled();
+      await listener.mock.calls[0][0].read(0);
+      expect(invokeMock).toHaveBeenCalledWith("read_chat_drop", {
+        id: 7,
+        index: 0,
+        referenceOnly: false,
+      });
+      await listener.mock.calls[0][0].read(1, true);
+      expect(invokeMock).toHaveBeenLastCalledWith("read_chat_drop", {
+        id: 7,
+        index: 1,
+        referenceOnly: true,
+      });
+      dispose();
+      move({ payload: { type: "over", position } });
+      drop(event);
+      await Promise.resolve();
+      expect(listener).toHaveBeenCalledOnce();
+      expect(hover).toHaveBeenCalledTimes(2);
+      expect(stop).toHaveBeenCalledOnce();
+      expect(stopHover).toHaveBeenCalledOnce();
+      vi.unstubAllGlobals();
+    },
+  );
+
   it("forwards native OS file drops and reads the dropped path", async () => {
     const stop = vi.fn();
     onDragDropEventMock.mockResolvedValue(stop);
@@ -524,6 +586,25 @@ describe("TauriPlatformAdapter", () => {
     vi.unstubAllGlobals();
   });
 
+  it("keeps guarded Windows chat targets distinct from workspace navigation", async () => {
+    vi.stubGlobal("navigator", { userAgent: "Windows NT 10.0" });
+    try {
+      const host = createTauriPlatformAdapter().locationActions;
+      const path = "C:/repo/docs/file.pdf";
+      for (const action of ["explorer", "vscode"] as const) {
+        await host.openDocument?.(path, action);
+        await host.open(action, path);
+      }
+      expect(invokeMock.mock.calls).toEqual(
+        ["documentexplorer", "explorer", "documentvscode", "vscode"].map(
+          (target) => ["open_location", { request: { target, path } }],
+        ),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("downloads one plugin's log under a sanitized suggested name", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 8, 3, 12));
@@ -548,6 +629,35 @@ describe("TauriPlatformAdapter", () => {
       },
     });
   });
+
+  it("skips the plugin command on cancellation and allows another dialog", async () => {
+    const logs = createTauriPlatformAdapter().diagnosticLogs;
+    saveMock
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce("/tmp/plugin.log");
+    await expect(logs.downloadPluginLog("test.one", "One")).resolves.toBe(
+      false,
+    );
+    expect(invokeMock).not.toHaveBeenCalled();
+    await expect(logs.downloadPluginLog("test.two", "Two")).resolves.toBe(true);
+    expect(invokeMock).toHaveBeenCalledWith("download_plugin_log", {
+      request: { pluginId: "test.two", destination: "/tmp/plugin.log" },
+    });
+  });
+
+  it.each(["noLogs", "readFailed", "destinationBusy", "saveFailed"])(
+    "preserves the plugin log outcome %s",
+    async (reason) => {
+      saveMock.mockResolvedValue("/tmp/plugin.log");
+      invokeMock.mockRejectedValueOnce(reason);
+      await expect(
+        createTauriPlatformAdapter().diagnosticLogs.downloadPluginLog(
+          "test.one",
+          "One",
+        ),
+      ).resolves.toBe(reason);
+    },
+  );
 
   it("does not invoke the host when diagnostic log saving is cancelled", async () => {
     saveMock.mockResolvedValue(null);

@@ -12,7 +12,12 @@ import {
   type WorkflowAgentRetryNumericIssue,
   type WorkflowAgentRetryPolicy,
 } from "@ora/workflow-mock";
-import { InspectorField } from "./workflow-node-details";
+import {
+  InspectorField,
+  WORKFLOW_FIELD_ERROR_CLASS,
+  WORKFLOW_FIELD_HELPER_CLASS,
+  WORKFLOW_SWITCH_CLASS,
+} from "./workflow-form-fields";
 
 const FIELD_LABEL_KEYS = {
   maxRetries: "settings.workflow.field.retryMaxRetries",
@@ -170,14 +175,17 @@ export function WorkflowAgentRetryFields({
   }
 
   return (
-    <div className="min-w-0 space-y-2">
+    <div className="min-w-0 space-y-2.5">
       <div className="flex items-center justify-between gap-3">
-        <Label htmlFor="workflow-agent-retry" className="text-[11px]">
+        <Label
+          htmlFor="workflow-agent-retry"
+          className="text-[12.5px] font-medium text-foreground/90"
+        >
           {t("settings.workflow.field.retry")}
         </Label>
         <Switch
           id="workflow-agent-retry"
-          className="shrink-0 data-checked:bg-blue-600 hover:data-checked:bg-blue-700"
+          className={WORKFLOW_SWITCH_CLASS}
           checked={enabled}
           aria-describedby="workflow-agent-retry-hint"
           onCheckedChange={(next) => commit({ enabled: next })}
@@ -185,7 +193,7 @@ export function WorkflowAgentRetryFields({
       </div>
       <ul
         id="workflow-agent-retry-hint"
-        className="list-disc space-y-0.5 pl-3.5 text-[10px] leading-relaxed text-muted-foreground"
+        className={`list-disc space-y-0.5 pl-4 ${WORKFLOW_FIELD_HELPER_CLASS}`}
       >
         <li>{t("settings.workflow.retry.hintFailures")}</li>
         <li>{t("settings.workflow.retry.hintFeedback")}</li>
@@ -197,11 +205,11 @@ export function WorkflowAgentRetryFields({
         <li>{t("settings.workflow.retry.hintInteractive")}</li>
       </ul>
       {malformed && (
-        <p role="alert" className="text-[11px] text-destructive">
+        <p role="alert" className={WORKFLOW_FIELD_ERROR_CLASS}>
           {t("settings.workflow.retry.issue.malformed")}
         </p>
       )}
-      <div className="grid grid-cols-2 items-start gap-2">
+      <div className="grid grid-cols-2 items-start gap-2.5">
         {WORKFLOW_AGENT_RETRY_NUMERIC_FIELDS.map((field) => {
           const draft = drafts[field];
           const issue = numericIssues.find(
@@ -224,7 +232,7 @@ export function WorkflowAgentRetryFields({
                 min={WORKFLOW_AGENT_RETRY_BOUNDS[field].min}
                 max={WORKFLOW_AGENT_RETRY_BOUNDS[field].max}
                 step={1}
-                className="h-8"
+                className="h-8 tabular-nums"
                 disabled={!enabled}
                 value={draft ?? formatStoredNumber(storedValue(field))}
                 aria-invalid={issue !== undefined}
@@ -237,7 +245,7 @@ export function WorkflowAgentRetryFields({
                 <p
                   id={errorId}
                   role="status"
-                  className="text-[11px] text-destructive"
+                  className={WORKFLOW_FIELD_ERROR_CLASS}
                 >
                   {issueMessage(issue)}
                 </p>

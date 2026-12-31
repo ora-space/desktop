@@ -633,4 +633,29 @@ describe("RunTheaterPathRail", () => {
     await user.click(screen.getByRole("button", { name: /开始:/ }));
     expect(onFocusNode).toHaveBeenCalledWith("start");
   });
+
+  it("keeps a visible thin scrollbar on the overflowing path rail", () => {
+    const { run } = waitingRun();
+    const { container } = render(
+      <AppI18nProvider>
+        <RunTheaterPathRail
+          run={run}
+          primaryId="start"
+          activeIds={["understand"]}
+          openHitls={[]}
+          artifactCountByNode={{}}
+          showResultAct={false}
+          pathRailRef={createRef()}
+          onFocusNode={vi.fn()}
+          onExpandHitl={vi.fn()}
+        />
+      </AppI18nProvider>,
+    );
+
+    const rail = container.querySelector<HTMLElement>(
+      '[data-slot="theater-path-rail"]',
+    );
+    expect(rail?.className).toContain("theater-scroll-x");
+    expect(rail?.className).not.toContain("scrollbar-hide");
+  });
 });

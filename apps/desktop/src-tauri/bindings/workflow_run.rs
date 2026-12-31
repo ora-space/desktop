@@ -129,6 +129,11 @@ pub(super) const BINDINGS: &[Binding] = &[
         permission: Permission::MainWebview,
     },
     Binding::Unary {
+        operation: "confirmWorkflowNodeChecklist",
+        handler: "commands::workflow_run::confirm_workflow_node_checklist",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
         operation: "diagnoseWorkflowNodeFailure",
         handler: "commands::workflow_run::diagnose_workflow_node_failure",
         permission: Permission::MainWebview,

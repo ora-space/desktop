@@ -258,6 +258,7 @@ beforeEach(() => {
     collapsedGroups: new Map(),
     expandedProjects: new Set(),
     expandedTasks: new Set(),
+    expandedBranches: new Set(),
     treeExpansionBootstrapped: false,
     workflowRunStatusFilterByProjectId: {},
     dialog: null,
@@ -700,37 +701,62 @@ describe("WorkspaceSidebar", () => {
     expect(useDraftSessionsStore.getState().drafts).toHaveLength(0);
   });
 
-  it("keeps a typed draft until it is dismissed", async () => {
-    const user = userEvent.setup();
-    const state = workspaceWithOneSession();
-    state.sessions = [{ ...SESSION, title: "Review auth" }];
-    renderSidebar(state);
-
-    await user.click(
-      await screen.findByRole("button", { name: /新建对话|New chat/ }),
-    );
-    const draftId = useWorkspaceSelectionStore.getState().selection.draftId;
-    expect(draftId).toEqual(expect.any(String));
-    act(() => {
-      useDraftSessionsStore
+  it.each([true, false])(
+    "returns focus to the adjacent title after dismissing a typed draft (branches: %s)",
+    async (branched) => {
+      const user = userEvent.setup();
+      const state = workspaceWithOneSession();
+      state.sessions = [{ ...SESSION, title: "Review auth" }];
+      if (branched)
+        state.sessions.push({
+          ...SESSION,
+          id: "child",
+          parentSessionId: SESSION.id,
+          rootSessionId: SESSION.id,
+          forkKind: "after_turn",
+          branchNumber: 1,
+          title: "Child",
+        });
+      useWorkspaceSelectionStore
         .getState()
-        .updateContent(draftId!, { text: "keep this" });
-    });
+        .selectSession(SESSION.id, TASK.id, PROJECT.id);
+      renderSidebar(state);
+      await waitFor(() => expect(treeRow(TASK.title)).not.toBeNull());
+      await user.click(
+        within(treeRowShell(TASK.title)).getByRole("button", {
+          name: /在此任务中新建|Create in this task/,
+        }),
+      );
+      await user.click(
+        await screen.findByRole("button", { name: /^新建任务$|^New task$/ }),
+      );
+      const draftId = useWorkspaceSelectionStore.getState().selection.draftId;
+      expect(draftId).toEqual(expect.any(String));
+      act(() => {
+        useDraftSessionsStore
+          .getState()
+          .updateContent(draftId!, { text: "keep this" });
+      });
 
-    await waitFor(() => expect(treeRow("keep this")).not.toBeNull());
-    await user.click(screen.getByText("Review auth"));
-    expect(treeRow("keep this")).not.toBeNull();
-    expect(useDraftSessionsStore.getState().drafts).toHaveLength(1);
+      await waitFor(() => expect(treeRow("keep this")).not.toBeNull());
+      await user.click(screen.getByText("Review auth"));
+      expect(treeRow("keep this")).not.toBeNull();
+      expect(useDraftSessionsStore.getState().drafts).toHaveLength(1);
 
-    await user.click(
-      screen.getByRole("button", { name: /关闭草稿|Dismiss draft/ }),
-    );
-    expect(treeRow("keep this")).toBeNull();
-    expect(useDraftSessionsStore.getState().drafts).toHaveLength(0);
-    await waitFor(() =>
-      expect(document.activeElement?.getAttribute("role")).toBe("button"),
-    );
-  });
+      await user.click(
+        screen.getByRole("button", { name: /关闭草稿|Dismiss draft/ }),
+      );
+      expect(treeRow("keep this")).toBeNull();
+      expect(useDraftSessionsStore.getState().drafts).toHaveLength(0);
+      await waitFor(() =>
+        expect(
+          within(screen.getByRole("navigation"))
+            .getByText("Review auth")
+            .closest("button"),
+        ).toHaveFocus(),
+      );
+    },
+  );
 
   it("starts a muted draft from the Workspace create menu", async () => {
     const user = userEvent.setup();
@@ -1114,7 +1140,9 @@ describe("WorkspaceSidebar", () => {
     expect(treeRow("Historical review")).not.toBeNull();
   });
 
-  it("uses the Theater HITL colour for an awaiting workflow run", async () => {
+  it("keeps the same action marker across selections until each row clears", async () => {
+    const queryClient = createTestQueryClient();
+    const user = userEvent.setup();
     const state = workspaceWithOneSession();
     state.workflowRuns = [
       {
@@ -1130,16 +1158,61 @@ describe("WorkspaceSidebar", () => {
         updatedAt: 0n,
       },
     ];
-    renderSidebar(state);
-
-    await waitFor(() => expect(treeRow("Review bot")).not.toBeNull());
-    const mark = within(treeRow("Review bot")!).getByLabelText(
-      /等待参与|Awaiting input/,
+    const { chatStore } = renderSidebar(
+      state,
+      undefined,
+      undefined,
+      queryClient,
     );
-    expect(mark.className).toContain("bg-amber-500");
+    await waitFor(() => expect(treeRow("Review bot")).not.toBeNull());
+    const label = appI18n.t("sidebar.interactionRequired");
+    const pending = (ids: string[]) =>
+      act(() => {
+        chatStore.setState({
+          conversations: {
+            [SESSION.id]: conversation({
+              isResponding: true,
+              pendingPermissions: ids.map((permissionRequestId) => ({
+                permissionRequestId,
+                toolCall: { toolCallId: permissionRequestId },
+                options: [],
+              })),
+            }),
+          },
+        });
+      });
+    pending(["a", "b"]);
+    const marker = (title: string) =>
+      within(treeRow(title)!).getByRole("img", { name: label });
+    expect(marker(NEW_SESSION_LABEL).outerHTML).toBe(
+      marker("Review bot").outerHTML,
+    );
+    expect(marker("Review bot")).toHaveClass("text-amber-500");
+    await user.click(treeRow(NEW_SESSION_LABEL)!);
+    await user.click(treeRow("Review bot")!);
+    pending(["b"]);
+    expect(screen.getAllByRole("img", { name: label })).toHaveLength(2);
+    expect(workingIndicator()).toBeNull();
+    pending([]);
+    expect(workingIndicator()).toBeInTheDocument();
+    expect(marker("Review bot")).toBeInTheDocument();
+    state.workflowRuns[0] = { ...state.workflowRuns[0]!, status: "cancelled" };
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: workflowRunKeys.byProject(PROJECT.id),
+      });
+    });
+    await waitFor(() => expect(screen.queryByLabelText(label)).toBeNull());
+    expect(
+      within(treeRow("Review bot")!).getByLabelText(
+        appI18n.t("workflowRun.status.cancelled"),
+      ),
+    ).toBeInTheDocument();
   });
 
-  it("places task workflow runs under the owning task", async () => {
+  it("keeps a refreshed worktree run selectable under its owning task", async () => {
+    const user = userEvent.setup();
+    const queryClient = createTestQueryClient();
     const state = workspaceWithOneSession();
     state.workflowRuns = [
       {
@@ -1167,7 +1240,7 @@ describe("WorkspaceSidebar", () => {
         updatedAt: 0n,
       },
     ];
-    renderSidebar(state);
+    renderSidebar(state, undefined, undefined, queryClient);
 
     await waitFor(() => {
       expect(treeRow("Task workflow")).not.toBeNull();
@@ -1176,6 +1249,24 @@ describe("WorkspaceSidebar", () => {
 
     expect(treeRow("Task workflow")!.style.paddingLeft).toBe("44px");
     expect(treeRow("Project workflow")!.style.paddingLeft).toBe("26px");
+
+    state.workflowRuns[0] = { ...state.workflowRuns[0]!, status: "succeeded" };
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: workflowRunKeys.byProject(PROJECT.id),
+      });
+    });
+    expect(
+      await within(treeRow("Task workflow")!).findByLabelText(
+        appI18n.t("workflowRun.status.succeeded"),
+      ),
+    ).toBeInTheDocument();
+    await user.click(treeRow("Task workflow")!);
+    expect(useWorkspaceSelectionStore.getState().selection).toMatchObject({
+      projectId: PROJECT.id,
+      taskId: TASK.id,
+      workflowRunId: "run-task",
+    });
   });
 
   const run = {
@@ -1575,7 +1666,368 @@ describe("WorkspaceSidebar", () => {
       kind: "session",
       id: SESSION.id,
       name: "新建会话",
+      pending: 0,
+      versions: [[SESSION.id, false]],
     });
+  });
+
+  it.each([SESSION, DIRECT_SESSION])(
+    "keeps nested branches under their direct entry in $workspaceId",
+    async (base) => {
+      const state = workspaceWithOneSession();
+      const root = { ...base, title: "Root conversation" };
+      const b: Session = {
+        ...base,
+        id: "b",
+        title: "Bravo",
+        rootSessionId: base.id,
+        parentSessionId: base.id,
+        branchNumber: 1,
+        forkKind: "after_turn",
+      };
+      const edit: Session = {
+        ...b,
+        id: "edit-b",
+        entryId: "b",
+        title: "Revised",
+        forkKind: "edit",
+        parentSessionId: "b",
+        editAccepted: true,
+      };
+      const c: Session = {
+        ...b,
+        id: "c",
+        title: "Charlie",
+        parentSessionId: edit.id,
+        branchNumber: 2,
+      };
+      state.sessions = [
+        root,
+        b,
+        edit,
+        c,
+        { ...b, id: "d", title: "Delta", branchNumber: 3 },
+      ];
+      const user = userEvent.setup({ pointerEventsCheck: 0 });
+      renderSidebar(state);
+      const arrow = (name: string) =>
+        screen.getByRole("button", {
+          name: new RegExp(
+            "(" + name + ".*分支|branches of " + name + ")",
+            "i",
+          ),
+        });
+      await screen.findByText("Root conversation");
+      const selected =
+        useWorkspaceSelectionStore.getState().selection.sessionId;
+      // Section disclosure starts at 26px. Its children must indent, not outdent.
+      expect(arrow("Root conversation").style.marginLeft).toBe("44px");
+      arrow("Root conversation").focus();
+      await user.keyboard("{Enter}");
+      expect(useWorkspaceSelectionStore.getState().selection.sessionId).toBe(
+        selected,
+      );
+      expect(arrow("Root conversation")).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      expect(screen.queryByText(/Charlie/)).toBeNull();
+      expect(arrow("Bravo").style.marginLeft).toBe("62px");
+      arrow("Bravo").focus();
+      await user.keyboard(" ");
+      expect(useWorkspaceSelectionStore.getState().selection.sessionId).toBe(
+        selected,
+      );
+      const select = (id: string) =>
+        act(() => {
+          const store = useWorkspaceSelectionStore.getState();
+          if (base.workspaceId === TASK.workspaceId)
+            store.selectSession(id, TASK.id, PROJECT.id);
+          else store.selectSessionBeforeTask(id, PROJECT.id);
+        });
+      await user.click(screen.getByText(/Bravo/));
+      expect(useWorkspaceSelectionStore.getState().selection.sessionId).toBe(
+        b.id,
+      );
+      expect(arrow("Bravo")).toHaveAttribute("aria-expanded", "true");
+      select(edit.id);
+      expect(arrow("Revised")).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByText(/Charlie/)).toBeVisible();
+      select(b.id);
+      expect(
+        within(arrow("Root conversation").parentElement!).getByText("2"),
+      ).toBeVisible();
+      expect(
+        within(arrow("Bravo").parentElement!).getByText("1"),
+      ).toBeVisible();
+      const leaf = screen
+        .getByText(/Charlie/)
+        .closest("button")!.parentElement!;
+      expect(leaf.querySelector("[aria-expanded]")).toBeNull();
+      expect(leaf.querySelector("span[title]")).toBeNull();
+      expect(screen.getByText(/Charlie/)).toBeVisible();
+      await user.click(arrow("Root conversation"));
+      expect(screen.queryByText(/Bravo/)).toBeNull();
+      await user.click(arrow("Root conversation"));
+      expect(screen.getByText(/Charlie/)).toBeVisible();
+      await user.click(arrow("Bravo"));
+      await user.click(arrow("Root conversation"));
+      const search = screen.getByPlaceholderText(/搜索工作区|Search workspace/);
+      await user.type(search, "charlie");
+      expect(await screen.findByText(/Charlie/)).toBeVisible();
+      await user.clear(search);
+      await waitFor(() =>
+        expect(arrow("Root conversation")).toHaveAttribute(
+          "aria-expanded",
+          "false",
+        ),
+      );
+      await user.click(arrow("Root conversation"));
+      expect(arrow("Bravo")).toHaveAttribute("aria-expanded", "false");
+    },
+  );
+
+  it.each([SESSION, DIRECT_SESSION])(
+    "does not collapse surviving peers into one another in $workspaceId",
+    async (base) => {
+      const state = workspaceWithOneSession();
+      const b: Session = {
+        ...base,
+        id: "b",
+        title: "Bravo",
+        rootSessionId: "gone",
+        parentSessionId: "gone",
+        branchNumber: 1,
+        forkKind: "after_turn",
+      };
+      state.sessions = [
+        b,
+        { ...b, id: "d", branchNumber: 3, title: "Delta" },
+        {
+          ...b,
+          id: "c",
+          parentSessionId: "b",
+          branchNumber: 2,
+          title: "Charlie",
+        },
+      ];
+      renderSidebar(state);
+      expect(await screen.findByText(/Delta/)).toBeVisible();
+      for (const title of [/Bravo/, /Delta/]) {
+        const row = screen.getByText(title).closest("button")!.parentElement!;
+        expect(
+          within(row).getByText(appI18n.t("sidebar.branchSourceUnavailable")),
+        ).toBeVisible();
+      }
+      const arrow = screen.getByRole("button", {
+        name: /Bravo.*分支|branches of Bravo/i,
+      });
+      const user = userEvent.setup({ pointerEventsCheck: 0 });
+      await user.click(arrow);
+      expect(screen.getByText(/Charlie/)).toBeVisible();
+      await user.click(arrow);
+      expect(screen.getByText(/Delta/)).toBeVisible();
+      expect(screen.queryByText(/Charlie/)).toBeNull();
+    },
+  );
+
+  it.each([SESSION, DIRECT_SESSION])(
+    "searches only rendered entry titles in $workspaceId",
+    async (base) => {
+      const state = workspaceWithOneSession();
+      const root = { ...base, title: "Root conversation" };
+      const b: Session = {
+        ...base,
+        id: "b",
+        title: "Old title",
+        forkKind: "after_turn",
+        forkTurn: 8,
+        parentSessionId: base.id,
+        branchNumber: 1,
+      };
+      const edited: Session = {
+        ...b,
+        id: "edited",
+        entryId: b.id,
+        editAccepted: true,
+        forkKind: "edit",
+        title: null,
+      };
+      state.sessions = [
+        root,
+        b,
+        edited,
+        { ...b, id: "c", title: null, branchNumber: 2, forkTurn: 12 },
+      ];
+      const store = useWorkspaceSelectionStore.getState();
+      if (base.workspaceId === TASK.workspaceId)
+        store.selectSession(edited.id, TASK.id, PROJECT.id);
+      else store.selectSessionBeforeTask(edited.id, PROJECT.id);
+      renderSidebar(state);
+      await screen.findByText("Root conversation");
+      const search = screen.getByPlaceholderText(/搜索工作区|Search workspace/);
+      const filter = (value: string) =>
+        fireEvent.change(search, { target: { value } });
+      filter("Old title");
+      expect(screen.queryByText("Root conversation")).toBeNull();
+      filter(appI18n.t("chat.branch.fromTurn", { turn: 8 }));
+      expect(screen.queryByText("Root conversation")).toBeNull();
+      filter(appI18n.t("chat.branch.fromTurn", { turn: 12 }));
+      expect(
+        await screen.findByText(
+          "02 · " + appI18n.t("chat.branch.fromTurn", { turn: 12 }),
+        ),
+      ).toBeVisible();
+      expect(
+        screen.getByText("01 · " + appI18n.t("sidebar.newSession")),
+      ).toBeVisible();
+    },
+  );
+
+  it("keeps the pending marker, count and archive action on a nested long title", async () => {
+    const state = workspaceWithOneSession();
+    const root = { ...SESSION, title: "测试主会话" };
+    const child: Session = {
+      ...SESSION,
+      id: "pending-branch",
+      title: "嵌套分支：检查远程项目的依赖和权限并生成完整报告",
+      parentSessionId: root.id,
+      rootSessionId: root.id,
+      branchNumber: 1,
+      forkKind: "after_turn",
+    };
+    state.sessions = [
+      root,
+      child,
+      {
+        ...child,
+        id: "leaf",
+        parentSessionId: child.id,
+        title: "叶子会话",
+        branchNumber: 2,
+      },
+    ];
+    const { chatStore } = renderSidebar(state);
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await user.click(
+      await screen.findByRole("button", {
+        name: /测试主会话.*分支|branches of 测试主会话/i,
+      }),
+    );
+    act(() => {
+      chatStore.setState({
+        conversations: {
+          [child.id]: conversation({
+            pendingPermissions: [
+              {
+                permissionRequestId: "check",
+                toolCall: { toolCallId: "check" },
+                options: [],
+              },
+            ],
+          }),
+        },
+      });
+    });
+    const button = screen.getByText(/01 · 嵌套分支/).closest("button")!;
+    act(() => button.focus());
+    expect(button).toHaveFocus();
+    const row = within(button.parentElement!);
+    expect(
+      row.getByRole("img", { name: appI18n.t("sidebar.interactionRequired") }),
+    ).toBeVisible();
+    expect(row.getByText("1")).toBeVisible();
+    expect(
+      row.getByRole("button", { name: appI18n.t("sidebar.archive") }),
+    ).toBeInTheDocument();
+  });
+
+  it.each([SESSION, DIRECT_SESSION])(
+    "keeps a child independent when only its middle parent is missing in $workspaceId",
+    async (base) => {
+      const state = workspaceWithOneSession();
+      const root = { ...base, title: "Root conversation" };
+      const c: Session = {
+        ...base,
+        id: "c",
+        title: "Charlie",
+        parentSessionId: "b",
+        rootSessionId: base.id,
+        forkKind: "after_turn",
+        branchNumber: 2,
+      };
+      state.sessions = [
+        root,
+        c,
+        {
+          ...c,
+          id: "d",
+          title: "Delta",
+          parentSessionId: base.id,
+          branchNumber: 3,
+        },
+      ];
+      renderSidebar(state);
+      const child = (await screen.findByText(/Charlie/)).closest("button")!;
+      expect(
+        within(child).getByText(appI18n.t("sidebar.branchSourceUnavailable")),
+      ).toBeVisible();
+      expect(screen.queryByText(/Delta/)).toBeNull();
+      const parent = screen
+        .getByText("Root conversation")
+        .closest("button")!.parentElement!;
+      expect(within(parent).getByText("1")).toBeVisible();
+      const user = userEvent.setup({ pointerEventsCheck: 0 });
+      await user.click(child);
+      expect(useWorkspaceSelectionStore.getState().selection.sessionId).toBe(
+        "c",
+      );
+    },
+  );
+  it("shows a single active edit row and numbers only explicit branches", async () => {
+    const state = workspaceWithOneSession();
+    const original = { ...SESSION, title: "Original question" };
+    state.sessions = [
+      original,
+      {
+        ...original,
+        id: "edit",
+        forkKind: "edit",
+        entryId: original.id,
+        editedFromId: original.id,
+        parentSessionId: original.id,
+        editAccepted: true,
+        title: "New question",
+      },
+      {
+        ...original,
+        id: "pending",
+        forkKind: "edit",
+        entryId: original.id,
+        editedFromId: original.id,
+        parentSessionId: original.id,
+        editAccepted: false,
+        title: "Pending question",
+      },
+      {
+        ...original,
+        id: "branch",
+        rootSessionId: original.id,
+        parentSessionId: original.id,
+        forkKind: "after_turn",
+        branchNumber: 1,
+        title: "Another path",
+      },
+    ];
+    renderSidebar(state);
+    expect(await screen.findByText("Original question")).toBeInTheDocument();
+    expect(screen.queryByText("New question")).toBeNull();
+    expect(screen.queryByText("Pending question")).toBeNull();
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await user.click(
+      await screen.findByRole("button", { name: /分支|Branches/i }),
+    );
+    expect(await screen.findByText("01 · Another path")).toBeInTheDocument();
   });
 
   it("opens run dialog state when a workflow template is chosen", async () => {
