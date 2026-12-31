@@ -22,7 +22,6 @@ import {
   TurnTotalDuration,
 } from "./response-turn";
 import { TurnDiffSummary } from "./turn-diff-summary";
-import { buildTurnDisplayItems } from "./turn-item-grouping";
 import type { ChatTurn, ChatTurnRetry } from "@ora/chat";
 import type { MessageListRow } from "./message-list-rows";
 import { useElapsedDuration } from "./elapsed-clock";
@@ -153,8 +152,7 @@ export const MessageListRowView = memo(function MessageListRowView({
       if (turn === undefined) {
         return null;
       }
-      const displayItems = buildTurnDisplayItems(turn.items, turn.status);
-      const item = displayItems[row.displayIndex];
+      const item = row.display.items[row.displayIndex];
       if (item === undefined) {
         return null;
       }
@@ -169,10 +167,9 @@ export const MessageListRowView = memo(function MessageListRowView({
             turn={turn}
             userName={userName}
             displayIndex={row.displayIndex}
-            displayCount={displayItems.length}
+            displayCount={row.display.items.length}
             durationMs={
-              row.displayIndex ===
-              displayItems.findLastIndex((entry) => entry.kind === "message")
+              row.displayIndex === row.display.lastMessageIndex
                 ? turn.durationMs
                 : undefined
             }
@@ -185,8 +182,7 @@ export const MessageListRowView = memo(function MessageListRowView({
       if (turn === undefined) {
         return null;
       }
-      const displayItems = buildTurnDisplayItems(turn.items, turn.status);
-      const phase = displayItems[row.displayIndex];
+      const phase = row.display.items[row.displayIndex];
       if (phase?.kind !== "activityPhase") {
         return null;
       }
@@ -195,7 +191,7 @@ export const MessageListRowView = memo(function MessageListRowView({
         return null;
       }
       const lastAtom = row.atomIndex === phase.items.length - 1;
-      const lastPhase = row.displayIndex === displayItems.length - 1;
+      const lastPhase = row.displayIndex === row.display.items.length - 1;
       return (
         <ResponseRow
           turn={turn}
@@ -215,7 +211,6 @@ export const MessageListRowView = memo(function MessageListRowView({
       if (turn === undefined) {
         return null;
       }
-      const displayItems = buildTurnDisplayItems(turn.items, turn.status);
       return (
         <ResponseRow
           turn={turn}
@@ -223,7 +218,7 @@ export const MessageListRowView = memo(function MessageListRowView({
           responseAnchor={row.responseAnchor}
         >
           <TurnEnding turn={turn} />
-          {!displayItems.some((item) => item.kind === "message") && (
+          {row.display.lastMessageIndex < 0 && (
             <TurnTotalDuration durationMs={turn.durationMs} />
           )}
           <TurnDiffSummary turn={turn} />

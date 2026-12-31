@@ -66,6 +66,7 @@ interface MessageListProps {
   actions?: MessageActionsProps;
 }
 
+const EMPTY_SESSION_SETUPS: SessionSetupPresentation[] = [];
 const EMPTY_MODEL_CHANGES: ChatModelChange[] = [];
 
 /** The scrollable turn thread, kept pinned to live ACP activity unless the reader scrolls away. */
@@ -75,7 +76,7 @@ export function MessageList({
   modelChanges = EMPTY_MODEL_CHANGES,
   userName,
   isResponding,
-  sessionSetups = [],
+  sessionSetups = EMPTY_SESSION_SETUPS,
   taskId,
   projectId,
   workspaceId,
