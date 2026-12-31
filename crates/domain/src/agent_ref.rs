@@ -12,6 +12,23 @@ use serde::{Deserialize, Serialize};
 pub struct AgentRef(String);
 
 impl AgentRef {
+    /// Qualifies only first-party providers known to the task-era catalog.
+    /// Third-party and already qualified identities must never be rebound.
+    pub fn legacy_identity(value: &str) -> String {
+        match value {
+            "ora-space.codeagentcli" => "official/ora-space.codeagent".to_owned(),
+            "ora-space.opencode" | "ora-space.codex" | "ora-space.claude" | "ora-space.nga" => {
+                format!("official/{value}")
+            }
+            _ => value.to_owned(),
+        }
+    }
+
+    /// Converts a validated task-era reference while preserving unknown providers.
+    pub fn qualify_legacy(&mut self) {
+        self.0 = Self::legacy_identity(&self.0);
+    }
+
     /// Validates an agent identity before it crosses the domain boundary.
     pub fn parse(value: impl AsRef<str>) -> Result<Self, DomainModelError> {
         let normalized = value.as_ref().trim();

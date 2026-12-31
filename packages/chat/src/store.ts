@@ -1,3 +1,9 @@
+import {
+  createSteering,
+  readGuidance,
+  guided,
+  type SteeringState,
+} from "./steering.ts";
 import type * as acp from "@agentclientprotocol/sdk";
 import {
   type ContractsClient,
@@ -119,7 +125,7 @@ export interface PreparedSession {
   availableCommands: acp.AvailableCommand[];
 }
 
-export interface ChatState extends FollowUpState {
+export interface ChatState extends FollowUpState, SteeringState {
   conversations: Record<string, SessionConversation>;
   /** Registers a newly created provider session as an empty, already-loaded conversation. */
   initializeSession(oraSessionId: string): void;
@@ -194,6 +200,7 @@ export type SessionConfigOutcome = "made" | "noProvider";
 
 export interface ChatStoreOptions {
   followUpStorage?: FollowUpStorage;
+  steeringStorage?: FollowUpStorage;
   createId?: () => string;
   now?: () => number;
   /**
@@ -209,7 +216,8 @@ export type ChatStore = StoreApi<ChatState>;
 export type ChatSessionClient = Pick<
   ContractsClient["session"],
   "getOptions" | "load" | "prompt" | "respondToPermission" | "setConfig"
->;
+> &
+  Partial<Pick<ContractsClient["session"], "steer">>;
 
 function withoutActiveTurnId(
   conversation: SessionConversation,
@@ -567,8 +575,22 @@ export function createChatStore(
     createId,
     options.followUpStorage,
   );
+  const steering = createSteering(
+    () => store.getState(),
+    (update) => store.setState(update),
+    client,
+    options.steeringStorage,
+    followUps.settle,
+  );
   const store: ChatStore = createStore<ChatState>((set, get) => ({
     ...followUps.state,
+    ...steering.state,
+    enqueue: (key, text, target, id) => {
+      const enqueue = () => followUps.state.enqueue(key, text, target, id);
+      return id === undefined
+        ? enqueue()
+        : steering.transfer(key, id, text, enqueue);
+    },
     conversations: {},
 
     initializeSession: (oraSessionId) => {
@@ -801,6 +823,7 @@ export function createChatStore(
           // against the new turns and are dropped rather than misplaced.
           modelChanges: [],
         }));
+        steering.reconcile(oraSessionId);
       } catch (error) {
         const aborted = isAbortError(error);
         updateConversation(set, oraSessionId, () => ({
@@ -836,6 +859,7 @@ export function createChatStore(
 
     removeConversation: (oraSessionId) => {
       followUps.forget(oraSessionId);
+      steering.forget(oraSessionId);
       get().evictConversation(oraSessionId);
     },
 
@@ -1394,7 +1418,7 @@ export function createChatStore(
           isResponding: false,
           pendingPermissions: [],
         }));
-        followUps.settle(
+        steering.settle(
           key,
           endedNormally && !controller.signal.aborted,
           queueSafe,
@@ -1448,6 +1472,7 @@ export function createChatStore(
     },
 
     clearAll: () => {
+      for (const id of Object.keys(get().guidance)) steering.forget(id);
       for (const id of Object.keys(get().queues)) followUps.forget(id);
       optionsSync.clear();
       set({ conversations: {}, queues: {} });
@@ -1533,6 +1558,14 @@ class HistoryBuilder {
     seq?: number,
   ): void {
     if (update.sessionUpdate === "user_message_chunk") {
+      const guide =
+        update.content.type === "text" &&
+        readGuidance(update.messageId ?? undefined, update.content.text);
+      if (guide) {
+        const last = this.turns.at(-1);
+        if (last) this.replaceLast(guided(last, guide));
+        return;
+      }
       this.appendUserChunk(update, recordedAt, seq);
       return;
     }

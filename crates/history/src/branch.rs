@@ -161,9 +161,7 @@ pub fn user_message_start_seqs(history: &SessionHistory) -> Vec<u32> {
     for line in &history.lines {
         match &line.record {
             HistoryRecord::TurnEnded { .. } => in_user_prompt = true,
-            HistoryRecord::Update { update, .. }
-                if matches!(update.as_ref(), SessionUpdate::UserMessageChunk(_)) =>
-            {
+            HistoryRecord::Update { update, .. } if matches!(update.as_ref(), SessionUpdate::UserMessageChunk(chunk) if !chunk.message_id.as_ref().is_some_and(|id|id.0.starts_with("ora.steer.v1/"))) => {
                 if in_user_prompt {
                     starts.push(line.seq);
                     in_user_prompt = false;
@@ -206,6 +204,17 @@ pub fn user_message_blocks_at(
             | HistoryRecord::Gap { .. } => {}
             HistoryRecord::Update { update, .. } => {
                 if let SessionUpdate::UserMessageChunk(chunk) = update.as_ref() {
+                    if chunk
+                        .message_id
+                        .as_ref()
+                        .is_some_and(|id| id.0.starts_with("ora.steer.v1/"))
+                    {
+                        if started {
+                            break;
+                        }
+                        in_user_prompt = false;
+                        continue;
+                    }
                     if !started && line.seq == cutoff_seq && in_user_prompt {
                         started = true;
                         blocks.push(chunk.content.clone());

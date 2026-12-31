@@ -222,6 +222,9 @@ pub struct Session {
     pub source_ranges: Vec<SessionSourceRange>,
 }
 
+mod steering;
+pub use steering::*;
+
 /// Sets one selectable configuration option on a persisted session.
 ///
 /// `value` is the chosen option's value id. Only id-valued options are
@@ -776,6 +779,11 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     SwitchSessionAgentResponse::export(config)?;
     ResumeSessionHistoryRequest::export(config)?;
     ResumeSessionHistoryResponse::export(config)?;
+    SteeringTarget::export(config)?;
+    SteeringInput::export(config)?;
+    SteeringOutcome::export(config)?;
+    SteerSessionRequest::export(config)?;
+    SteerSessionResponse::export(config)?;
     SetSessionConfigRequest::export(config)?;
     SetSessionConfigResponse::export(config)?;
     GetSessionOptionsRequest::export(config)?;

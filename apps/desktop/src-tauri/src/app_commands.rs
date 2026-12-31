@@ -200,6 +200,7 @@ desktop_command_registry! {
     commands::session::start_managed,
     commands::session::start_session,
     commands::workflow_run::start_workflow_run,
+    commands::session::steer_session,
     commands::plugin::stop_plugin,
     commands::session::stop_session,
     surface::commands::surface_capabilities,
