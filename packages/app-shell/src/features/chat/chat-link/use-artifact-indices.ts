@@ -131,7 +131,25 @@ export function useArtifactIndices(
 
   const ready = enabled && (!batch || batch.token === finished);
   return useMemo(() => {
-    if (!ready) return undefined;
+    if (!ready) {
+      // Only an unchanged prefix retains its cumulative meaning. Never use a
+      // matching turn id alone: different sessions can reuse the same ids.
+      if (!enabled || turns.length < 2) return undefined;
+      const prefix: SessionArtifactIndex[] = [];
+      let parent: TurnArtifactCacheEntry | null = null;
+      for (const turn of turns) {
+        const entry = cache.get(turn.id);
+        if (
+          !entry?.cumulative ||
+          entry.source !== turn ||
+          entry.cumulativeParent !== parent
+        )
+          break;
+        prefix.push(entry.cumulative);
+        parent = entry;
+      }
+      return prefix.length ? prefix : undefined;
+    }
     const only =
       turns.length === 1 && turns[0]?.status === "completed"
         ? turns[0]
@@ -141,5 +159,5 @@ export function useArtifactIndices(
     const indices = collectCumulativeArtifactIndices(turns, cache);
     if (only) singleTurnIndices.set(only, indices);
     return indices;
-  }, [ready, turns, cache]);
+  }, [ready, enabled, turns, cache]);
 }

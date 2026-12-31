@@ -99,7 +99,7 @@ export function MessageList({
     taskId !== undefined || projectId !== undefined,
     embedded,
   );
-  const artifactIndex = artifactIndices?.at(-1);
+  const artifactIndex = artifactIndices?.[turns.length - 1];
   const chatLinkValue = useMemo(() => {
     if (!artifactIndex) return null;
     if (taskId !== undefined) {

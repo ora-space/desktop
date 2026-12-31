@@ -153,3 +153,23 @@ it("also defers a single oversized output in the desktop history view", () => {
   act(() => vi.runAllTimers());
   expect(result.current?.[0].referenced).toEqual(["src/desktop.ts"]);
 });
+
+it("keeps links only for the identical prefix while another turn is pending", () => {
+  vi.useFakeTimers();
+  const first = history("src/a.ts")[0]!;
+  first.items = first.items.slice(0, 1);
+  const next = { ...history("src/b.ts")[0]!, id: "next" };
+  const { result, rerender } = renderHook(
+    (turns: ChatTurn[]) => useArtifactIndices(turns, true, true),
+    { initialProps: [first] },
+  );
+  const original = result.current?.[0];
+  expect(original?.referenced).toEqual(["src/a.ts"]);
+  rerender([first, next]);
+  expect(result.current?.[0]).toBe(original);
+  expect(result.current?.[1]).toBeUndefined();
+  rerender([{ ...first }, next]);
+  expect(result.current).toBeUndefined();
+  act(() => vi.runAllTimers());
+  expect(result.current?.[1].referenced).toEqual(["src/a.ts", "src/b.ts"]);
+});
