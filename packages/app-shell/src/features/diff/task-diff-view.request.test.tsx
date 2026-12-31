@@ -170,6 +170,58 @@ function boxRect(top: number, width: number, height: number): DOMRect {
 }
 
 describe("TaskDiffView file requests", () => {
+  it("prefers the exact file over an earlier suffix and resolves rename sources", async () => {
+    const request = renderRequestedDiff({
+      path: "demo.md",
+      getWorkspaceDiff: async () => ({
+        kind: "patch",
+        contextLimited: false,
+        baseCommitId: "base",
+        headCommitId: "head",
+        patch:
+          addedFilePatch("nested/demo.md", "nested") +
+          addedFilePatch("demo.md", "root") +
+          "diff --git a/old.md b/new.md\nsimilarity index 100%\nrename from old.md\nrename to new.md\n",
+      }),
+    });
+    const targets = await screen.findAllByRole("button", { name: "demo.md" });
+    expect(targets[1]).toHaveAttribute("aria-current", "page");
+    request({ path: "old.md", requestId: 2 });
+    expect(screen.getByRole("button", { name: "new.md" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+  });
+
+  it("requests the most specific renamed path in large Changes", async () => {
+    const previews: string[] = [];
+    renderRequestedDiff({
+      path: "C:/Repo/docs/old.md",
+      getWorkspaceDiff: async ({ selection }) => {
+        if (selection.kind === "patch") throw diffTooLarge();
+        if (selection.kind === "files")
+          return {
+            ...requestedFileList,
+            files: [
+              { path: "old.md", oldPath: null, status: "added" },
+              {
+                path: REQUESTED_FILE,
+                oldPath: "docs/old.md",
+                status: "renamed",
+              },
+            ],
+          };
+        previews.push(selection.path);
+        return requestedFilePreview;
+      },
+    });
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "按文件查看" }));
+    await screen.findByText("# demo");
+    expect(previews).toEqual([REQUESTED_FILE]);
+  });
+
   it("preserves the chat request across an initial size limit and only shows unresolved requests after a list refresh failure", async () => {
     let failList = true;
     const onFileNotFound = vi.fn();

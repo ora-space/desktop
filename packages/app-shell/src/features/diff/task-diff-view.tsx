@@ -53,7 +53,7 @@ import {
   parseTaskDiffSegment,
   splitPatchSegments,
 } from "./task-diff-data";
-import { diffFilePath } from "./task-diff-file-tree-utils";
+import { diffFilePath, requestedDiffFile } from "./task-diff-file-tree-utils";
 import { MemoizedTaskDiffFile, type TaskDiffFileProps } from "./task-diff-file";
 import { TaskDiffFileTree } from "./task-diff-file-tree";
 import { TaskGitActions } from "./task-git-actions";
@@ -62,7 +62,7 @@ import {
   animatePanelWidth,
   cancelPanelWidthAnimation,
 } from "../../lib/panel-motion";
-import { pathsMatchForWorkspace } from "../../lib/workspace-path";
+
 import {
   fileNavigationLocation,
   type FileNavigationLocation,
@@ -365,15 +365,11 @@ export function TaskDiffView({
       ? (files.find((file) => diffFilePath(file) === activeFilePath) ?? null)
       : null;
 
-  const requestedFilePath = useMemo(
-    () =>
-      fileRequest === undefined
-        ? undefined
-        : filePaths.find((path) =>
-            pathsMatchForWorkspace(fileRequest.path, path),
-          ),
-    [filePaths, fileRequest],
-  );
+  const requestedFilePath = useMemo(() => {
+    if (!fileRequest) return undefined;
+    const match = requestedDiffFile(files, fileRequest.path, diffFilePath);
+    return match && diffFilePath(match);
+  }, [files, fileRequest]);
   // A failed refresh can still leave a usable patch. Resolve cached matches,
   // but wait for a successful read before deciding that a path is missing.
   const canApplyFileRequest =
@@ -959,10 +955,7 @@ export function TaskDiffView({
                     !jumpHighlightDismissed &&
                     fileRequest !== undefined &&
                     focusFile !== null &&
-                    pathsMatchForWorkspace(
-                      fileRequest.path,
-                      diffFilePath(focusFile),
-                    )
+                    requestedFilePath === activeFilePath
                       ? fileRequest.line
                       : undefined
                   }
@@ -970,10 +963,7 @@ export function TaskDiffView({
                     !jumpHighlightDismissed &&
                     fileRequest !== undefined &&
                     focusFile !== null &&
-                    pathsMatchForWorkspace(
-                      fileRequest.path,
-                      diffFilePath(focusFile),
-                    )
+                    requestedFilePath === activeFilePath
                       ? fileRequest.endLine
                       : undefined
                   }
@@ -981,10 +971,7 @@ export function TaskDiffView({
                     !jumpHighlightDismissed &&
                     fileRequest !== undefined &&
                     focusFile !== null &&
-                    pathsMatchForWorkspace(
-                      fileRequest.path,
-                      diffFilePath(focusFile),
-                    )
+                    requestedFilePath === activeFilePath
                       ? fileRequest.side
                       : undefined
                   }
@@ -1016,21 +1003,21 @@ export function TaskDiffView({
                             targetLine={
                               !jumpHighlightDismissed &&
                               fileRequest !== undefined &&
-                              pathsMatchForWorkspace(fileRequest.path, path)
+                              requestedFilePath === path
                                 ? fileRequest.line
                                 : undefined
                             }
                             targetEndLine={
                               !jumpHighlightDismissed &&
                               fileRequest !== undefined &&
-                              pathsMatchForWorkspace(fileRequest.path, path)
+                              requestedFilePath === path
                                 ? fileRequest.endLine
                                 : undefined
                             }
                             targetSide={
                               !jumpHighlightDismissed &&
                               fileRequest !== undefined &&
-                              pathsMatchForWorkspace(fileRequest.path, path)
+                              requestedFilePath === path
                                 ? fileRequest.side
                                 : undefined
                             }
