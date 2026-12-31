@@ -218,3 +218,101 @@ fn export_context_resolves_a_chat_and_refuses_bad_or_unknown_ids() {
         );
     });
 }
+
+#[test]
+fn managed_chat_recovery_keeps_workspace_and_rejects_stale_identity_and_busy_directory() {
+    run_test(async {
+        use crate::managed_chat::{allocate, lock, verified};
+        let temp = TempDir::new().expect("managed fixture");
+        let backend = Backend::open(backend_paths(temp.path(), temp.path())).expect("backend");
+        let sessions = backend.sessions();
+        let repo = sessions.managed_repo();
+        let root = &sessions.managed.root;
+        let (path, identity) = allocate(root).expect("allocate");
+        let id = uuid::Uuid::new_v4().to_string();
+        let chat = repo
+            .create_managed("intent", &id, &path, &identity)
+            .expect("register");
+        let original = verified(root, &chat).expect("verified");
+        assert!(
+            backend
+                .workspaces()
+                .list(ListWorkspacesRequest {})
+                .expect("list")
+                .workspaces
+                .is_empty()
+        );
+        assert_eq!(
+            backend.workspaces().resolve_managed_cwd(&id).expect("cwd"),
+            original
+        );
+        sessions
+            .repository
+            .create_session(Session::new(
+                SessionId::new("m"),
+                WorkspaceId::new(id.clone()),
+                AgentRef::parse("ora-space.fixture").expect("agent"),
+                "provider",
+                ora_domain::SessionStatus::Stopped,
+                ora_domain::SessionMcpSelection::Automatic,
+                AuditFields::new(1, 1, false),
+            ))
+            .expect("session");
+        std::fs::write(original.join("report"), "keep").expect("report");
+        std::fs::rename(&original, temp.path().join("old")).expect("move");
+        let recover = |identity| {
+            sessions.recover_managed(RecoverManagedRequest {
+                workspace_id: id.clone(),
+                identity,
+            })
+        };
+        let lease = lock(root, &id, false).expect("in-flight provider");
+        assert!(recover(None).await.is_err());
+        drop(lease);
+        let restored = recover(None).await.expect("replace missing");
+        assert_eq!(restored.workspace_id, id);
+        assert_ne!(restored.relative_path, path);
+        assert!(repo.managed_binding_stale("m").expect("binding"));
+        let current = backend
+            .workspaces()
+            .resolve_managed_cwd(&id)
+            .expect("new cwd");
+        std::fs::rename(&current, temp.path().join("second")).expect("move again");
+        std::fs::create_dir(&current).expect("user replacement");
+        assert!(recover(Some(identity)).await.is_err());
+        let preview = sessions
+            .list_managed(ListManagedRequest { measure: None })
+            .await
+            .expect("preview")
+            .chats
+            .remove(0);
+        assert_eq!(preview.state, ManagedDirectoryState::Changed);
+        let confirmed = recover(preview.identity).await.expect("adopt");
+        assert_eq!(confirmed.workspace_id, id);
+        assert_eq!(confirmed.state, ManagedDirectoryState::Available);
+        std::fs::write(current.join("retained"), "keep").expect("user file");
+        sessions
+            .delete(DeleteSessionRequest {
+                session_id: "m".into(),
+                expected_versions: Some(vec![("m".into(), false)]),
+            })
+            .await
+            .expect("delete");
+        let inventory = sessions
+            .list_managed(ListManagedRequest {
+                measure: Some(true),
+            })
+            .await
+            .expect("inventory");
+        assert_eq!(inventory.chats[0].delivery, "deleted");
+        assert_eq!(inventory.chats[0].size, Some(4));
+        assert_eq!(
+            std::fs::read(temp.path().join("old/report")).expect("original"),
+            b"keep"
+        );
+        assert_eq!(
+            std::fs::read(current.join("retained")).expect("retained"),
+            b"keep"
+        );
+    });
+}

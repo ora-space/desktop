@@ -1,10 +1,10 @@
 mod managed;
-pub use managed::*;
 use crate::session_branch::{SessionForkKind, SessionForkMode, SessionSourceRange};
 use agent_client_protocol_schema::v1::{
     AvailableCommand, ContentBlock, PermissionOption, SessionConfigOption, SessionUpdate,
     StopReason, ToolCallUpdate,
 };
+pub use managed::*;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 

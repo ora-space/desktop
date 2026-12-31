@@ -135,3 +135,43 @@ async_backend_command!(
     sessions.discard_unaccepted_branch,
     "Discards a newly created branch only when no prompt was accepted."
 );
+
+async_backend_command!(
+    start_managed,
+    StartManagedRequest,
+    StartSessionResponse,
+    sessions.start_managed,
+    "Executes start_managed through its domain interface."
+);
+
+async_backend_command!(
+    list_managed,
+    ListManagedRequest,
+    ListManagedResponse,
+    sessions.list_managed,
+    "Executes list_managed through its domain interface."
+);
+
+async_backend_command!(
+    recover_managed,
+    RecoverManagedRequest,
+    ManagedChatInfo,
+    sessions.recover_managed,
+    "Executes recover_managed through its domain interface."
+);
+
+async_backend_command!(
+    discover_managed,
+    DiscoverManagedRequest,
+    DiscoverAgentResponse,
+    agent_runtime.discover_managed,
+    "Executes discover_managed through its domain interface."
+);
+
+async_backend_command!(
+    set_managed_auto_allow,
+    SetManagedAutoAllowRequest,
+    SetManagedAutoAllowResponse,
+    sessions.set_managed_auto_allow,
+    "Executes set_managed_auto_allow through its domain interface."
+);

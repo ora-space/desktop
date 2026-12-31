@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 pub(crate) mod bindings;
 mod export_context;
+mod managed;
 mod selected_skills;
 pub use export_context::{SessionExportContext, SessionPromptInactivity};
 #[cfg(test)]
@@ -24,6 +25,7 @@ mod tests;
 /// Lists exclude unpublished workflow sessions, title edits commit before actor adoption and
 /// notification, and prompt streams retain the workflow-owned cleanup hook when dropped.
 pub struct Sessions {
+    managed: crate::managed_chat::ManagedDirectories,
     pool: RepositoryPool,
     repository: SqliteSessionRepository,
     sessions_root: std::path::PathBuf,
@@ -45,11 +47,13 @@ impl Sessions {
         sessions_root: std::path::PathBuf,
         agent_runtime: Arc<AgentRuntimeManager>,
         workflow_turns: WorkflowSessionTurns,
+        managed: crate::managed_chat::ManagedDirectories,
         app_events: AppEventPublisher,
     ) -> Self {
         let repository = SqliteSessionRepository::new(pool.clone());
         let skill_repository = SqliteSkillRepository::new(pool.clone());
         Self {
+            managed,
             pool,
             repository: repository.clone(),
             sessions_root,
@@ -98,6 +102,14 @@ impl Sessions {
         &self,
         request: StartSessionRequest,
     ) -> Result<StartSessionResponse, BackendError> {
+        if self
+            .managed_repo()
+            .find_managed(&request.workspace_id)
+            .map_err(crate::managed_chat::db)?
+            .is_some()
+        {
+            return Err(crate::task::workspace_unavailable());
+        }
         Ok(self.agent_runtime.start_session(request).await?)
     }
 
@@ -169,6 +181,20 @@ impl Sessions {
         &self,
         request: PromptSessionRequest,
     ) -> Result<SessionEventStream<PromptSessionEvent>, BackendError> {
+        // Reject stale first sends before writing a local transcript. The runtime repeats
+        // the check atomically at the provider boundary to cover overlapping requests.
+        if let Some(intent) = request.managed_intent_id.as_deref() {
+            let chat = self
+                .managed_repo()
+                .managed_for_intent(intent)
+                .map_err(crate::managed_chat::db)?
+                .ok_or_else(crate::task::workspace_unavailable)?;
+            if chat.delivery != "created"
+                || chat.session_id.as_deref() != Some(request.session_id.as_str())
+            {
+                return Err(crate::task::workspace_unavailable());
+            }
+        }
         let request = selected_skills::point_at_selected_skills(
             request,
             &self.skills_root,

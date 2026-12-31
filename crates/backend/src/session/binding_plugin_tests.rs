@@ -394,6 +394,7 @@ fn real_agent_prompt_reserves_worktree_until_late_cancelled_response() {
         let mut stream = fixture
             .sessions
             .prompt(PromptSessionRequest {
+                managed_intent_id: None,
                 session_id: id.clone(),
                 prompt: vec![agent_client_protocol_schema::v1::ContentBlock::Text(
                     agent_client_protocol_schema::v1::TextContent::new(
@@ -476,6 +477,7 @@ fn real_agent_prompt_reserves_worktree_until_late_cancelled_response() {
         let rejected = fixture
             .sessions
             .prompt(PromptSessionRequest {
+                managed_intent_id: None,
                 session_id: id.clone(),
                 prompt: vec![agent_client_protocol_schema::v1::ContentBlock::Text(
                     agent_client_protocol_schema::v1::TextContent::new(
@@ -612,6 +614,7 @@ fn late_script_fence_opens_while_same_checkout_agent_holds_exclusive_recovery() 
         let mut stream = fixture
             .sessions
             .prompt(PromptSessionRequest {
+                managed_intent_id: None,
                 session_id: agent.clone(),
                 prompt: vec![agent_client_protocol_schema::v1::ContentBlock::Text(
                     agent_client_protocol_schema::v1::TextContent::new(
@@ -749,5 +752,89 @@ fn late_script_fence_opens_while_same_checkout_agent_holds_exclusive_recovery() 
         .await
         .unwrap();
         rollback_and_restore(&root, &fixture.database, runs, request);
+    });
+}
+
+/// Observe the real transport, not the number of optimistic rows in a chat view.
+#[test]
+fn managed_chat_duplicate_after_acceptance_does_not_send_a_second_prompt() {
+    run_test(async {
+        let fixture = Fixture::stopped();
+        install_admission_observer(&fixture).await;
+        let sessions = &fixture.sessions;
+        let start = StartManagedRequest {
+            intent_id: "draft-42".into(),
+            agent_ref: "official/ora-space.observer".into(),
+            model: None,
+        };
+        let first = sessions.start_managed(start.clone()).await.expect("start");
+        let second = sessions
+            .start_managed(start.clone())
+            .await
+            .expect("reconcile created");
+        assert_eq!(first.session.id, second.session.id);
+        let chat = sessions
+            .managed_repo()
+            .managed_for_intent("draft-42")
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.session.workspace_id, chat.workspace_id);
+        let cwd = crate::managed_chat::verified(&sessions.managed.root, &chat).unwrap();
+        let request = PromptSessionRequest {
+            managed_intent_id: Some(start.intent_id.clone()),
+            session_id: first.session.id.clone(),
+            prompt: vec![agent_client_protocol_schema::v1::ContentBlock::Text(
+                agent_client_protocol_schema::v1::TextContent::new("first turn"),
+            )],
+            model: None,
+            record_prompt: None,
+            selected_skills: vec![],
+        };
+        let mut stream = sessions.prompt(request.clone()).await.expect("first send");
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while let Some(event) = stream.recv().await {
+                event.expect("prompt event");
+            }
+        })
+        .await
+        .expect("settled");
+        assert!(sessions.prompt(request).await.is_err());
+        assert!(sessions.start_managed(start).await.is_err());
+        assert_eq!(
+            sessions
+                .managed_repo()
+                .managed_for_intent("draft-42")
+                .unwrap()
+                .unwrap()
+                .delivery,
+            "accepted"
+        );
+        let gateway = fixture.plugins.gateway();
+        let plugin = ora_domain::PluginId::parse("official/ora-space.observer").unwrap();
+        let lease = gateway
+            .ensure_running(&plugin, Duration::from_secs(15))
+            .await
+            .unwrap();
+        let frames = lease
+            .invoke("probe/snapshot", serde_json::json!({}))
+            .await
+            .unwrap();
+        let frames = frames.as_array().unwrap();
+        let count = |method: &str| {
+            frames
+                .iter()
+                .filter(|f| f["params"]["method"] == method)
+                .count()
+        };
+        assert_eq!(count("session/new"), 1);
+        assert_eq!(count("session/prompt"), 1);
+        let created = frames
+            .iter()
+            .find(|f| f["params"]["method"] == "session/new")
+            .unwrap();
+        assert_eq!(
+            std::path::Path::new(created["params"]["params"]["cwd"].as_str().unwrap()),
+            cwd
+        );
     });
 }
