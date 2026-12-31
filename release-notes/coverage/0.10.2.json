@@ -1,0 +1,398 @@
+{
+  "schema": 1,
+  "version": "0.10.2",
+  "through": "a0eef81b56400eab0335d02b4578a22c733aede4",
+  "commits": [
+    {
+      "commit": "f6478c69d510a1b419f3e43ffcc44ac8f9bc1744",
+      "pr": 1220,
+      "omit": "仅补充模型选中标记的测试"
+    },
+    {
+      "commit": "62bbc80c3b784caeb3421402078353dc84cdb7cb",
+      "pr": 1222,
+      "omit": "会话回收后避免重复加载相同配置，属于内部资源管理"
+    },
+    {
+      "commit": "30b8aeb436b4ee90cca159ce800fe1f84e82a7b3",
+      "pr": 1221,
+      "entries": [
+        15
+      ]
+    },
+    {
+      "commit": "fa1c73c24baf341963236907a16e84657eda0a1d",
+      "pr": 1184,
+      "entries": [
+        6
+      ]
+    },
+    {
+      "commit": "38ce03fba12adc1cacfb8a15dea2fd113f82fcb5",
+      "pr": 1223,
+      "entries": [
+        13
+      ]
+    },
+    {
+      "commit": "634cf1913fb0538d9fd96b7bf430adcfa3d8fc7c",
+      "pr": 1225,
+      "entries": [
+        13
+      ]
+    },
+    {
+      "commit": "8eac54de583dccfa622d1c7a6f98549318d041e0",
+      "pr": 1229,
+      "entries": [
+        13
+      ]
+    },
+    {
+      "commit": "8c704977f8cc20e7790cd4fcb9352a1cb54506e7",
+      "pr": 1231,
+      "entries": [
+        13
+      ]
+    },
+    {
+      "commit": "ccf524764755aff2f098393346e6424531676b7f",
+      "pr": 1232,
+      "entries": [
+        10
+      ]
+    },
+    {
+      "commit": "a53841f96efa3c02763b1c837d49f0d07c812642",
+      "pr": 1233,
+      "entries": [
+        13
+      ]
+    },
+    {
+      "commit": "64aa34269575727944f0c670952a8ac469996163",
+      "pr": 1227,
+      "entries": [
+        17
+      ]
+    },
+    {
+      "commit": "3b1d852baaaac6a636842437b340b0fab6092972",
+      "pr": 1234,
+      "entries": [
+        10
+      ]
+    },
+    {
+      "commit": "439eae1a796e3be60ed086af58df5e86d4e936ea",
+      "pr": 1228,
+      "entries": [
+        8
+      ]
+    },
+    {
+      "commit": "e92c89cf8187908f3fea5d15d5ea14b495b40470",
+      "pr": 1224,
+      "entries": [
+        12
+      ]
+    },
+    {
+      "commit": "8eba918639314f4d8576475158af4aefa0f47de2",
+      "pr": 1237,
+      "entries": [
+        17
+      ]
+    },
+    {
+      "commit": "bcc6457d69a6807e1b97f139ec59b7eb952f577c",
+      "pr": 1236,
+      "entries": [
+        10
+      ]
+    },
+    {
+      "commit": "616b229ad2aed1a4e8e2a1d0913e7de7f58bfab8",
+      "pr": 1235,
+      "entries": [
+        10
+      ]
+    },
+    {
+      "commit": "30f6052699a03d3141d84422c48ced8820459c06",
+      "pr": 1226,
+      "entries": [
+        15
+      ]
+    },
+    {
+      "commit": "b5875b60f6e9713b93e818e0b843fdc3c166e816",
+      "pr": 1239,
+      "entries": [
+        13
+      ]
+    },
+    {
+      "commit": "b752a3d5f27141ffdb708278f678a53df4cb9e4b",
+      "pr": 1241,
+      "entries": [
+        11
+      ]
+    },
+    {
+      "commit": "78a0f2395cbc157254d77b0c2526512062cc81d6",
+      "pr": 1230,
+      "omit": "仅补交付物清单端到端测试"
+    },
+    {
+      "commit": "a417e70109fe5d95e7feec6d7a03b23209bfeeaf",
+      "pr": 1238,
+      "entries": [
+        10
+      ]
+    },
+    {
+      "commit": "4a70a141b904a4e78c9d0344cfb9beb2157cf5cd",
+      "pr": 1244,
+      "omit": "仅调整行内编辑测试的焦点等待"
+    },
+    {
+      "commit": "c0d9deb38cf40000cfddaedc87445eecb0ab4de7",
+      "pr": 1243,
+      "entries": [
+        15
+      ]
+    },
+    {
+      "commit": "77925dfe61c7594d3ff5d51fb762ceff3e7fe2c0",
+      "pr": 1242,
+      "omit": "改进内部诊断分类，不改变用户操作或界面"
+    },
+    {
+      "commit": "dcfd2785a3abc7a0fd6aa0e94f29e3a128640e11",
+      "pr": 1251,
+      "omit": "仅补节点输入区滚动条回归测试"
+    },
+    {
+      "commit": "ce282b4326ce10afa40180b55d397c8f3fc28e63",
+      "pr": 1246,
+      "entries": [
+        11
+      ]
+    },
+    {
+      "commit": "7f7bdecbb766e192aab646e6832debc76883cb9b",
+      "pr": 1249,
+      "entries": [
+        18
+      ]
+    },
+    {
+      "commit": "32df62097d338f968a1a4a2ae7c75b6bb4e935cc",
+      "pr": 1247,
+      "entries": [
+        4
+      ]
+    },
+    {
+      "commit": "2f2de992d0f7194cf5e8abee1f4f85a3883c6df1",
+      "pr": 1252,
+      "entries": [
+        11
+      ]
+    },
+    {
+      "commit": "78a9cd4758b2759f56250a56a7ea3bb41b8dc2f8",
+      "pr": 1250,
+      "entries": [
+        11
+      ]
+    },
+    {
+      "commit": "db68614f11968cb176c0643a8ebda4e81e62244e",
+      "pr": 1240,
+      "entries": [
+        13
+      ]
+    },
+    {
+      "commit": "fad06f52fce58be05d30754dd25f7092c2fc0f94",
+      "pr": 1253,
+      "entries": [
+        11
+      ]
+    },
+    {
+      "commit": "5fb167ca4db902bc9ddfd3061fcda2299d736933",
+      "pr": 1248,
+      "entries": [
+        4
+      ]
+    },
+    {
+      "commit": "28f61c4a838e9de35b1c922a5a11cd33bc5ee4f1",
+      "pr": 1254,
+      "entries": [
+        16
+      ]
+    },
+    {
+      "commit": "4e6c1e65fe705cd7a5c740269534c283ef41371d",
+      "pr": 1255,
+      "entries": [
+        16
+      ]
+    },
+    {
+      "commit": "462433c352906350296f771b39e8821b68b46ef8",
+      "pr": 1245,
+      "entries": [
+        7
+      ]
+    },
+    {
+      "commit": "57a6ec93e0d39beb50e48ff2f48e4976fb7ac216",
+      "pr": 1256,
+      "entries": [
+        4
+      ]
+    },
+    {
+      "commit": "fe5e1ec9f447d49959f8e29c35a3ff0a230bad7f",
+      "pr": 1258,
+      "entries": [
+        10
+      ]
+    },
+    {
+      "commit": "f34d146de42a17be3d64e6541cba3bba51a74507",
+      "pr": 1257,
+      "entries": [
+        4
+      ]
+    },
+    {
+      "commit": "db5f8f88fd822f94a553eed82f9f1f7f0ccae7b2",
+      "pr": 1262,
+      "entries": [
+        10
+      ]
+    },
+    {
+      "commit": "55d756983a32529f1c65f331ac77f79d1f53fbbd",
+      "pr": 1264,
+      "entries": [
+        10
+      ]
+    },
+    {
+      "commit": "034528b7bf42e1ee72d9623ed5d5a0a0c8e230a3",
+      "pr": 1263,
+      "entries": [
+        4
+      ]
+    },
+    {
+      "commit": "7aa1f7a6b80cc189465ba07fffe410a2f1bb8363",
+      "pr": 1260,
+      "entries": [
+        5
+      ]
+    },
+    {
+      "commit": "266f30cba136d993a7c3ebf1e3ebb14e7ae3223e",
+      "pr": 1261,
+      "entries": [
+        1,
+        2
+      ]
+    },
+    {
+      "commit": "078e4186833363c4fd6fcc47a9c14a45becd48d9",
+      "pr": 1144,
+      "entries": [
+        18
+      ]
+    },
+    {
+      "commit": "6beefb63ea74cca50a63a763aae25a4ef4033210",
+      "pr": 1259,
+      "entries": [
+        3
+      ]
+    },
+    {
+      "commit": "22bad34d9ac9db482aca1b29e0bd8396bb750f6d",
+      "pr": 1270,
+      "entries": [
+        17
+      ]
+    },
+    {
+      "commit": "98a7606598cd539213ccbf6d16e80e98d0581e3c",
+      "pr": 1266,
+      "entries": [
+        5
+      ]
+    },
+    {
+      "commit": "75452b9285442318fe8cfe74edc53cccb568febd",
+      "pr": 1274,
+      "entries": [
+        9
+      ]
+    },
+    {
+      "commit": "cb81f31b69c28970fe0480e4e5a9c4619f14519d",
+      "pr": 1267,
+      "entries": [
+        2
+      ]
+    },
+    {
+      "commit": "7849bcef533ac841878d924838b75e72cb17d34d",
+      "pr": 1268,
+      "entries": [
+        10
+      ]
+    },
+    {
+      "commit": "c77bb53d432f1a328c78d15d974f7ab11583c887",
+      "pr": 1269,
+      "entries": [
+        9
+      ]
+    },
+    {
+      "commit": "4cccfde2d9317e882db88ed6f1411287df8aa690",
+      "pr": 1119,
+      "omit": "仅加入远程执行器与协议，本版尚无远程项目入口"
+    },
+    {
+      "commit": "4bcba1d046819d5b1cf4c834d70b6b8eb9819c47",
+      "pr": 1273,
+      "entries": [
+        14
+      ]
+    },
+    {
+      "commit": "cf635b4b3f5ad841c405fb0a64c8cb98139afbf6",
+      "pr": 1276,
+      "entries": [
+        9
+      ]
+    },
+    {
+      "commit": "95731f5abfdb5f12ae17689ce97c7619e5fd5c9b",
+      "pr": 1265,
+      "entries": [
+        19
+      ]
+    },
+    {
+      "commit": "a0eef81b56400eab0335d02b4578a22c733aede4",
+      "pr": 1278,
+      "omit": "仅调整网页链接菜单测试，等待菜单卸载，不改变用户操作或产品行为。"
+    }
+  ]
+}
