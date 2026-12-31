@@ -1,5 +1,6 @@
 //! What a login finds out about the operations of earlier ones.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -697,5 +698,74 @@ async fn adopts_operations_it_has_no_record_of() -> TestResult {
             &command.subject
         )
     );
+    Ok(())
+}
+
+/// The description of the start is lost while the command runs. That does not prove that it never
+/// began, and says nothing about other operations.
+#[tokio::test(flavor = "multi_thread")]
+async fn does_not_take_a_lost_start_for_none() -> TestResult {
+    let mut world = World::connected().await?;
+    let command = world.run("sleep 60", CommandMode::Background).await?;
+    world
+        .until(&command.id, |now| now.state == OperationState::Started)
+        .await?;
+    world.deafen()?;
+    let unheard = world.touch_unheard("unheard").await?;
+    world.lose_connection().await?;
+    std::fs::remove_file(world.server_operation(&command.id)?.join("started.json"))?;
+    world.connect().await?;
+    let now = world.get(&command.id).await?;
+    assert!(
+        matches!(
+            now.outcome(),
+            Some(Outcome::Unknown(UnknownOutcome::RecordDamaged { .. }))
+        ),
+        "{now:?}"
+    );
+    assert!(now.may_run());
+    assert_eq!(
+        world.get(&unheard.id).await?.outcome(),
+        Some(&NEVER_ARRIVED)
+    );
+    let stopped = world
+        .operations
+        .stop_for_user(&command.id, Vec::new())
+        .await?
+        .ok_or("no such operation")?;
+    assert!(!stopped.may_run());
+    Ok(())
+}
+
+/// Nobody may enter the directory of one operation. The check gives up on that one alone, and it
+/// can still be stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn accepts_operations_despite_a_closed_record() -> TestResult {
+    let mut world = World::connected().await?;
+    let closed = world.run("sleep 60", CommandMode::Background).await?;
+    let other = world.run("sleep 60", CommandMode::Background).await?;
+    for command in [&closed, &other] {
+        world
+            .until(&command.id, |now| now.state == OperationState::Started)
+            .await?;
+    }
+    world.lose_connection().await?;
+    let directory = world.server_operation(&closed.id)?;
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o000))?;
+    if std::fs::read_dir(&directory).is_ok() {
+        // Permissions do not bind root, so there is nothing to observe.
+        return Ok(());
+    }
+    world.connect().await?;
+    let now = world.get(&closed.id).await?;
+    assert!(now.is_unknown() && now.may_run(), "{now:?}");
+    assert_eq!(world.get(&other.id).await?.state, OperationState::Started);
+    let stopped = world
+        .operations
+        .stop_for_user(&closed.id, Vec::new())
+        .await?
+        .ok_or("no such operation")?;
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
+    assert!(!stopped.may_run(), "{stopped:?}");
     Ok(())
 }

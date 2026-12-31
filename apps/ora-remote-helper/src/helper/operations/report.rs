@@ -114,8 +114,7 @@ pub fn processes(record: &Record, started: &Started) -> Result<RemoteProcesses, 
         return Ok(RemoteProcesses::None);
     }
     let failed = |error: io::Error| io_failure("/proc", &error);
-    // A lock that cannot be looked at may be held.
-    if record.is_supervised().unwrap_or(true) {
+    if record.has_supervisor().map_err(failed)? {
         let supervisor = record.living_supervisor().map_err(failed)?;
         let found = supervisor.map_or(Ok(Vec::new()), |supervisor| descendants(supervisor.pid));
         return Ok(RemoteProcesses::Supervised(
