@@ -151,6 +151,7 @@ export function createContractsClient(transport: ContractTransport): ContractsCl
       setManagedAutoAllow: (request, options) => executeOperation("setManagedAutoAllow", request, transport, options),
       start: (request, options) => executeOperation("startSession", request, transport, options),
       startManaged: (request, options) => executeOperation("startManaged", request, transport, options),
+      steer: (request, options) => executeOperation("steerSession", request, transport, options),
       stop: (request, options) => executeOperation("stopSession", request, transport, options),
       switchAgent: (request, options) => executeOperation("switchSessionAgent", request, transport, options),
     },

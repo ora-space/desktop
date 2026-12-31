@@ -44,6 +44,11 @@ pub(super) const BINDINGS: &[Binding] = &[
         permission: Permission::MainWebview,
     },
     Binding::Unary {
+        operation: "steerSession",
+        handler: "commands::session::steer_session",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
         operation: "setSessionConfig",
         handler: "commands::session::set_session_config",
         permission: Permission::MainWebview,

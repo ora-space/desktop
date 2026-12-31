@@ -11,6 +11,12 @@ document covers how the [agent runtime](agent-runtime.md) uses them.
 Ora owns the transcript; the agent owns the model context. The transcript is portable between agents
 and the context is not, which is why a switch replays nothing and injects instead.
 
+## Steering the current turn
+
+Agents that support automatic follow-ups and explicitly advertise steering show **Steer** during a reply. Click it to submit plain text to the current turn. Enter still queues a follow-up and Stop remains separate. Steering is unavailable while the agent awaits permission or an answer. The agent may finish part of its reply first and may ignore the guidance.
+
+Confirmed guidance appears with the original turn. It cannot be edited or branched from separately. The queue waits for the receipt. If the guidance was not sent, you can queue it yourself. If delivery is unknown or history could not be saved, check the reply against the retained text before resuming the queue. Ora never resends guidance automatically.
+
 ## Queuing follow-ups
 
 Once an ordinary session exists, press Enter or click Queue during a reply. Each session holds up to 20 plain-text messages of at most 32,000 UTF-16 code units each. Send attachments, file references, roles and skills after the turn ends. Desktop stores pending text locally and pauses all queues on restart. If the app closed during delivery, check the conversation before removing or explicitly resending that message.
