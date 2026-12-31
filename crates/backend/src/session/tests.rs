@@ -309,8 +309,44 @@ fn managed_chat_recovery_keeps_workspace_and_rejects_stale_identity_and_busy_dir
                     .is_err()
             );
         }
+        // Reopening an entry automatically discards idle, unaccepted edits.
+        // A prior generation may still be writing even without a local actor.
+        let mut edit = sessions
+            .repository
+            .find_session(&SessionId::new("m"))
+            .unwrap()
+            .unwrap();
+        edit.id = SessionId::new("edit");
+        edit.agent_session_id = "provider-edit".into();
+        edit.entry_id = Some("m".into());
+        edit.edited_from_id = Some("m".into());
+        edit.edit_accepted = Some(false);
+        edit.lineage = Some(ora_domain::SessionLineage {
+            fork_turn: None,
+            title_turn: None,
+            root_session_id: "m".into(),
+            parent_session_id: "m".into(),
+            fork_from_seq: 1,
+            cutoff_seq: 1,
+            fork_mode: ora_domain::SessionForkMode::TranscriptRebuild,
+            fork_kind: ora_domain::SessionForkKind::Edit,
+            source_ranges: vec![],
+        });
+        sessions.repository.create_session(edit).unwrap();
+        let history = ora_history::history_path(&sessions.sessions_root, "edit").unwrap();
+        std::fs::create_dir_all(history.parent().unwrap()).unwrap();
+        std::fs::write(&history, b"").unwrap();
+        let discard = || {
+            sessions.discard_unaccepted_branch(DiscardUnacceptedBranchRequest {
+                session_id: "edit".into(),
+            })
+        };
+        assert!(discard().await.is_err());
+        assert!(history.exists());
         std::fs::write(current.join("retained"), "late").expect("old writer");
         drop(prior);
+        assert!(discard().await.unwrap().discarded);
+        assert!(!history.exists());
         sessions
             .delete(DeleteSessionRequest {
                 session_id: "m".into(),

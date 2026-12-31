@@ -265,16 +265,11 @@ impl Sessions {
         Ok(self.agent_runtime.resume_history(request).await?)
     }
 
-    /// Stops one session before removing its Ora-owned record and recorded history.
-    pub async fn delete(
-        &self,
-        request: DeleteSessionRequest,
-    ) -> Result<DeleteSessionResponse, BackendError> {
-        // A previous Desktop process can still have a live writer even though
-        // this process has no actor. Guard both entry and individual deletion.
+    /// A previous Desktop process may still have a writer even when no local actor exists.
+    fn ensure_managed_removal_safe(&self, session_id: &str) -> Result<(), BackendError> {
         let session = self
             .get(GetSessionRequest {
-                session_id: request.session_id.clone(),
+                session_id: session_id.to_owned(),
             })?
             .session;
         if self
@@ -288,6 +283,15 @@ impl Sessions {
                 .ensure_previous_generations_stopped()
                 .map_err(BackendError::from)?;
         }
+        Ok(())
+    }
+
+    /// Stops one session before removing its Ora-owned record and recorded history.
+    pub async fn delete(
+        &self,
+        request: DeleteSessionRequest,
+    ) -> Result<DeleteSessionResponse, BackendError> {
+        self.ensure_managed_removal_safe(&request.session_id)?;
         if let Some(expected) = request.expected_versions {
             return Ok(self
                 .agent_runtime
@@ -352,6 +356,7 @@ impl Sessions {
         &self,
         request: DiscardUnacceptedBranchRequest,
     ) -> Result<DiscardUnacceptedBranchResponse, BackendError> {
+        self.ensure_managed_removal_safe(&request.session_id)?;
         Ok(self
             .agent_runtime
             .discard_unaccepted_branch(request)
