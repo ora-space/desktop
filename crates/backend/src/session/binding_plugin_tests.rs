@@ -816,6 +816,28 @@ fn managed_chat_duplicate_after_acceptance_does_not_send_a_second_prompt() {
                 .delivery,
             "accepted"
         );
+        // The observer completed with EndTurn and no text. Even if the receipt
+        // is lost, durable completion must not require manual confirmation.
+        rusqlite::Connection::open(&fixture.database)
+            .unwrap()
+            .execute(
+                "UPDATE managed_chats SET delivery='unknown' WHERE intent_id='draft-42'",
+                [],
+            )
+            .unwrap();
+        sessions
+            .list_managed(ListManagedRequest { measure: None })
+            .await
+            .unwrap();
+        assert_eq!(
+            sessions
+                .managed_repo()
+                .managed_for_intent("draft-42")
+                .unwrap()
+                .unwrap()
+                .delivery,
+            "accepted"
+        );
         let gateway = fixture.plugins.gateway();
         let plugin = ora_domain::PluginId::parse("official/ora-space.observer").unwrap();
         let lease = gateway

@@ -103,8 +103,8 @@ impl Sessions {
                             && let Some(id) = chat.session_id.as_deref()
                             && let Ok(history) = ora_history::read_session_history(&histories, id)
                             && history.integrity == ora_history::HistoryIntegrity::Complete
-                            && ora_history::final_completed_assistant_turn(&history)
-                                .is_some_and(|reply| !reply.trim().is_empty())
+                            // A tool-only turn can finish successfully without assistant text.
+                            && ora_history::final_completed_assistant_turn(&history).is_some()
                             && repo.mark_managed_accepted(&chat.intent_id, id).is_ok()
                         {
                             chat.delivery = "accepted".into();
