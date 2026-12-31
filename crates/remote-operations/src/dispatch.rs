@@ -73,7 +73,7 @@ impl RemoteOperations {
         let context = lock(&self.0.reads).context(&owner.session);
         let link = self.admit(owner).await?;
         let expected = self
-            .read_before(&link, &owner.session, &request.path)
+            .read_before(&link, &owner.session, context, &request.path)
             .await?;
         let replaced = expected.clone();
         let draft = Draft {
@@ -99,7 +99,7 @@ impl RemoteOperations {
         let context = lock(&self.0.reads).context(&owner.session);
         let link = self.admit(owner).await?;
         let expected = self
-            .read_completely_before(&link, &owner.session, &request.path)
+            .read_completely_before(&link, &owner.session, context, &request.path)
             .await?;
         let draft = Draft {
             change: Some((context, Change::Write)),

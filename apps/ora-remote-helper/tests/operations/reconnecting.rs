@@ -13,7 +13,9 @@ use ora_remote_operations::{
 use ora_remote_protocol::{CommandMode, EndStatus, OperationId};
 use pretty_assertions::assert_eq;
 
-use crate::harness::{FOREGROUND, PATIENCE, TestResult, World, connection, owner, session};
+use crate::harness::{
+    FOREGROUND, PATIENCE, TestResult, World, appears, connection, owner, session,
+};
 
 const NEVER_ARRIVED: Outcome = Outcome::NotExecuted(NotExecuted::NeverArrived);
 const RECORDS_LOST: Outcome = Outcome::Unknown(UnknownOutcome::RecordsLost);
@@ -31,16 +33,6 @@ fn copy(from: &Path, to: &Path) -> TestResult {
     } else {
         Err("cp failed".into())
     }
-}
-
-/// Waits until a file exists.
-async fn appears(file: &Path) -> TestResult {
-    let exists = async {
-        while !file.exists() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
-    Ok(tokio::time::timeout(PATIENCE, exists).await?)
 }
 
 /// Puts an earlier copy in the place of the server's record.
@@ -453,10 +445,7 @@ async fn notices_a_record_from_an_earlier_login() -> TestResult {
 #[tokio::test(flavor = "multi_thread")]
 async fn notices_a_record_that_denies_a_start() -> TestResult {
     let mut world = World::new()?;
-    let registered = world.home()?.join("registered");
-    let fault = format!("command-registered:pause:{}", registered.display());
-    world.log_in(&[("ORA_REMOTE_HELPER_FAULT", &fault)]).await?;
-    world.ready().await?;
+    let registered = world.log_in_pausing("command-registered").await?;
     let command = world
         .run("until [ -e go ]; do sleep 0.05; done", FOREGROUND)
         .await?;
@@ -510,10 +499,7 @@ async fn notices_a_record_from_earlier_in_the_same_login() -> TestResult {
 #[tokio::test(flavor = "multi_thread")]
 async fn notices_a_record_from_between_two_registrations() -> TestResult {
     let mut world = World::new()?;
-    let received = world.home()?.join("received");
-    let fault = format!("command-specified:pause:{}", received.display());
-    world.log_in(&[("ORA_REMOTE_HELPER_FAULT", &fault)]).await?;
-    world.ready().await?;
+    let received = world.log_in_pausing("command-specified").await?;
     let command = world.run("true", FOREGROUND).await?;
     appears(&received).await?;
     let earlier = write(&world, "a.txt").await?;

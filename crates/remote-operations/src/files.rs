@@ -54,11 +54,13 @@ impl RemoteOperations {
         self.0.log.untell_unknown(session.clone()).await
     }
 
-    /// The content an edit may replace.
+    /// The content an edit may replace. What only a later context than the given one has read does
+    /// not count.
     pub(crate) async fn read_before(
         &self,
         link: &HelperLink,
         session: &SessionId,
+        context: u64,
         path: &RemotePath,
     ) -> Result<Sha256Digest, Refusal> {
         match target(link, path).await? {
@@ -67,22 +69,23 @@ impl RemoteOperations {
                 format!("{path} does not exist"),
             ))),
             Target::File(real_path) => lock(&self.0.reads)
-                .digest(session, &real_path)
+                .digest(session, context, &real_path)
                 .ok_or(Refusal::NotRead { real_path }),
         }
     }
 
-    /// The content a write may replace as a whole.
+    /// The content a write may replace as a whole, by the same rule.
     pub(crate) async fn read_completely_before(
         &self,
         link: &HelperLink,
         session: &SessionId,
+        context: u64,
         path: &RemotePath,
     ) -> Result<ExpectedContent, Refusal> {
         match target(link, path).await? {
             Target::Missing => Ok(ExpectedContent::Absent),
             Target::File(real_path) => lock(&self.0.reads)
-                .whole(session, &real_path)
+                .whole(session, context, &real_path)
                 .map_err(|gaps| Refusal::NotReadCompletely { real_path, gaps }),
         }
     }
