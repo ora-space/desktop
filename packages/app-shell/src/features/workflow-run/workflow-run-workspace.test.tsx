@@ -1061,7 +1061,13 @@ describe("WorkflowRunWorkspace", () => {
     runtime.dispose();
   });
 
-  async function openNodeConversation(interactive: boolean) {
+  async function openNodeConversation(
+    interactive: boolean,
+    options: {
+      checkout?: "isolated" | "task" | "failed";
+      cwd?: Promise<string>;
+    } = {},
+  ) {
     const graphWithAgent = JSON.stringify({
       nodes: [
         {
@@ -1090,9 +1096,30 @@ describe("WorkflowRunWorkspace", () => {
     });
     const state = seedRun(graphWithAgent);
     state.workflowRuns[0].status = "running";
+    state.workspaces.push({
+      id: "workspace-run-1",
+      projectId: "p1",
+      kind: options.checkout ? "isolated" : "main",
+      lifecycle: "active",
+      directory: { kind: "present", git: "repository" },
+    });
+    if (options.checkout === "task")
+      state.tasks.push({
+        id: "task-1",
+        projectId: "p1",
+        workspaceId: "workspace-run-1",
+        title: "Task",
+      });
     const baseHandlers = createFixtureHandlers(state);
     const clientHandlers: TestHandlers = {
       ...baseHandlers,
+      ...(options.checkout === "failed"
+        ? {
+            listTasks: async () => {
+              throw new Error("tasks unavailable");
+            },
+          }
+        : {}),
       listAgents: async () => ({ agents: [] }),
       getWorkflowRun: async (req) => {
         const base = await baseHandlers.getWorkflowRun!(req);
@@ -1194,7 +1221,7 @@ describe("WorkflowRunWorkspace", () => {
     const reveal = vi.fn(async () => undefined);
     platform.locationActions.openDocument = reveal;
     platform.locationActions.resolveWorkspaceCwd = async (id) =>
-      id === "workspace-run-1" ? "/repo" : "/other";
+      id === "workspace-run-1" ? (options.cwd ?? "/repo") : "/other";
     const view = render(
       <PlatformProvider adapter={platform}>
         <Wrapper>
@@ -1213,12 +1240,98 @@ describe("WorkflowRunWorkspace", () => {
     return { user, view, runtime, reveal };
   }
 
-  it("opens an absolute node composer reference in the run checkout at its cited lines", async () => {
-    const { user, view, runtime, reveal } = await openNodeConversation(true);
+  async function clickNodeReference(user: ReturnType<typeof userEvent.setup>) {
     const editor = await screen.findByRole("textbox");
     act(() => editor.focus());
     await user.paste("```4:7:/repo/repo/src/main.rs\ntext\n```");
     await user.click(await screen.findByText("main.rs"));
+  }
+
+  it.each(["isolated", "failed"] as const)(
+    "never opens a project copy when the run checkout is %s",
+    async (checkout) => {
+      const { user, view, runtime, reveal } = await openNodeConversation(true, {
+        checkout,
+      });
+      await clickNodeReference(user);
+      expect(reveal).toHaveBeenCalledWith("/repo/repo/src/main.rs", "explorer");
+      expect(screen.queryByRole("region", { name: "Files panel" })).toBeNull();
+      view.unmount();
+      runtime.dispose();
+    },
+  );
+
+  it("waits for the task checkout before routing the first click with its line range", async () => {
+    let resolve!: (path: string) => void;
+    const cwd = new Promise<string>((done) => {
+      resolve = done;
+    });
+    const { user, view, runtime, reveal } = await openNodeConversation(true, {
+      checkout: "task",
+      cwd,
+    });
+    await clickNodeReference(user);
+    expect(reveal).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "Files panel" })).toBeNull();
+    await act(async () => resolve("/repo"));
+    const panel = await screen.findByRole("region", { name: "Files panel" });
+    expect(panel).toHaveAttribute("data-task-id", "task-1");
+    expect(panel).toHaveAttribute("data-requested-path", "repo/src/main.rs");
+    expect(panel).toHaveAttribute("data-range", "4-7");
+    expect(reveal).not.toHaveBeenCalled();
+    view.unmount();
+    runtime.dispose();
+  });
+
+  it("discards a pending click when the conversation changes", async () => {
+    let resolve!: (path: string) => void;
+    const cwd = new Promise<string>((done) => {
+      resolve = done;
+    });
+    const { user, view, runtime, reveal } = await openNodeConversation(true, {
+      cwd,
+    });
+    await clickNodeReference(user);
+    const chip = screen.getByText("main.rs").closest("[data-composer-file]");
+    expect(chip).toHaveAttribute("aria-busy", "true");
+    expect(reveal).not.toHaveBeenCalled();
+    act(() =>
+      useWorkspaceSelectionStore
+        .getState()
+        .selectSession("other", "task-2", "p1"),
+    );
+    await waitFor(() => expect(chip).not.toBeInTheDocument());
+    await act(async () => resolve("/other"));
+    expect(screen.queryByRole("region", { name: "Files panel" })).toBeNull();
+    expect(reveal).not.toHaveBeenCalled();
+    view.unmount();
+    runtime.dispose();
+  });
+
+  it("uses guarded reveal once if the checkout query fails after repeated clicks", async () => {
+    let reject!: (error: Error) => void;
+    const cwd = new Promise<string>((_, fail) => {
+      reject = fail;
+    });
+    const { user, view, runtime, reveal } = await openNodeConversation(true, {
+      cwd,
+    });
+    await clickNodeReference(user);
+    await user.click(screen.getByText("main.rs"));
+    expect(reveal).not.toHaveBeenCalled();
+    await act(async () => reject(new Error("checkout unavailable")));
+    await waitFor(() =>
+      expect(reveal).toHaveBeenCalledWith("/repo/repo/src/main.rs", "explorer"),
+    );
+    expect(reveal).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("region", { name: "Files panel" })).toBeNull();
+    view.unmount();
+    runtime.dispose();
+  });
+
+  it("opens an absolute node composer reference in the run checkout at its cited lines", async () => {
+    const { user, view, runtime, reveal } = await openNodeConversation(true);
+    await clickNodeReference(user);
     expect(reveal).not.toHaveBeenCalled();
     const files = await screen.findByRole("region", { name: "Files panel" });
     expect(files).toHaveAttribute("data-requested-path", "repo/src/main.rs");

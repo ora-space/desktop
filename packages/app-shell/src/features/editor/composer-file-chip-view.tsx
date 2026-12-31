@@ -11,7 +11,11 @@ import {
   stripTaskCwdPrefix,
 } from "../../lib/workspace-path";
 import { useOptionalPlatform } from "../../platform";
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
+import {
+  useWorkspaceSelectionStore,
+  type WorkspaceSelection,
+} from "../../state/stores/workspace-selection-store";
 import type {
   DragEvent as ReactDragEvent,
   MouseEvent as ReactMouseEvent,
@@ -58,7 +62,15 @@ export function ComposerFileChipView({ node, editor, getPos }: NodeViewProps) {
     absolute && workspace?.workspaceCwd
       ? workspaceReference(attrs.path, workspace.workspaceCwd)
       : null;
-  const navigation = absolute && !local ? null : workspace;
+  const waiting =
+    workspace?.filesScope === "pending" ||
+    (absolute &&
+      workspace?.filesScope !== "unavailable" &&
+      workspace?.workspaceCwdPending);
+  const navigation =
+    (absolute && !local) || workspace?.filesScope === "unavailable"
+      ? null
+      : workspace;
   // Paste can also create chips. Only guarded reveal may handle external paths.
   const external =
     absolute &&
@@ -68,8 +80,47 @@ export function ComposerFileChipView({ node, editor, getPos }: NodeViewProps) {
   // Armed by the select-only mousedown branch so the click completing that
   // same press does not also navigate.
   const suppressNextClickRef = useRef(false);
+  const pending = useRef<{
+    selection: WorkspaceSelection;
+    workspaceId?: string;
+    node: NodeViewProps["node"];
+  } | null>(null);
+
+  function openReference() {
+    if (external) {
+      void external(attrs.path, "explorer").catch(() =>
+        toast.error(
+          t("locationActions.openFailed", {
+            app: t("locationActions.explorer"),
+          }),
+        ),
+      );
+    } else if (navigation) {
+      navigateToFileRef(local ? { ...attrs, path: local } : attrs, navigation);
+    }
+  }
+
+  // A retained editor can switch conversations while the host resolves its root.
+  // Consume the click once, and only while the same reference is still mounted.
+  useEffect(() => {
+    const click = pending.current;
+    if (!click) return;
+    if (
+      click.node !== node ||
+      click.workspaceId !== workspace?.workspaceId ||
+      click.selection !== useWorkspaceSelectionStore.getState().selection ||
+      editor.isDestroyed
+    ) {
+      pending.current = null;
+      return;
+    }
+    if (waiting) return;
+    pending.current = null;
+    openReference();
+  });
 
   const selectOnlyThisChip = (event: ReactMouseEvent<HTMLElement>): void => {
+    pending.current = null;
     const pos = getPos();
     // Bail before consuming the press: preventing the default on a stale
     // (destroyed) node would swallow the mousedown without focusing the
@@ -103,7 +154,8 @@ export function ComposerFileChipView({ node, editor, getPos }: NodeViewProps) {
       className="composer-file-ref"
       data-composer-file={attrs.path}
       data-kind={kind}
-      {...(navigation === null && !external
+      aria-busy={waiting || undefined}
+      {...(navigation === null && !external && !waiting
         ? {}
         : { "data-navigable": "true" })}
       {...(attrs.startLine === undefined
@@ -136,19 +188,7 @@ export function ComposerFileChipView({ node, editor, getPos }: NodeViewProps) {
           return;
         }
         if (event.button !== 0) return;
-        if (external) {
-          event.preventDefault();
-          event.stopPropagation();
-          void external(attrs.path, "explorer").catch(() =>
-            toast.error(
-              t("locationActions.openFailed", {
-                app: t("locationActions.explorer"),
-              }),
-            ),
-          );
-          return;
-        }
-        if (navigation === null) {
+        if (!waiting && !external && navigation === null) {
           // No Files/Changes jump: treat the click as a select so the chip
           // highlights and the caret is not swallowed by a NodeSelection.
           selectOnlyThisChip(event);
@@ -156,10 +196,16 @@ export function ComposerFileChipView({ node, editor, getPos }: NodeViewProps) {
         }
         event.preventDefault();
         event.stopPropagation();
-        navigateToFileRef(
-          local ? { ...attrs, path: local } : attrs,
-          navigation,
-        );
+        if (waiting) {
+          pending.current = {
+            node,
+            workspaceId: workspace?.workspaceId,
+            selection: useWorkspaceSelectionStore.getState().selection,
+          };
+          return;
+        }
+        pending.current = null;
+        openReference();
       }}
     >
       {editor.isEditable && (

@@ -73,6 +73,36 @@ describe("ComposerFileChipView navigation", () => {
     });
   });
 
+  it("selects an adjacent Windows checkout reference when guarded reveal is missing", async () => {
+    const user = userEvent.setup();
+    const platform = createStubPlatform();
+    const open = vi.fn();
+    const files = vi.fn();
+    platform.locationActions.open = open;
+    render(
+      <AppI18nProvider>
+        <PlatformProvider adapter={platform}>
+          <TaskChangesNavigationProvider
+            workspaceCwd="C:\\Proj"
+            onOpenDiff={vi.fn()}
+            onOpenWorkspaceFile={files}
+          >
+            <ComposerEditor ariaLabel="Message" onSubmit={vi.fn()} />
+          </TaskChangesNavigationProvider>
+        </PlatformProvider>
+      </AppI18nProvider>,
+    );
+    await user.click(screen.getByRole("textbox"));
+    await user.paste("```4:7:C:\\Proj-evil\\src\\main.rs\ntext\n```");
+    const chip = await screen.findByText("main.rs");
+    expect(chip.closest("[data-composer-file]")).not.toHaveAttribute(
+      "data-navigable",
+    );
+    await user.click(chip);
+    expect(files).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+  });
+
   it("does not navigate when the composer has no navigation context", async () => {
     const user = userEvent.setup();
     const editorRef = createRef<ComposerEditorHandle>();
