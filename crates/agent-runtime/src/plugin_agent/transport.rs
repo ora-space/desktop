@@ -25,7 +25,10 @@ struct NotQueued(String);
 
 impl PluginAcpTransport {
     pub(crate) fn not_queued(error: &AcpError) -> bool {
-        matches!(error,AcpError::Io(io) if io.get_ref().is_some_and(|cause| cause.is::<NotQueued>()))
+        let AcpError::Io(io) = error else {
+            return false;
+        };
+        matches!(io.get_ref(), Some(cause) if cause.is::<NotQueued>())
     }
 
     pub(crate) fn new(runtime: PluginRuntime, budget: crate::ingress::Budget) -> Self {
