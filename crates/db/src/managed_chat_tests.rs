@@ -190,6 +190,20 @@ fn managed_chat_intent_and_recovery_survive_reopen_and_deletion() {
         ws.replace_managed_location("w", "first", "a/work", "replacement")
             .unwrap();
         assert!(ws.managed_binding_stale("s").unwrap());
+        let id = SessionId::new("s");
+        sessions
+            .update_session_status(&id, SessionStatus::Stopped, 30)
+            .unwrap();
+        assert!(ws.managed_binding_stale("s").unwrap());
+        sessions
+            .update_session_binding(
+                &id,
+                AgentRef::parse("ora-space.opencode").unwrap(),
+                "old-agent",
+                35,
+            )
+            .unwrap();
+        assert!(!ws.managed_binding_stale("s").unwrap());
         assert!(
             ws.replace_managed_location("w", "first", "b/work", "new")
                 .is_err()
@@ -204,7 +218,7 @@ fn managed_chat_intent_and_recovery_survive_reopen_and_deletion() {
             ws.find_managed("w").unwrap().unwrap().relative_path,
             "b/work"
         );
-        let id = SessionId::new("s");
+        assert!(ws.managed_binding_stale("s").unwrap());
         sessions
             .update_session_binding(
                 &id,

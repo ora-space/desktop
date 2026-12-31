@@ -61,8 +61,9 @@ const UP: &[&str] = &[
     CREATE TABLE managed_stale_bindings (
         session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id)
     );
+    -- A provider can reuse the same ID after rebuilding. The explicit binding
+    -- write is the receipt; status and title updates never touch these columns.
     CREATE TRIGGER managed_binding_committed AFTER UPDATE OF agent_cli, agent_session_id ON sessions
-        WHEN NEW.agent_cli <> OLD.agent_cli OR NEW.agent_session_id <> OLD.agent_session_id
     BEGIN
         DELETE FROM managed_stale_bindings WHERE session_id = NEW.id;
     END;",
