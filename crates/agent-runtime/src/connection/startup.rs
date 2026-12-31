@@ -58,6 +58,7 @@ pub(super) struct SharedProcess<A: AgentAttach> {
     pub inbound: mpsc::UnboundedReceiver<ReadEvent>,
     pub load_session_supported: bool,
     pub http_mcp_supported: bool,
+    pub queue_safe: bool,
     pub image_prompt_supported: bool,
     pub list_session_supported: bool,
     pub close_session_supported: bool,
@@ -121,6 +122,14 @@ pub(super) async fn spawn_initialized_process<A: AgentAttach>(
         inbound,
         load_session_supported: response.agent_capabilities.load_session,
         http_mcp_supported: response.agent_capabilities.mcp_capabilities.http,
+        // A successful stop reason must exclude adapter failures before unattended chaining.
+        queue_safe: response.agent_info.as_ref().is_some_and(|info| {
+            matches!(
+                (info.name.as_str(), info.version.as_str()),
+                ("@agentclientprotocol/codex-acp", "2.18.0")
+                    | ("@agentclientprotocol/claude-agent-acp", "0.89.0")
+            )
+        }),
         image_prompt_supported: response.agent_capabilities.prompt_capabilities.image,
         list_session_supported: response
             .agent_capabilities

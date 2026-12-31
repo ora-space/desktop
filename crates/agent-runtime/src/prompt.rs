@@ -56,6 +56,7 @@ enum PromptSource<'a> {
 
 /// What Ora records as the user turn of one prompt.
 pub(crate) struct RecordedTurn {
+    pub(crate) queued: bool,
     pub(crate) workflow: bool,
     pub(crate) allow_rebuild: bool,
     /// The blocks to record when they differ from the prompt the agent receives.
@@ -219,6 +220,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         }
         let prompt = request.prompt;
         let record_prompt = RecordedTurn {
+            queued: request.queued,
             allow_rebuild: matches!(
                 source,
                 PromptSource::Ordinary

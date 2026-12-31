@@ -243,6 +243,7 @@ impl Fixture {
             generation: 1,
             load_session_supported,
             http_mcp_supported: false,
+            queue_safe: false,
             image_prompt_supported: false,
             list_session_supported: false,
             close_session_supported: false,
@@ -291,6 +292,7 @@ impl Fixture {
                 inbound,
                 load_session_supported,
                 http_mcp_supported: false,
+                queue_safe: false,
                 image_prompt_supported: false,
                 list_session_supported: false,
                 close_session_supported: false,
@@ -694,6 +696,7 @@ async fn opened(
 /// Builds the same public request ordinary chat and workflow execution admit.
 fn prompt(id: &str) -> PromptSessionRequest {
     PromptSessionRequest {
+        queued: false,
         session_id: id.to_string(),
         prompt: vec![ContentBlock::Text(TextContent::new(
             "delegate to an internal agent",
@@ -1969,6 +1972,27 @@ fn provider_retry_waits_until_temporary_admission_is_released() {
     });
 }
 
+/// A queued message must reach the provider only once even if its reply stalls.
+#[test]
+fn queued_prompt_times_out_without_resending() {
+    run_case(async {
+        let mut fixture = Fixture::new().await;
+        fixture.add_session("queued");
+        let mut request = prompt("queued");
+        request.queued = true;
+        let mut stream = opened(fixture.manager.prompt_session(request).await.unwrap()).await;
+        assert_eq!(fixture.next_frame().await["method"], "session/prompt");
+        tokio::time::advance(Duration::from_secs(45)).await;
+        assert_eq!(fixture.next_frame().await["method"], "session/cancel");
+        let error = stream.recv().await.unwrap().unwrap_err();
+        assert_eq!(
+            error.public_error(),
+            &ora_contracts::PublicError::AgentTimedOut(ora_contracts::EmptyErrorParams {})
+        );
+        assert!(fixture.frames.try_recv().is_err());
+    });
+}
+
 /// The unchanged default exhausts precisely three confirmed retries and then isolates its session.
 #[test]
 fn default_policy_exhausts_three_retries() {
@@ -2937,6 +2961,7 @@ mod restored_sessions {
                 generation: 1,
                 load_session_supported: true,
                 http_mcp_supported: false,
+                queue_safe: false,
                 image_prompt_supported: false,
                 list_session_supported: false,
                 close_session_supported: false,
@@ -2985,6 +3010,7 @@ mod restored_sessions {
                     inbound,
                     load_session_supported: true,
                     http_mcp_supported: false,
+                    queue_safe: false,
                     image_prompt_supported: false,
                     list_session_supported: false,
                     close_session_supported: false,

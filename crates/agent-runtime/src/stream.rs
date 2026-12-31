@@ -269,6 +269,7 @@ mod tests {
         assert!(stream.try_recv().is_none());
         sender
             .try_send(Ok(crate::PromptSessionEvent::PromptAccepted {
+                queue_safe: false,
                 turn_id: "turn".into(),
                 user_message_seq: None,
                 handoff_settled: false,

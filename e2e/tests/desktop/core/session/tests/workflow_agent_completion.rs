@@ -203,6 +203,7 @@ fn seeded_workspace(
 /// Sends one human continuation through the workflow-owned session.
 async fn say(backend: &Backend, session_id: &str, text: &str) -> TestResult {
     drain_prompt(backend.sessions().prompt(PromptSessionRequest {
+        queued: false,
         session_id: session_id.to_string(),
         prompt: vec![ContentBlock::Text(TextContent::new(text))],
         record_prompt: None,

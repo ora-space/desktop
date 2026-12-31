@@ -24,6 +24,7 @@ fn competing_actions(container: Container) -> TestResult {
         let stream = backend
             .sessions()
             .prompt(PromptSessionRequest {
+                queued: false,
                 session_id,
                 prompt: vec![ContentBlock::Text(TextContent::new("[fake-agent-silent]"))],
                 record_prompt: Some(vec![ContentBlock::Text(TextContent::new("Hold this turn"))]),

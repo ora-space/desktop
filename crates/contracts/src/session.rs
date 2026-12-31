@@ -336,6 +336,10 @@ pub struct SelectedSkill {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "session.ts")]
 pub struct PromptSessionRequest {
+    /// Queued follow-ups have a durable host-side delivery record. Never retry them on silence.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub queued: bool,
     pub session_id: String,
     #[ts(type = "Array<import(\"@agentclientprotocol/sdk\").ContentBlock>")]
     pub prompt: Vec<ContentBlock>,
@@ -554,6 +558,10 @@ pub enum PromptSessionEvent {
     /// uses this boundary to decide whether a pre-accept failure should clean up the new branch
     /// and restore the composer, or whether a post-accept failure should keep the branch.
     PromptAccepted {
+        /// The current adapter version passed normal, failed and cancelled turn checks.
+        #[serde(default, rename = "queueSafe")]
+        #[ts(as = "Option<bool>", optional)]
+        queue_safe: bool,
         #[serde(rename = "turnId")]
         turn_id: String,
         /// First history record `seq` of the recorded user message, when available.
@@ -824,6 +832,7 @@ mod tests {
     fn prompt_request_serializes_official_acp_metadata() {
         let metadata = Map::from_iter([("ora.dev/source".to_string(), json!("composer"))]);
         let request = PromptSessionRequest {
+            queued: false,
             session_id: "session-1".to_string(),
             prompt: vec![ContentBlock::Text(TextContent::new("hello").meta(metadata))],
             record_prompt: None,

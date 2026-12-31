@@ -137,6 +137,7 @@ impl DesktopScheduledRunExecutor {
                 },
             ));
         let request = PromptSessionRequest {
+            queued: false,
             session_id: session_id.to_string(),
             prompt: vec![ContentBlock::Text(TextContent::new(
                 run.snapshot.prompt.clone(),
