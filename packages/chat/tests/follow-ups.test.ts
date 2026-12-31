@@ -8,6 +8,7 @@ function fixture(
     "end_turn" | "cancelled" | "max_tokens" | "broken" | "missing" = "end_turn",
   storage?: { read(): string | null; write(value: string): void },
   queueSafe = true,
+  permission?: { requested: () => void },
 ) {
   const sent: string[] = [];
   let release!: () => void;
@@ -44,12 +45,24 @@ function fixture(
           queueSafe,
         };
         if (text === "A") {
+          if (permission) {
+            yield {
+              type: "permission_request",
+              permissionRequestId: "p",
+              toolCall: { toolCallId: "tool", title: "Run" },
+              options: [
+                { optionId: "allow", name: "Allow", kind: "allow_once" },
+              ],
+            };
+            permission.requested();
+          }
           await gate;
           if (outcome === "missing") return;
           if (outcome === "broken") throw new Error("broken stream");
           yield { type: "completed", stopReason: outcome, turnEndedSeq: 7 };
           return;
         }
+        if (text === "disconnect") throw new Error("connection lost");
         yield { type: "completed", stopReason: "end_turn" };
       },
     }),
@@ -62,8 +75,53 @@ function fixture(
   const done = state().sendMessage({ oraSessionId: "s", text: "A" });
   const enqueue = (text: string, ready = () => true) =>
     state().enqueue("s", text, { identity: "original", ready });
-  return { sent, release, state, done, enqueue, client };
+  return { sent, release, state, done, enqueue, client, store };
 }
+
+for (const answered of [false, true]) {
+  test(
+    "a terminal respects permission state before cleanup, answered=" + answered,
+    async () => {
+      let requested!: () => void;
+      const ready = new Promise<void>((resolve) => {
+        requested = resolve;
+      });
+      const { state, sent, enqueue, release, done } = fixture(
+        "end_turn",
+        undefined,
+        true,
+        { requested },
+      );
+      await ready;
+      assert.ok(enqueue("B"));
+      if (answered) await state().respondToPermission("s", "p", "allow");
+      release();
+      await done;
+      assert.deepEqual(sent, answered ? ["s:A", "s:B"] : ["s:A"]);
+      if (!answered) assert.equal(state().queues.s?.paused, true);
+    },
+  );
+}
+
+test("a queued stream failure after acceptance never advances the next item", async () => {
+  const { state, sent, enqueue, release, done, store } = fixture();
+  const settled = new Promise<void>((resolve) => {
+    const unsubscribe = store.subscribe(({ queues }) => {
+      if (queues.s?.items[0]?.delivery === "unknown") {
+        unsubscribe();
+        resolve();
+      }
+    });
+  });
+  assert.ok(enqueue("disconnect"));
+  assert.ok(enqueue("C"));
+  release();
+  await done;
+  await settled;
+  assert.deepEqual(sent, ["s:A", "s:disconnect"]);
+  assert.equal(state().queues.s?.items[0]?.delivery, "unknown");
+  assert.equal(state().queues.s?.paused, true);
+});
 
 test("a live session drains one follow-up at a time with edits and removal", async () => {
   const { sent, release, state, done, enqueue } = fixture();

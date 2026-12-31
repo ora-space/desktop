@@ -1254,7 +1254,11 @@ export function createChatStore(
             clearPendingPermissions(set, key);
           } else {
             flushPendingTextChunk();
-            endedNormally = event.stopReason === "end_turn";
+            // Terminal cleanup clears live requests. It cannot retroactively authorize
+            // the next queued prompt when this turn ended with an unanswered request.
+            endedNormally =
+              event.stopReason === "end_turn" &&
+              !get().conversations[key]?.pendingPermissions.length;
             usageCompleted = true;
             const completedAt = now();
             updateTurn(set, key, turnId, (current) =>
