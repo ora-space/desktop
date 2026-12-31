@@ -232,23 +232,32 @@ export function Composer({
   const draftId = useWorkspaceSelectionStore(
     (state) => state.selection.draftId,
   );
+  const selectedSessionId = useWorkspaceSelectionStore(
+    (state) => state.selection.sessionId,
+  );
+  // During model review the session owns the picker, while the original
+  // unaccepted draft still owns the input and attachment markers.
+  const reviewDraftId = useDraftSessionsStore((state) =>
+    selectedSessionId === null
+      ? undefined
+      : state.drafts.find((d) => d.modelReviewSessionId === selectedSessionId)
+          ?.id,
+  );
+  const contentDraftId = draftId ?? reviewDraftId;
   // The composer park is cleared on submit. A crash before acceptance still
   // leaves the durable intent, including its document marker.
   const missingDraftDocuments = useDraftSessionsStore(
     (state) =>
-      draftId !== null &&
+      contentDraftId !== undefined &&
       documents.length === 0 &&
       state.drafts.some(
         (draft) =>
-          draft.id === draftId &&
+          draft.id === contentDraftId &&
           !draft.sendInFlight &&
           draft.retainedDocuments,
       ),
   );
   const expired = parkedDocumentsExpired || missingDraftDocuments;
-  const selectedSessionId = useWorkspaceSelectionStore(
-    (state) => state.selection.sessionId,
-  );
   const selectedPluginIds = useComposerPluginSelectionStore(
     (state) =>
       state.selectedIdsByConversation[conversationKey] ?? EMPTY_PLUGIN_IDS,
@@ -332,13 +341,13 @@ export function Composer({
         images,
         ...(parkedDoc !== undefined ? { doc: parkedDoc } : {}),
       });
-      if (draftId === null || selectedSessionId !== null) return;
-      useDraftSessionsStore.getState().updateContent(draftId, {
+      if (contentDraftId === undefined) return;
+      useDraftSessionsStore.getState().updateContent(contentDraftId, {
         text,
         ...(nextImages === undefined ? {} : { images: nextImages }),
       });
     },
-    [conversationKey, draftId, selectedSessionId],
+    [conversationKey, contentDraftId],
   );
 
   // TipTap's replaceText/clear emit onTextChange; skipping park writes there keeps
@@ -376,10 +385,10 @@ export function Composer({
     syncedSurfaceRef.current = conversationKey;
     const parked = useComposerInputStore.getState().byKey[conversationKey];
     const draft =
-      draftId !== null && selectedSessionId === null
+      contentDraftId !== undefined
         ? useDraftSessionsStore
             .getState()
-            .drafts.find((candidate) => candidate.id === draftId)
+            .drafts.find((candidate) => candidate.id === contentDraftId)
         : undefined;
     const text = parked !== undefined ? parked.text : (draft?.text ?? "");
     const images = parked !== undefined ? parked.images : (draft?.images ?? []);
@@ -441,10 +450,10 @@ export function Composer({
     const key = conversationKey;
     const parked = useComposerInputStore.getState().byKey[key];
     const draft =
-      draftId !== null && selectedSessionId === null
+      contentDraftId !== undefined
         ? useDraftSessionsStore
             .getState()
-            .drafts.find((candidate) => candidate.id === draftId)
+            .drafts.find((candidate) => candidate.id === contentDraftId)
         : undefined;
     const text =
       parked !== undefined
@@ -487,7 +496,7 @@ export function Composer({
         }
       }
     });
-  }, [applyComposerContent, conversationKey, draftId, selectedSessionId]);
+  }, [applyComposerContent, conversationKey, contentDraftId]);
 
   // Quotes insert here directly. A pending store that the composer re-read on
   // session switch / Strict Mode replayed chips the user had already deleted.

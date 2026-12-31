@@ -29,6 +29,8 @@ export interface SessionDraft {
   retainedAttachments: boolean;
   /** Keep only the presence of documents after the composer clears on submit. */
   retainedDocuments?: boolean;
+  /** The first prompt must wait for an explicit pick on this real session. */
+  modelReviewSessionId?: string;
   /**
    * Session this draft's first send created and is committing into. Kept until
    * that id appears in the persisted session list so the muted row stays
@@ -98,6 +100,7 @@ interface DraftSessionsState {
    * session is being created (before bind).
    */
   beginSend: (id: string) => void;
+  requireModelChoice: (id: string, sessionId: string | undefined) => void;
   /** Clears the in-flight mark when the first send settles or is abandoned. */
   endSend: (id: string) => void;
   /** Removes drafts whose pending session has now been persisted. */
@@ -132,7 +135,8 @@ export function draftHasContent(draft: SessionDraft): boolean {
     draft.text.trim().length > 0 ||
     draft.images.length > 0 ||
     draft.retainedAttachments ||
-    draft.retainedDocuments === true
+    draft.retainedDocuments === true ||
+    draft.modelReviewSessionId !== undefined
   );
 }
 
@@ -161,7 +165,9 @@ export function draftPlacements(drafts: SessionDraft[]): DraftPlacement[] {
     id: draft.id,
     projectId: draft.projectId,
     taskId: draft.taskId,
-    pendingSessionId: draft.pendingSessionId,
+    // Present one session row during review without committing the draft.
+    pendingSessionId:
+      draft.pendingSessionId ?? draft.modelReviewSessionId ?? null,
   }));
 }
 
@@ -204,6 +210,12 @@ function sanitizeDraftsForDisk(drafts: unknown): SessionDraft[] {
       continue;
     }
     const candidate = draft as Record<string, unknown>;
+    const modelReviewSessionId =
+      candidate.projectId === null &&
+      typeof candidate.modelReviewSessionId === "string" &&
+      candidate.modelReviewSessionId.length > 0
+        ? candidate.modelReviewSessionId
+        : undefined;
     if (
       typeof candidate.id !== "string" ||
       candidate.id.length === 0 ||
@@ -213,6 +225,7 @@ function sanitizeDraftsForDisk(drafts: unknown): SessionDraft[] {
       (candidate.projectId === null && candidate.taskId !== null) ||
       typeof candidate.text !== "string" ||
       (candidate.text.trim().length === 0 &&
+        !modelReviewSessionId &&
         !(
           candidate.projectId === null &&
           (candidate.retainedAttachments === true ||
@@ -226,6 +239,7 @@ function sanitizeDraftsForDisk(drafts: unknown): SessionDraft[] {
       projectId: candidate.projectId,
       taskId: typeof candidate.taskId === "string" ? candidate.taskId : null,
       text: candidate.text,
+      modelReviewSessionId,
       images: [],
       retainedAttachments:
         candidate.projectId === null && candidate.retainedAttachments === true,
@@ -406,6 +420,16 @@ export const useDraftSessionsStore = create<DraftSessionsState>()(
             ),
           };
         }),
+      requireModelChoice: (id, modelReviewSessionId) => {
+        set((state) => ({
+          drafts: state.drafts.map((d) =>
+            d.id === id && d.projectId === null
+              ? { ...d, modelReviewSessionId }
+              : d,
+          ),
+        }));
+        flushDebouncedPersistStorage();
+      },
       beginSend: (id) =>
         set((state) => {
           const draft = state.drafts.find((candidate) => candidate.id === id);

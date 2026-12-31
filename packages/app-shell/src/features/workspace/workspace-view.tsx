@@ -299,10 +299,45 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       ? s.drafts.find((d) => d.id === original.intentId)?.text
       : undefined,
   );
+  const modelReview = useDraftSessionsStore((s) =>
+    s.drafts.find(
+      (d) =>
+        d.modelReviewSessionId &&
+        (d.modelReviewSessionId === selection.sessionId ||
+          d.id === selection.draftId),
+    ),
+  );
+  const pickedModel = usePendingAgentStore((s) =>
+    modelReview && session && targetAgentCli
+      ? s.models[pendingModelKey(selection, targetAgentCli)]
+      : undefined,
+  );
+  const modelConfirmed = useStore(chatStore, (s) => {
+    if (!modelReview) return true;
+    if (
+      !pickedModel ||
+      !session ||
+      session.agentRef !== targetAgentCli ||
+      original?.delivery !== "created" ||
+      original.intentId !== modelReview.id
+    )
+      return false;
+    const live = s.conversations[session.id];
+    if (!live || live.isLoading) return false;
+    // A stopped provider is configured at attach by the explicit pending model.
+    if (live.providerLost || (live.isLoaded && !live.configOptions.length))
+      return true;
+    const option = findModelOption(live.configOptions);
+    return (
+      option?.currentValue === pickedModel &&
+      selectableValues(option).some((v) => v.value === pickedModel)
+    );
+  });
+  const contentDraftId = selection.draftId ?? modelReview?.id;
   const missingImages = useDraftSessionsStore((s) =>
     s.drafts.some(
       (d) =>
-        d.id === selection.draftId &&
+        d.id === contentDraftId &&
         d.retainedAttachments &&
         d.images.length === 0,
     ),
@@ -311,12 +346,14 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
     ? t("managed.missing")
     : intent?.delivery === "unknown" || needsReview
       ? t("managed.unknown")
-      : intent?.delivery === "acknowledged" ||
-          (managedChat && managedChat.state !== "available") ||
-          (managedDraft && !managed.isSuccess) ||
-          (selection.sessionId !== null && !session)
-        ? t("managed.unavailable")
-        : undefined;
+      : !modelConfirmed
+        ? t("managed.model")
+        : intent?.delivery === "acknowledged" ||
+            (managedChat && managedChat.state !== "available") ||
+            (managedDraft && !managed.isSuccess) ||
+            (selection.sessionId !== null && !session)
+          ? t("managed.unavailable")
+          : undefined;
 
   // Deliberately process-local: chat navigation and view remounts retain observed setup
   // chrome, while restarting Ora cannot reconstruct it from history.
@@ -553,6 +590,9 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         boundModelKey === null
           ? undefined
           : usePendingAgentStore.getState().models[boundModelKey];
+      // Role expansion may have yielded since the composer checked the gate.
+      if (modelReview && (!boundModel || boundModel !== pickedModel))
+        throw new Error(t("managed.model"));
       try {
         await chatStore.getState().sendMessage({
           oraSessionId: session.id,
@@ -668,13 +708,26 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
           agentRef: targetAgentCli,
           model,
         });
-        await queryClient.invalidateQueries({ queryKey: managedChatKey });
         const actual = findModelOption(started.configOptions);
         modelUnconfirmed =
           model !== null &&
           (!actual ||
             actual.currentValue !== model ||
             !selectableValues(actual).some((v) => v.value === model));
+        if (modelUnconfirmed) {
+          useDraftSessionsStore
+            .getState()
+            .requireModelChoice(draftIdAtSend, started.session.id);
+          usePendingAgentStore
+            .getState()
+            .clearPendingModel(
+              pendingModelKey(
+                { ...selection, sessionId: started.session.id },
+                targetAgentCli,
+              ),
+            );
+        }
+        await queryClient.invalidateQueries({ queryKey: managedChatKey });
       } else {
         if (!selectedWorkspaceId) throw new Error(t("managed.unavailable"));
         started = await client.session.start({
@@ -1542,7 +1595,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
             {t("managed.setup")}
           </Button>
         )}
-        {missingImages && selection.draftId && (
+        {missingImages && contentDraftId && (
           <p role="alert">
             {t("managed.missing")}
             <Button
@@ -1550,7 +1603,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
               onClick={() =>
                 useDraftSessionsStore
                   .getState()
-                  .updateContent(selection.draftId!, { images: [] })
+                  .updateContent(contentDraftId, { images: [] })
               }
             >
               {t("managed.remove")}

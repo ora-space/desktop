@@ -57,7 +57,7 @@ export function useManagedSelection(
               .drafts.find(
                 (d) => d.projectId === null && d.id === created?.intentId,
               );
-            if (draft) {
+            if (draft && draft.modelReviewSessionId !== session.id) {
               initialized.current = true;
               store.selectDraft(draft.id, null, null);
               return;
@@ -144,13 +144,19 @@ export function useManagedSelection(
       if (
         chat.delivery !== "accepted" &&
         chat.delivery !== "unknown" &&
-        chat.delivery !== "acknowledged"
+        chat.delivery !== "acknowledged" &&
+        !(
+          chat.delivery === "created" &&
+          draft.modelReviewSessionId === chat.sessionId
+        )
       )
         continue;
       const store = useWorkspaceSelectionStore.getState();
       if (store.selection.draftId === draft.id)
         store.selectSessionBeforeTask(chat.sessionId, null);
       if (chat.delivery === "accepted") drafts.remove(draft.id);
+      else if (draft.modelReviewSessionId && chat.delivery !== "created")
+        drafts.requireModelChoice(draft.id, undefined);
     }
   }, [result.data, sessions, selection.draftId]);
   return result;

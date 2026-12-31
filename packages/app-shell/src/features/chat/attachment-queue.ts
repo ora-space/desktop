@@ -18,8 +18,12 @@ export const current = (key: string) =>
   useComposerInputStore.getState().byKey[key]?.documents ?? empty;
 
 export function setDocuments(key: string, documents: Attachment[]) {
-  if (key.startsWith("draft:")) {
-    useDraftSessionsStore.getState().updateContent(key.slice("draft:".length), {
+  const drafts = useDraftSessionsStore.getState();
+  const draftId = key.startsWith("draft:")
+    ? key.slice("draft:".length)
+    : drafts.drafts.find((d) => d.modelReviewSessionId === key)?.id;
+  if (draftId) {
+    drafts.updateContent(draftId, {
       retainedDocuments: documents.length > 0,
     });
   }
