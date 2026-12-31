@@ -1971,6 +1971,32 @@ fn provider_retry_waits_until_temporary_admission_is_released() {
     });
 }
 
+/// A watchdog retry keeps the operation but replaces the physical steering target.
+#[test]
+fn steering_attempt_changes_on_watchdog_resend() {
+    run_case(async {
+        let mut fixture = Fixture::new().await;
+        let id = "steering";
+        let mut channel = fixture.supervisor.open_session_channel(id, id).unwrap();
+        channel.connection.steering_supported = true;
+        fixture.add_session_with_channel(id, crate::TitleAcquisition::disabled(), channel);
+        let mut stream = opened(fixture.manager.prompt_session(prompt(id)).await.unwrap()).await;
+        assert_eq!(fixture.next_frame().await["method"], "session/prompt");
+        let first = stream.steering_attempt().unwrap();
+        tokio::time::advance(Duration::from_secs(45)).await;
+        assert_eq!(fixture.next_frame().await["method"], "session/cancel");
+        assert_eq!(fixture.next_frame().await["method"], "session/prompt");
+        assert!(matches!(
+            stream.recv().await.unwrap().unwrap(),
+            PromptSessionEvent::Retrying { .. }
+        ));
+        assert_ne!(first, stream.steering_attempt().unwrap());
+        stream.cancel_and_wait().await.unwrap();
+        assert_eq!(stream.steering_attempt(), None);
+        fixture.shutdown().await;
+    });
+}
+
 /// The unchanged default exhausts precisely three confirmed retries and then isolates its session.
 #[test]
 fn default_policy_exhausts_three_retries() {
