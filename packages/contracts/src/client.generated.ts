@@ -129,6 +129,7 @@ export function createContractsClient(transport: ContractTransport): ContractsCl
       update: (request, options) => executeOperation("updateScheduledTask", request, transport, options),
     },
     session: {
+      acknowledgeManaged: (request, options) => executeOperation("acknowledgeManaged", request, transport, options),
       bindings: (request, options) => executeOperation("getSessionBindings", request, transport, options),
       branch: (request, options) => executeOperation("branchSession", request, transport, options),
       cancelPrompt: (request, options) => executeOperation("cancelSessionPrompt", request, transport, options),

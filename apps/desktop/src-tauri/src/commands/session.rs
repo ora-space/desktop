@@ -169,6 +169,13 @@ async_backend_command!(
 );
 
 async_backend_command!(
+    acknowledge_managed,
+    AcknowledgeManagedRequest,
+    AcknowledgeManagedResponse,
+    sessions.acknowledge_managed,
+    "Executes acknowledge_managed through its domain interface."
+);
+async_backend_command!(
     set_managed_auto_allow,
     SetManagedAutoAllowRequest,
     SetManagedAutoAllowResponse,

@@ -12,6 +12,7 @@ export const tauriStreamOperations = {
 export type TauriStreamOperation = keyof typeof tauriStreamOperations;
 
 export const tauriCommands = {
+  acknowledgeManaged: "acknowledge_managed",
   activatePlugin: "activate_plugin",
   activateWorkflow: "activate_workflow",
   addMarketplaceSource: "add_marketplace_source",

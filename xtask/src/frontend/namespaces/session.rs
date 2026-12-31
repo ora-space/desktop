@@ -6,6 +6,14 @@ const NAMESPACE: &str = "session";
 
 pub(super) const ENDPOINTS: &[FrontendEndpoint] = &[
     FrontendEndpoint {
+        operation_name: "acknowledgeManaged",
+        namespace: NAMESPACE,
+        member_name: "acknowledgeManaged",
+        request_type: "AcknowledgeManagedRequest",
+        response_type: "AcknowledgeManagedResponse",
+        response_mode: FrontendResponseMode::Unary,
+    },
+    FrontendEndpoint {
         operation_name: "setManagedAutoAllow",
         namespace: NAMESPACE,
         member_name: "setManagedAutoAllow",

@@ -242,7 +242,9 @@ impl SessionStore for DesktopSessionStore {
             .find_managed(session.workspace_id.as_ref())
             .map_err(RepositoryError::new)?
             .ok_or_else(|| RepositoryError::from_message("missing managed workspace"))?;
-        if chat.session_id.as_deref() != Some(id.as_ref()) || chat.delivery == "accepted" {
+        if chat.session_id.as_deref() != Some(id.as_ref())
+            || matches!(chat.delivery.as_str(), "accepted" | "acknowledged")
+        {
             return if intent.is_none() {
                 Ok(())
             } else {
@@ -265,6 +267,17 @@ impl SessionStore for DesktopSessionStore {
             ));
         }
         Ok(())
+    }
+
+    fn release_managed_delivery(
+        &self,
+        id: &SessionId,
+        intent: &str,
+    ) -> Result<(), RepositoryError> {
+        ora_db::SqliteWorkspaceRepository::new(self.pool.clone())
+            .release_managed_delivery(intent, id.as_ref())
+            .map(|_| ())
+            .map_err(RepositoryError::new)
     }
 
     fn mark_managed_accepted(&self, id: &SessionId) -> Result<(), RepositoryError> {

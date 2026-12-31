@@ -57,6 +57,13 @@ while (true) {
       heldPrompt = request.id;
       continue;
     }
+    if (request.method === "session/prompt" &&
+        request.params.prompt.some(block => block.text === "reply for receipt")) {
+      send({jsonrpc: "2.0", method: "agent/acp", params: {
+        jsonrpc: "2.0", method: "session/update", params: {sessionId: request.params.sessionId,
+          update: {sessionUpdate: "agent_message_chunk", content: {type: "text", text: "received"}}}
+      }});
+    }
     if (request.id !== undefined) send({jsonrpc: "2.0", method: "agent/acp", params: {
       jsonrpc: "2.0", id: request.id, result: request.method === "initialize"
         ? {protocolVersion: 1, agentCapabilities: {loadSession: true}}
@@ -836,5 +843,77 @@ fn managed_chat_duplicate_after_acceptance_does_not_send_a_second_prompt() {
             std::path::Path::new(created["params"]["params"]["cwd"].as_str().unwrap()),
             cwd
         );
+    });
+}
+
+#[test]
+fn managed_chat_reconciles_only_proven_replies_and_closes_ambiguous_intents_without_replay() {
+    run_test(async {
+        let fixture = Fixture::stopped();
+        install_admission_observer(&fixture).await;
+        let sessions = &fixture.sessions;
+        let first = sessions
+            .start_managed(StartManagedRequest {
+                intent_id: "unresolved".into(),
+                agent_ref: "official/ora-space.observer".into(),
+                model: None,
+            })
+            .await
+            .unwrap();
+        let id = first.session.id;
+        let repo = sessions.managed_repo();
+        let delivery = || {
+            repo.managed_for_intent("unresolved")
+                .unwrap()
+                .unwrap()
+                .delivery
+        };
+        assert!(repo.mark_managed_sending("unresolved", &id).unwrap());
+        let request = PromptSessionRequest {
+            managed_intent_id: None,
+            session_id: id.clone(),
+            prompt: vec![agent_client_protocol_schema::v1::ContentBlock::Text(
+                agent_client_protocol_schema::v1::TextContent::new("reply for receipt"),
+            )],
+            model: None,
+            record_prompt: None,
+            selected_skills: vec![],
+        };
+        let inventory = || sessions.list_managed(ListManagedRequest { measure: None });
+        inventory().await.unwrap();
+        assert_eq!(delivery(), "unknown");
+        assert!(sessions.prompt(request.clone()).await.is_err());
+        let ack = |intent: &str| {
+            sessions.acknowledge_managed(AcknowledgeManagedRequest {
+                session_id: id.clone(),
+                intent_id: intent.into(),
+            })
+        };
+        assert!(ack("wrong").await.is_err());
+        ack("unresolved").await.unwrap();
+        assert_eq!(delivery(), "acknowledged");
+        let mut replay = request.clone();
+        replay.managed_intent_id = Some("unresolved".into());
+        assert!(sessions.prompt(replay.clone()).await.is_err());
+        let mut stream = sessions.prompt(request).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while let Some(event) = stream.recv().await {
+                event.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(delivery(), "acknowledged");
+        // Simulate loss of only the receipt with the completed reply still durable.
+        rusqlite::Connection::open(&fixture.database)
+            .unwrap()
+            .execute(
+                "UPDATE managed_chats SET delivery='unknown' WHERE intent_id='unresolved'",
+                [],
+            )
+            .unwrap();
+        inventory().await.unwrap();
+        assert_eq!(delivery(), "accepted");
+        assert!(sessions.prompt(replay).await.is_err());
     });
 }

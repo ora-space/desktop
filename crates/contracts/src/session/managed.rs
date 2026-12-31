@@ -41,6 +41,19 @@ pub struct RecoverManagedRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "session.ts")]
+pub struct AcknowledgeManagedRequest {
+    pub intent_id: String,
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "session.ts")]
+pub struct AcknowledgeManagedResponse {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "session.ts")]
 pub struct SetManagedAutoAllowRequest {
     pub expected_agent_ref: String,
     pub expected_identity: String,
@@ -103,6 +116,8 @@ pub(super) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     StartManagedRequest::export(config)?;
     DiscoverManagedRequest::export(config)?;
     RecoverManagedRequest::export(config)?;
+    AcknowledgeManagedRequest::export(config)?;
+    AcknowledgeManagedResponse::export(config)?;
     SetManagedAutoAllowRequest::export(config)?;
     SetManagedAutoAllowResponse::export(config)?;
     ListManagedRequest::export(config)?;

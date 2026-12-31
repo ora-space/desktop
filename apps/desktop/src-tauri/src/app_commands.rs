@@ -3,6 +3,7 @@ desktop_command_registry! {
     @stream
     commands::stream::stream_contract,
     commands::stream::ack_contract_stream,
+    commands::session::acknowledge_managed,
     commands::plugin::activate_plugin,
     commands::workflow::activate_workflow,
     commands::plugin::add_marketplace_source,

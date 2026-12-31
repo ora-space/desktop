@@ -194,6 +194,21 @@ impl Sessions {
             {
                 return Err(crate::task::workspace_unavailable());
             }
+        } else {
+            let session = self
+                .get(GetSessionRequest {
+                    session_id: request.session_id.clone(),
+                })?
+                .session;
+            if let Some(chat) = self
+                .managed_repo()
+                .find_managed(&session.workspace_id)
+                .map_err(crate::managed_chat::db)?
+                && chat.session_id.as_deref() == Some(request.session_id.as_str())
+                && !matches!(chat.delivery.as_str(), "accepted" | "acknowledged")
+            {
+                return Err(crate::task::workspace_unavailable());
+            }
         }
         let request = selected_skills::point_at_selected_skills(
             request,

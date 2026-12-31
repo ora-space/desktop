@@ -71,17 +71,46 @@ impl Sessions {
         }
     }
 
-    /// Read-only storage inventory; folder measurement is opt-in and runs off the async executor.
+    /// Close an ambiguous first intent without claiming it was delivered or resending it.
+    pub async fn acknowledge_managed(
+        &self,
+        request: AcknowledgeManagedRequest,
+    ) -> Result<AcknowledgeManagedResponse, BackendError> {
+        if !self
+            .managed_repo()
+            .acknowledge_managed(&request.intent_id, &request.session_id)
+            .map_err(db)?
+        {
+            return Err(workspace_unavailable());
+        }
+        Ok(AcknowledgeManagedResponse {})
+    }
+
+    /// Reconcile failed receipts from durable replies. Never infer delivery from
+    /// a user prompt, a local failure or merely the presence of a session.
     pub async fn list_managed(
         &self,
         request: ListManagedRequest,
     ) -> Result<ListManagedResponse, BackendError> {
         let repo = self.managed_repo();
         let root = self.managed.root.clone();
+        let histories = self.sessions_root.clone();
         let chats = tokio::task::spawn_blocking(move || {
             repo.list_managed().map(|rows| {
                 rows.into_iter()
-                    .map(|chat| info(&root, chat, request.measure.unwrap_or(false)))
+                    .map(|mut chat| {
+                        if chat.delivery == "unknown"
+                            && let Some(id) = chat.session_id.as_deref()
+                            && let Ok(history) = ora_history::read_session_history(&histories, id)
+                            && history.integrity == ora_history::HistoryIntegrity::Complete
+                            && ora_history::final_completed_assistant_turn(&history)
+                                .is_some_and(|reply| !reply.trim().is_empty())
+                            && repo.mark_managed_accepted(&chat.intent_id, id).is_ok()
+                        {
+                            chat.delivery = "accepted".into();
+                        }
+                        info(&root, chat, request.measure.unwrap_or(false))
+                    })
                     .collect()
             })
         })

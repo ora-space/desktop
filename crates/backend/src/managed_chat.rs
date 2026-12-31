@@ -121,7 +121,19 @@ pub(crate) fn lock(root: &Path, id: &str, exclusive: bool) -> io::Result<File> {
 
 pub(crate) fn discover(root: &Path) -> io::Result<PathBuf> {
     use std::io::{Read, Seek, Write};
-    let mut marker = lock(root, "discovery", true)?;
+    // Only the short marker update is serialized, never provider discovery.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+    let mut marker = loop {
+        match lock(root, "discovery", true) {
+            Err(e)
+                if e.kind() == io::ErrorKind::WouldBlock
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            other => break other?,
+        }
+    };
     let mut saved = String::new();
     Read::by_ref(&mut marker)
         .take(512)
@@ -243,6 +255,21 @@ pub(crate) fn start_lock(root: &Path, id: &str) -> io::Result<File> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn discovery_serializes_concurrent_agents() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path().join("chats");
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let run = || {
+                start.wait();
+                discover(&root).unwrap()
+            };
+            let first = scope.spawn(run);
+            assert_eq!(run(), first.join().unwrap());
+        });
+    }
 
     #[test]
     fn discovery_is_stable_until_contaminated_and_never_allocated_to_a_chat() {

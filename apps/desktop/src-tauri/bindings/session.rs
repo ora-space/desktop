@@ -4,6 +4,11 @@ use super::{Binding, Permission};
 
 pub(super) const BINDINGS: &[Binding] = &[
     Binding::Unary {
+        operation: "acknowledgeManaged",
+        handler: "commands::session::acknowledge_managed",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
         operation: "setManagedAutoAllow",
         handler: "commands::session::set_managed_auto_allow",
         permission: Permission::MainWebview,
