@@ -26,6 +26,7 @@ export const workspaceTranslations = {
     "managed.scope":
       "聊天记录独立，文件共享。独立目录不能限制 Agent 的文件访问。未提交给 Ora 的操作由 Agent 管理。",
     "managed.model": "所选模型不可用，请重新选择。",
+    "managed.useDefault": "使用 Agent 默认模型",
     "managed.setup": "配置 Agent",
     "managed.saveFailed": "无法保存发送状态，未发送。",
     "workspace.workflowRenderError.title": "无法显示这个工作流",
@@ -253,6 +254,7 @@ export const workspaceTranslations = {
     "managed.scope":
       "Chat histories are separate. Branches share files. This folder does not restrict file access. The agent manages operations it does not submit to Ora.",
     "managed.model": "The selected model is unavailable. Choose another model.",
+    "managed.useDefault": "Use Agent default model",
     "managed.setup": "Configure agent",
     "managed.saveFailed": "Could not save delivery state. Message not sent.",
     "workspace.workflowRenderError.title": "Unable to display this workflow",

@@ -31,6 +31,14 @@ task yet (a blank or draft composer), Explorer, Search and `@` mentions resolve 
 Main Workspace checkout, the same directory used for model discovery and the first session. When
 both ids are present the task worktree wins.
 
+## Read-only previews
+
+The viewer reads up to 10 MiB of source bytes. It recognizes UTF-16 LE and BE by their BOM.
+Otherwise it tries UTF-8 first. For C/C++ sources and headers without a BOM, it also tries
+GBK if UTF-8 fails. Unmarked encodings can be ambiguous. Decoding never replaces malformed
+sequences or writes to disk. The size shown is the original byte count. Files containing
+decoded NUL characters are rejected.
+
 ## Operations
 
 | Task scope | Project scope | Request |

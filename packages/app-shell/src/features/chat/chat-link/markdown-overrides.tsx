@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import { ChatExternalLink } from "../chat-external-link";
+import { hasFileBasename } from "./classify";
 import { ChatFileLink } from "./chat-file-link";
 import { isPathLikeToken, parseChatHref } from "./parse";
 import { useChatLinkContext } from "./context";
@@ -23,7 +24,6 @@ const WEB_LINK_CLASS =
   "font-medium text-primary underline decoration-primary/45 underline-offset-4 transition-colors hover:decoration-primary focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
 
 const artifactBasenameCache = new WeakMap<SessionArtifactIndex, Set<string>>();
-const fileBasenameCache = new WeakMap<SessionArtifactIndex, Set<string>>();
 
 /** Reads a single path token from react-markdown inline `code` children. */
 function singleTextChild(children: ReactNode): string | null {
@@ -385,17 +385,18 @@ function shouldAttemptArtifactLink(
 ): boolean {
   if (isPathLikeToken(raw)) return true;
   if (artifactIndex === undefined) return false;
-  const cache = includeNonFiles ? artifactBasenameCache : fileBasenameCache;
-  let basenames = cache.get(artifactIndex);
+  const token = raw
+    .replace(/[,;.，；。！？、：]+$/, "")
+    .replace(/[\\/]+$/, "")
+    .toLowerCase();
+  if (hasFileBasename(artifactIndex, token)) return true;
+  if (!includeNonFiles) return false;
+  let basenames = artifactBasenameCache.get(artifactIndex);
   if (basenames === undefined) {
-    const paths = includeNonFiles
-      ? [
-          ...artifactIndex.edited,
-          ...artifactIndex.referenced,
-          ...(artifactIndex.directories ?? []),
-          ...(artifactIndex.unknown ?? []),
-        ]
-      : [...artifactIndex.edited, ...artifactIndex.referenced];
+    const paths = [
+      ...(artifactIndex.directories ?? []),
+      ...(artifactIndex.unknown ?? []),
+    ];
     basenames = new Set(
       paths.map((path) =>
         path
@@ -406,11 +407,7 @@ function shouldAttemptArtifactLink(
           .toLowerCase(),
       ),
     );
-    cache.set(artifactIndex, basenames);
+    artifactBasenameCache.set(artifactIndex, basenames);
   }
-  const token = raw
-    .replace(/[,;.，；。！？、：]+$/, "")
-    .replace(/[\\/]+$/, "")
-    .toLowerCase();
   return basenames.has(token);
 }

@@ -179,6 +179,21 @@ export async function invalidateScopedFileQueries(
     }
   }
 
+  // An invalidation reuses an in-flight first read when no data is cached.
+  // Retire that snapshot first so a final write cannot be lost behind it.
+  if (invalidateAll || filePaths.size > 0) {
+    await queryClient.cancelQueries({
+      queryKey: filesScopeQueryKey(scope),
+      type: "active",
+      fetchStatus: "fetching",
+      predicate: ({ queryKey, state }) =>
+        state.data === undefined &&
+        queryKey[2] === "file" &&
+        typeof queryKey[3] === "string" &&
+        (invalidateAll || filePaths.has(queryKey[3])),
+    });
+  }
+
   if (invalidateAll) {
     await queryClient.invalidateQueries({
       queryKey: filesScopeQueryKey(scope),

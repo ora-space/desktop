@@ -23,10 +23,7 @@ import { useConversationNavigation } from "./conversation-navigation";
 import type { ChatModelChange, ChatTurn } from "@ora/chat";
 import { useTaskWorkspace } from "../../state/hooks/use-task-workspace";
 import { useWorkspaceRoot } from "../../state/hooks/use-workspace-cwd";
-import {
-  collectCumulativeArtifactIndices,
-  type TurnArtifactCacheEntry,
-} from "./chat-link/artifact-index";
+import { useArtifactIndices } from "./chat-link/use-artifact-indices";
 import {
   ChatLinkContext,
   type ChatLinkContextValue,
@@ -66,6 +63,7 @@ interface MessageListProps {
   actions?: MessageActionsProps;
 }
 
+const EMPTY_SESSION_SETUPS: SessionSetupPresentation[] = [];
 const EMPTY_MODEL_CHANGES: ChatModelChange[] = [];
 
 /** The scrollable turn thread, kept pinned to live ACP activity unless the reader scrolls away. */
@@ -75,7 +73,7 @@ export function MessageList({
   modelChanges = EMPTY_MODEL_CHANGES,
   userName,
   isResponding,
-  sessionSetups = [],
+  sessionSetups = EMPTY_SESSION_SETUPS,
   taskId,
   projectId,
   workspaceId,
@@ -95,18 +93,15 @@ export function MessageList({
   /** Select All must survive menu close: Base UI restores focus and drops the range. */
   const restoreSelectAllRef = useRef(false);
   const [menuHasSelection, setMenuHasSelection] = useState(false);
-  const [artifactCache] = useState(
-    () => new Map<string, TurnArtifactCacheEntry>(),
+  const embedded = conversationNavigation?.placement === "container";
+  const artifactIndices = useArtifactIndices(
+    turns,
+    taskId !== undefined || projectId !== undefined,
+    embedded,
   );
-  const artifactIndices = useMemo(
-    () => collectCumulativeArtifactIndices(turns, artifactCache),
-    [artifactCache, turns],
-  );
-  const artifactIndex = useMemo(
-    () => artifactIndices.at(-1) ?? { edited: [], referenced: [] },
-    [artifactIndices],
-  );
+  const artifactIndex = artifactIndices?.[turns.length - 1];
   const chatLinkValue = useMemo(() => {
+    if (!artifactIndex) return null;
     if (taskId !== undefined) {
       return { index: artifactIndex, taskId, cwd };
     }
@@ -141,7 +136,6 @@ export function MessageList({
     (sessionSetups.every((setup) => setup.turnIndex !== turns.length - 1) ||
       lastTurn?.responseStartedAt !== undefined) &&
     (!streamingBody || retrying);
-  const embedded = conversationNavigation?.placement === "container";
   const rows = useMemo(() => {
     const list = buildMessageListRows(
       turns,
@@ -247,10 +241,8 @@ export function MessageList({
 
   const chatLinkForTurn = useCallback(
     (turnIndex: number): ChatLinkContextValue | null => {
-      const turnIndexValue = artifactIndices[turnIndex] ?? {
-        edited: [],
-        referenced: [],
-      };
+      const turnIndexValue = artifactIndices?.[turnIndex];
+      if (!turnIndexValue) return null;
       if (taskId !== undefined) {
         return { index: turnIndexValue, taskId, cwd };
       }
