@@ -50,6 +50,76 @@ function turn(
 }
 
 describe("turn diff summary", () => {
+  it("keeps statusless ACP diffs only on successful turns and merges path aliases", () => {
+    const first = editTool("a", "/repo/src/item.ts", "a", "b");
+    delete first.status;
+    const last = editTool("b", "./src/item.ts", "b", "c");
+    const failed = editTool("c", "failed", "", "no");
+    failed.status = "failed";
+    expect(collectTurnDiffFiles(turn([first, last, failed]), "/repo")).toEqual([
+      {
+        path: "src/item.ts",
+        oldText: "a",
+        newText: "c",
+        additions: 1,
+        deletions: 1,
+      },
+    ]);
+    expect(collectTurnDiffFiles(turn([first], "cancelled"))).toEqual([]);
+  });
+
+  it("includes completed raw string replacements and preserves an empty replacement", () => {
+    const edit = editTool("a", "item.ts", "", "");
+    edit.content = [];
+    edit.rawInput = {
+      file_path: "item.ts",
+      old_string: "gone",
+      new_string: "",
+    };
+    expect(collectTurnDiffFiles(turn([edit]))).toEqual([
+      {
+        path: "item.ts",
+        oldText: "gone",
+        newText: "",
+        additions: 0,
+        deletions: 1,
+      },
+    ]);
+  });
+
+  it("counts distinct replacements in a single file without dropping earlier edits", () => {
+    const edits = ["one", "two"].map((oldString) => ({
+      ...editTool(oldString, "a.ts", "", ""),
+      content: [],
+      rawInput: { oldString, newString: "changed" },
+    }));
+    expect(collectTurnDiffFiles(turn(edits))).toMatchObject([
+      { path: "a.ts", additions: 2, deletions: 2 },
+    ]);
+  });
+
+  it("keeps all ACP files without inventing raw-only or failed changes", () => {
+    const edit = editTool("a", "src/a", "", "new");
+    edit.content.push({
+      type: "diff",
+      path: "src/b",
+      oldText: "removed",
+      newText: "",
+    });
+    edit.rawInput = { path: "extra", content: "ignored" };
+    const pending = editTool("b", "pending", "", "");
+    pending.content = [];
+    pending.rawInput = { content: "not confirmed" };
+    delete pending.status;
+    const failed = editTool("c", "failed", "", "failed");
+    failed.status = "failed";
+    expect(
+      collectTurnDiffFiles(turn([edit, pending, failed])).map(
+        (file) => file.path,
+      ),
+    ).toEqual(["src/a", "src/b"]);
+  });
+
   it("merges repeated edits and reports the final per-file line totals", () => {
     expect(
       collectTurnDiffFiles(
