@@ -109,6 +109,25 @@ pub(super) fn adopt(
     Ok(())
 }
 
+/// A dangling link is an inaccessible repository, not proof that no checkout exists.
+/// Inspect the entry before following it so an offline target leaves migration retryable.
+fn has_git_entry(root: &std::path::Path) -> Result<bool, DatabaseError> {
+    let entry = root.join(".git");
+    match entry.symlink_metadata() {
+        Ok(_) => {
+            entry.metadata().map_err(DatabaseError::LegacyRepository)?;
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if root.is_symlink() {
+                root.metadata().map_err(DatabaseError::LegacyRepository)?;
+            }
+            Ok(false)
+        }
+        Err(error) => Err(DatabaseError::LegacyRepository(error)),
+    }
+}
+
 /// A project's configured root may have moved since the task was created.
 /// Git retains the authoritative path for each linked branch.
 fn import_locations(tx: &Transaction<'_>, prefix: &str) -> Result<(), DatabaseError> {
@@ -124,13 +143,7 @@ fn import_locations(tx: &Transaction<'_>, prefix: &str) -> Result<(), DatabaseEr
         let root = std::path::PathBuf::from(row.get::<_, String>(1)?);
         let branch: Option<String> = row.get(2)?;
         let mut path = std::path::PathBuf::from(format!("{prefix}{id}"));
-        if !row.get::<_, bool>(5)?
-            && root.is_absolute()
-            && root
-                .join(".git")
-                .try_exists()
-                .map_err(DatabaseError::LegacyRepository)?
-        {
+        if !row.get::<_, bool>(5)? && root.is_absolute() && has_git_entry(&root)? {
             let checkouts = match projects.entry(root.clone()) {
                 std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::hash_map::Entry::Vacant(entry) => {

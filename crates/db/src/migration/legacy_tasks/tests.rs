@@ -165,6 +165,17 @@ fn restores_the_registered_branch_checkout() {
     assert!(db.prepare("SELECT task_id FROM sessions").is_ok());
     assert!(db.prepare("SELECT * FROM legacy_task_sessions").is_err());
     std::fs::remove_file(&git_dir).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(project.join("offline"), &git_dir).unwrap();
+        assert!(matches!(
+            reconcile_database_versions(&mut db, &catalog, &SystemTimestampSource),
+            Err(DatabaseError::LegacyRepository(_))
+        ));
+        assert!(db.prepare("SELECT task_id FROM sessions").is_ok());
+        assert!(db.prepare("SELECT * FROM legacy_task_sessions").is_err());
+        std::fs::remove_file(&git_dir).unwrap();
+    }
     std::fs::rename(saved, git_dir).unwrap();
     db.execute("UPDATE sessions SET agent_cli='ora-space.codeagentcli'", [])
         .unwrap();
