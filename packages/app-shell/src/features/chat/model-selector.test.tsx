@@ -511,6 +511,33 @@ describe("ModelSelector for a session that lost its provider", () => {
     });
   });
 
+  it("keeps the latest overlapping pick when both requests lose their provider", async () => {
+    const { chatStore } = renderModelSelector(selectPersistedSession);
+    act(() => chatStore.getState().setConfigOptions("s1", sessionOptions()));
+    const finish: Array<() => void> = [];
+    vi.spyOn(chatStore.getState(), "setSessionConfig").mockImplementation(
+      () => new Promise((resolve) => finish.push(() => resolve("noProvider"))),
+    );
+    const user = userEvent.setup();
+    for (const label of [/Session Other/, /Session Current/]) {
+      await user.click(picker());
+      await user.click(
+        within(await screen.findByRole("menu")).getByText(label),
+      );
+    }
+    await waitFor(() => expect(finish).toHaveLength(2));
+    for (const done of finish)
+      await act(async () => {
+        done();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    expect(
+      usePendingAgentStore.getState().models[
+        "session:s1|agent:" + AGENT_REF.opencode
+      ],
+    ).toBe("session/current");
+  });
+
   it("keeps naming the last model in a read-only picker", async () => {
     const { discover, chatStore } = renderModelSelector(
       selectPersistedSession,

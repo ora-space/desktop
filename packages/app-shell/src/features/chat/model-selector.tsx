@@ -46,6 +46,9 @@ import { useTasks } from "../../state/hooks/use-tasks";
 import { useWorkspaces } from "../../state/hooks/use-workspaces";
 import { missingWorkspaceDirectory } from "../../state/hooks/use-missing-workspace-directory";
 
+// The latest live pick owns settlement even when the selector is remounted.
+const modelRequests = new Map<string, symbol>();
+
 /**
  * The composer's agent and model picker.
  *
@@ -380,6 +383,8 @@ export function ModelSelector({
     if (activeSessionId !== null && modelOption !== null) {
       // The picker can unmount before the provider replies. Settle the captured session's
       // intent on the request itself, independent of the mutation observer's lifetime.
+      const request = Symbol();
+      if (intentKey !== null) modelRequests.set(intentKey, request);
       void setSessionConfig
         .mutateAsync({
           sessionId: activeSessionId,
@@ -388,7 +393,8 @@ export function ModelSelector({
         })
         .then(
           (outcome) => {
-            if (intentKey === null) return;
+            if (intentKey === null || modelRequests.get(intentKey) !== request)
+              return;
             const intents = usePendingAgentStore.getState();
             if (intents.models[intentKey] !== pendingModel) return;
             if (outcome === "noProvider") setPendingModel(intentKey, value);
@@ -397,7 +403,11 @@ export function ModelSelector({
           },
           // The chat store reports the failure and keeps the previous intent for retry.
           () => undefined,
-        );
+        )
+        .finally(() => {
+          if (intentKey !== null && modelRequests.get(intentKey) === request)
+            modelRequests.delete(intentKey);
+        });
     }
   };
 
