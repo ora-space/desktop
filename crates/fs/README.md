@@ -14,7 +14,8 @@ logging policy.
   checks, including static symlink escape protection. These path-based checks do not protect
   against a concurrently replaced symlink between validation and use; callers handling actively
   hostile directories need a handle-relative filesystem design.
-- File reads are bounded and reject binary or invalid UTF-8 content.
+- Preview reads are bounded. They accept UTF-8, BOM-marked UTF-16 and a strict
+  GBK fallback for C/C++ sources and headers. Decoded NULs are rejected.
 - Create joins the new name onto an already-contained parent and uses
   `create_new` / `create_dir`, so an existing path is `AlreadyExists` rather than
   a truncate.

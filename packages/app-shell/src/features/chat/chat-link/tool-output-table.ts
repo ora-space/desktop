@@ -24,6 +24,7 @@ function isTableRule(value: string): boolean {
 
 /** Removes terminal styling without changing visible table column widths. */
 export function stripAnsi(value: string): string {
+  if (!value.includes("\x1b[")) return value;
   const visible: string[] = [];
   for (let index = 0; index < value.length; index++) {
     if (value.charCodeAt(index) !== 0x1b || value[index + 1] !== "[") {

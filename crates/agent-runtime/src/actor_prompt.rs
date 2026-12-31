@@ -51,9 +51,10 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             return;
         };
         let client = channel.connection.client.clone();
-        // Catch events that arrived after the previous operation ended but before this command
-        // was accepted. Setup updates in `pending_updates` are intentional and stay separate.
-        drain_idle_events(self, &mut channel).await;
+        // Named managed first sends already drained before publishing and checking setup.
+        if self.managed_version.is_none() || record_prompt.managed_model.is_none() {
+            drain_idle_events(self, &mut channel).await;
+        }
         if let Ok(control) = channel.controls.try_recv() {
             match control {
                 SessionControl::QueueOverflow => {
@@ -198,6 +199,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 let receipt = self.record_prompt_admission(&record_prompt);
                 self.accept_branch_version(recorded, &title_skills);
                 let _ = events.try_send(Ok(PromptSessionEvent::PromptAccepted {
+                    queue_safe: channel.connection.queue_safe,
                     turn_id: turn_id.clone(),
                     user_message_seq,
                     handoff_settled: settles_handoff,

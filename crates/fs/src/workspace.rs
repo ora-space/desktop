@@ -2,7 +2,7 @@ use crate::WorkspaceFileSystemError;
 use ora_process::TokioProcessSpawner;
 use ora_utils::path::{CanonicalPathRoot, PathContainmentError, PortableRelativePath};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -139,7 +139,7 @@ impl<S> WorkspaceFileSystem<S> {
         })
     }
 
-    /// Reads one bounded UTF-8 text file without allowing traversal or symlink escape.
+    /// Reads a bounded text preview without allowing traversal or symlink escape.
     pub fn read_file(
         &self,
         root: &Path,
@@ -161,15 +161,19 @@ impl<S> WorkspaceFileSystem<S> {
             });
         }
 
-        let bytes = fs::read(&resolved)
+        // An agent may still be writing the file after the metadata check.
+        let mut bytes = Vec::new();
+        fs::File::open(&resolved)
+            .and_then(|file| file.take(self.max_file_bytes + 1).read_to_end(&mut bytes))
             .map_err(|source| WorkspaceFileSystemError::from_path_io(resolved.clone(), source))?;
-        if bytes.contains(&0) {
-            return Err(WorkspaceFileSystemError::BinaryFile { path: resolved });
+        let size_bytes = bytes.len() as u64;
+        if size_bytes > self.max_file_bytes {
+            return Err(WorkspaceFileSystemError::FileTooLarge {
+                path: resolved,
+                limit_bytes: self.max_file_bytes,
+            });
         }
-        let content =
-            String::from_utf8(bytes).map_err(|_| WorkspaceFileSystemError::InvalidUtf8 {
-                path: resolved.clone(),
-            })?;
+        let content = decode_preview(&resolved, bytes)?;
         let modified_millis = metadata
             .modified()
             .ok()
@@ -178,10 +182,59 @@ impl<S> WorkspaceFileSystem<S> {
         Ok(ReadFile {
             path: relative_string(&root, &resolved)?,
             content,
-            version: format!("{modified_millis}:{}", metadata.len()),
-            size_bytes: metadata.len(),
+            version: format!("{modified_millis}:{size_bytes}"),
+            size_bytes,
         })
     }
+}
+
+/// A UTF-16 BOM must be recognized before checking for binary NULs. Without a
+/// marker, only try legacy Chinese source encoding after strict UTF-8 fails.
+fn decode_preview(path: &Path, bytes: Vec<u8>) -> Result<String, WorkspaceFileSystemError> {
+    use encoding_rs::{GBK, UTF_16BE, UTF_16LE};
+
+    let invalid = || WorkspaceFileSystemError::InvalidUtf8 {
+        path: path.to_owned(),
+    };
+    let binary = || WorkspaceFileSystemError::BinaryFile {
+        path: path.to_owned(),
+    };
+    let (encoding, input) = match bytes.as_slice() {
+        [0xff, 0xfe, rest @ ..] => (UTF_16LE, rest),
+        [0xfe, 0xff, rest @ ..] => (UTF_16BE, rest),
+        _ => {
+            if bytes.contains(&0) {
+                return Err(binary());
+            }
+            let error = match String::from_utf8(bytes) {
+                Ok(text) => return Ok(text),
+                Err(error) => error,
+            };
+            let extension = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or_default();
+            if error.as_bytes().starts_with(b"\xef\xbb\xbf")
+                || !matches!(
+                    extension.to_ascii_lowercase().as_str(),
+                    "c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" | "hxx"
+                )
+            {
+                return Err(invalid());
+            }
+            return GBK
+                .decode_without_bom_handling_and_without_replacement(error.as_bytes())
+                .map(std::borrow::Cow::into_owned)
+                .ok_or_else(invalid);
+        }
+    };
+    let text = encoding
+        .decode_without_bom_handling_and_without_replacement(input)
+        .ok_or_else(invalid)?;
+    if text.contains('\0') {
+        return Err(binary());
+    }
+    Ok(text.into_owned())
 }
 
 /// Resolves one existing relative path and verifies its canonical target remains under the root.
@@ -313,6 +366,89 @@ mod tests {
         assert_eq!(file.content, "fn main() {}\n");
         assert_eq!(file.size_bytes, 13);
         assert!(file.version.ends_with(":13"));
+    }
+
+    /// Exercise the same listing-to-read round trip as the workflow file tree.
+    #[test]
+    fn previews_windows_source_files_without_changing_disk_bytes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let workspace = TempDir::new()?;
+        let files = WorkspaceFileSystem::system("rg".into());
+        let source = "// 中文\r\nint main() {}\r\n";
+        for (name, bytes) in [
+            ("utf8.cpp", source.as_bytes().to_vec()),
+            (
+                "gbk.cpp",
+                b"// \xd6\xd0\xce\xc4\r\nint main() {}\r\n".to_vec(),
+            ),
+            (
+                "little.cpp",
+                "\u{feff}// 中文\r\nint main() {}\r\n"
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes)
+                    .collect(),
+            ),
+            (
+                "big.cpp",
+                "\u{feff}// 中文\r\nint main() {}\r\n"
+                    .encode_utf16()
+                    .flat_map(u16::to_be_bytes)
+                    .collect(),
+            ),
+        ] {
+            let path = workspace.path().join(name);
+            fs::write(&path, &bytes)?;
+            let listing = files.list_directory(workspace.path(), Path::new(""))?;
+            let entry = listing
+                .entries
+                .iter()
+                .find(|entry| entry.name == name)
+                .ok_or("missing source")?;
+            let file = files.read_file(workspace.path(), Path::new(&entry.path))?;
+            assert_eq!(file.content, source);
+            assert_eq!(file.size_bytes, bytes.len() as u64);
+            assert!(file.version.ends_with(&format!(":{}", bytes.len())));
+            assert_eq!(fs::read(path)?, bytes);
+        }
+        Ok(())
+    }
+
+    /// Neither an extension nor a BOM permits binary, malformed or oversized input.
+    #[test]
+    fn rejects_invalid_previews_and_recovers_after_rewrite()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::WorkspaceFileSystemError::{BinaryFile, FileTooLarge, InvalidUtf8};
+
+        let workspace = TempDir::new()?;
+        let mut files = WorkspaceFileSystem::system("rg".into());
+        files.max_file_bytes = 8;
+        let name = Path::new("main.CPP");
+        let path = workspace.path().join(name);
+        let preview = |bytes: &[u8]| {
+            fs::write(&path, bytes).unwrap_or_else(|error| panic!("write source: {error}"));
+            files.read_file(workspace.path(), name)
+        };
+        for bytes in [b"a\0b".as_slice(), b"\xff\xfeA\0\0\0"] {
+            assert!(matches!(preview(bytes), Err(BinaryFile { .. })));
+        }
+        for bytes in [
+            b"\xd6".as_slice(),
+            b"\xff\xfeA",
+            b"\xfe\xff\xd8\0",
+            b"\xef\xbb\xbf\xd6\xd0",
+        ] {
+            assert!(matches!(preview(bytes), Err(InvalidUtf8 { .. })));
+        }
+        assert!(matches!(preview(b"123456789"), Err(FileTooLarge { .. })));
+        assert_eq!(preview(b"// \xd6\xd0")?.content, "// 中");
+        assert_eq!(preview(b"int x;\r\n")?.content, "int x;\r\n");
+        assert_eq!(preview(b"")?.content, "");
+        fs::write(workspace.path().join("other.bin"), b"\xd6\xd0")?;
+        assert!(matches!(
+            files.read_file(workspace.path(), Path::new("other.bin")),
+            Err(InvalidUtf8 { .. })
+        ));
+        Ok(())
     }
 
     /// Verifies parent traversal is rejected before touching the host filesystem.
