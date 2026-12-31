@@ -679,6 +679,7 @@ export function Composer({
       const text = editorRef.current?.getText().trim() ?? "";
       if (
         !canQueue ||
+        selectedPlugins.length ||
         containsFile(editorRef.current?.getJSON()) ||
         attachments.length ||
         documents.length ||
@@ -794,7 +795,9 @@ export function Composer({
         const existing = useComposerInputStore.getState().byKey[failedKey];
         // Check for newer input before restoring documents creates a fresh array.
         if (
-          (sendSessionId !== null || isSelectedSkillRefusal(error)) &&
+          (sendSessionId !== null ||
+            failedKey !== sendConversationKey ||
+            isSelectedSkillRefusal(error)) &&
           existing &&
           composerInputHasContent(existing)
         )
