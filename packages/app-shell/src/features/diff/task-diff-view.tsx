@@ -132,6 +132,8 @@ interface TaskDiffViewProps {
 export type TaskDiffViewType = "unified" | "split";
 
 export interface TaskDiffFileRequest {
+  /** Restoring a selection must never navigate away from Changes. */
+  restore?: boolean;
   path: string;
   requestId: number;
   line?: number;
@@ -381,7 +383,7 @@ export function TaskDiffView({
     !fileMode &&
     !parseDeferred &&
     (requestedFilePath !== undefined ||
-      diffQuery.error === null ||
+      (diffQuery.error === null && !diffQuery.isFetching) ||
       gitAvailability === "notRepository");
   if (
     fileRequest !== undefined &&
@@ -475,28 +477,34 @@ export function TaskDiffView({
     startScrollRun,
   ]);
 
-  // A plain folder has no diff, so every chat jump resolves here to the Files panel.
+  // A chat jump is a one-shot navigation across refreshes, scopes and both
+  // review modes. Staging or reverting the target must not reopen Files.
+  const resolvedRequestId = useRef<number | undefined>(undefined);
+  const resolveRequest = useCallback(
+    (request: TaskDiffFileRequest, result: "found" | "missing") => {
+      if (resolvedRequestId.current === request.requestId) return;
+      resolvedRequestId.current = request.requestId;
+      if (result === "missing" && !request.restore) {
+        onFileNotFound?.(request.path, fileNavigationLocation(request));
+      }
+    },
+    [onFileNotFound],
+  );
   useEffect(() => {
-    if (fileRequest === undefined || !canApplyFileRequest) {
+    if (
+      !fileRequest ||
+      !canApplyFileRequest ||
+      fileRequest.requestId !== appliedFileRequestId
+    )
       return;
-    }
-    if (fileRequest.requestId !== appliedFileRequestId) return;
-    if (requestedFilePath === undefined) {
-      onFileNotFound?.(
-        fileRequest.path,
-        fileNavigationLocation({
-          line: fileRequest.line,
-          endLine: fileRequest.endLine,
-          side: fileRequest.side,
-        }),
-      );
-    }
+    if (requestedFilePath !== undefined) resolveRequest(fileRequest, "found");
+    else resolveRequest(fileRequest, "missing");
   }, [
     fileRequest,
     appliedFileRequestId,
     requestedFilePath,
     canApplyFileRequest,
-    onFileNotFound,
+    resolveRequest,
   ]);
 
   useEffect(() => {
@@ -889,6 +897,7 @@ export function TaskDiffView({
             viewType={viewType}
             fileRequest={fileRequest}
             onOpenFile={onFileNotFound}
+            onResolveRequest={resolveRequest}
             onPreviewPathChange={onPreviewPathChange}
           />
         ) : blockingError ? (

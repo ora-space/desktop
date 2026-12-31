@@ -14,6 +14,10 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppI18nProvider } from "../../i18n/i18n";
+import { PlatformProvider } from "../../platform";
+import { createStubPlatform } from "../../test/stub-platform";
+import { useReviewStore } from "../../state/stores/review-store";
+import { WorkspaceReviewLayout } from "../workspace/workspace-review-layout";
 import { ContractsClientContext } from "../../contracts-client-context";
 import {
   createTestClient,
@@ -170,6 +174,99 @@ function boxRect(top: number, width: number, height: number): DOMRect {
 }
 
 describe("TaskDiffView file requests", () => {
+  it.each(["project", "task"] as const)(
+    "keeps a restored %s review on its actual diff when the saved file is gone",
+    async (kind) => {
+      const workspaceId = "task-1";
+      const context = { kind, projectId: "p", taskId: "t", workspaceId };
+      const key = kind === "project" ? "project:p" : "task:t";
+      useReviewStore.getState().upsertContext(key, {
+        open: true,
+        panel: "changes",
+        files: { changes: { path: "old.ts" } },
+      });
+      const getWorkspaceDiff = vi.fn<
+        NonNullable<TestHandlers["getWorkspaceDiff"]>
+      >(async () => ({
+        kind: "patch",
+        contextLimited: false,
+        baseCommitId: kind === "task" ? "base" : null,
+        headCommitId: "head",
+        patch: MULTI_FILE_PATCH,
+      }));
+      const client = createTestClient({
+        getWorkspaceDiff,
+        getWorkspaceStatus: async () => ({ entries: [] }),
+      });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <ContractsClientContext.Provider value={client}>
+            <PlatformProvider adapter={createStubPlatform()}>
+              <AppI18nProvider>
+                <WorkspaceReviewLayout context={context}>
+                  <main>Chat</main>
+                </WorkspaceReviewLayout>
+              </AppI18nProvider>
+            </PlatformProvider>
+          </ContractsClientContext.Provider>
+        </QueryClientProvider>,
+      );
+      await screen.findByText("# demo");
+      expect(getWorkspaceDiff.mock.calls[0]?.[0]).toEqual({
+        workspaceId,
+        scope: kind === "project" ? "unstaged" : "branch",
+        selection: { kind: "patch" },
+      });
+      expect(useReviewStore.getState().byContext[key]?.panel).toBe("changes");
+    },
+  );
+
+  it.each(["patch", "files"])(
+    "stays in Changes after a resolved %s jump disappears on refresh",
+    async (mode) => {
+      let removed = false;
+      const onFileNotFound = vi.fn();
+      renderRequestedDiff({
+        onFileNotFound,
+        getWorkspaceDiff: async ({ selection }) => {
+          const path = removed ? FIRST_FILE : REQUESTED_FILE;
+          const patch = addedFilePatch(
+            path,
+            removed ? "# remaining" : "# demo",
+          );
+          if (selection.kind === "patch") {
+            if (mode === "files") throw diffTooLarge();
+            return {
+              ...requestedFilePreview,
+              kind: "patch",
+              contextLimited: false,
+              patch,
+            };
+          }
+          if (selection.kind === "files")
+            return {
+              ...requestedFileList,
+              files: [{ path, oldPath: null, status: "added" }],
+            };
+          return { ...requestedFilePreview, patch };
+        },
+      });
+      const user = userEvent.setup();
+      if (mode === "files")
+        await user.click(
+          await screen.findByRole("button", { name: "按文件查看" }),
+        );
+      await screen.findByText("# demo");
+      removed = true;
+      await user.click(screen.getByRole("button", { name: "刷新变更" }));
+      await screen.findByText("# remaining");
+      expect(onFileNotFound).not.toHaveBeenCalled();
+    },
+  );
+
   it("preserves the chat request across an initial size limit and only shows unresolved requests after a list refresh failure", async () => {
     let failList = true;
     const onFileNotFound = vi.fn();
@@ -408,6 +505,7 @@ describe("TaskDiffView file requests", () => {
     HTMLElement.prototype.getBoundingClientRect;
 
   afterEach(() => {
+    useReviewStore.setState({ byContext: {} });
     vi.restoreAllMocks();
     HTMLElement.prototype.getBoundingClientRect = nativeGetBoundingClientRect;
     Reflect.deleteProperty(HTMLElement.prototype, "scrollTo");

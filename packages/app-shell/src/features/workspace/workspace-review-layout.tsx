@@ -179,6 +179,7 @@ export function WorkspaceReviewLayout({
       if (panelToOpen === "changes") {
         fileRequestSequence.current += 1;
         setFileRequest({
+          restore: true,
           path: savedFile.path,
           requestId: fileRequestSequence.current,
           line: savedFile.line,

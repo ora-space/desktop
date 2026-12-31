@@ -12,10 +12,7 @@ import {
   isWorkspaceDiffTooLarge,
   useWorkspaceDiff,
 } from "../../state/hooks/use-workspace-diff";
-import {
-  fileNavigationLocation,
-  type FileNavigationLocation,
-} from "./task-changes-navigation-context";
+import type { FileNavigationLocation } from "./task-changes-navigation-context";
 import { parseTaskDiffPatch } from "./task-diff-data";
 import { TaskDiffFocusBody } from "./task-diff-focus-view";
 import { DiffLoadingState, DiffMessage } from "./task-diff-states";
@@ -39,6 +36,10 @@ interface TaskDiffLargeChangesProps {
   scope: WorkspaceDiffScope;
   viewType: TaskDiffViewType;
   fileRequest?: TaskDiffFileRequest;
+  onResolveRequest: (
+    request: TaskDiffFileRequest,
+    result: "found" | "missing",
+  ) => void;
   onOpenFile?: (path: string, location?: FileNavigationLocation) => void;
   onPreviewPathChange?: (path: string) => void;
 }
@@ -49,6 +50,7 @@ export function TaskDiffLargeChanges({
   scope,
   viewType,
   fileRequest,
+  onResolveRequest,
   onOpenFile,
   onPreviewPathChange,
 }: TaskDiffLargeChangesProps) {
@@ -64,7 +66,6 @@ export function TaskDiffLargeChanges({
     requestId: number | undefined;
   }>();
   const scrollRef = useRef<HTMLDivElement>(null);
-  const missingRequest = useRef<number | undefined>(undefined);
   const requestedFile =
     fileRequest === undefined
       ? undefined
@@ -137,23 +138,14 @@ export function TaskDiffLargeChanges({
   }, [activePath, onPreviewPathChange]);
 
   useEffect(() => {
-    if (
-      fileRequest === undefined ||
-      !selectRequested ||
-      files === undefined ||
-      overview.isFetching ||
-      overview.isError ||
-      requestedFile !== undefined ||
-      missingRequest.current === fileRequest.requestId
-    ) {
-      return;
-    }
-    missingRequest.current = fileRequest.requestId;
-    onOpenFile?.(fileRequest.path, fileNavigationLocation(fileRequest));
+    if (!fileRequest || !selectRequested || files === undefined) return;
+    if (requestedFile !== undefined) onResolveRequest(fileRequest, "found");
+    else if (!overview.isFetching && !overview.isError)
+      onResolveRequest(fileRequest, "missing");
   }, [
     fileRequest,
     files,
-    onOpenFile,
+    onResolveRequest,
     overview.isError,
     overview.isFetching,
     requestedFile,
