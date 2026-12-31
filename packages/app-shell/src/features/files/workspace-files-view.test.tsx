@@ -319,6 +319,7 @@ describe("WorkspaceFilesView file requests", () => {
   it.each<[string, string, boolean?]>([
     ["# Guide\n\nRegular text\nStatus: **ready**", "ready"],
     ["Note: **important**", "important"],
+    ["Status: **ready**", "ready"],
     ["title: Sample\n\nOrdinary **body**", "body"],
     ["# Guide\nStatus: **ready**", "ready"],
     ["name: **unclosed**", "unclosed", false],
@@ -348,6 +349,7 @@ describe("WorkspaceFilesView file requests", () => {
     "name: <script>bad()</script>\nmetadata:\n  author: user",
     "# field comment\nname: tool\n# optional field\ndescription: Example",
     "version: 1.2.3",
+    "status: implemented",
   ])("keeps structured front matter inert: %s", async (header) => {
     const { container } = renderRequestedFile(
       "SKILL.md",

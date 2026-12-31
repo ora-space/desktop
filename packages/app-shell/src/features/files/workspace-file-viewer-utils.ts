@@ -52,6 +52,8 @@ export function markdownMetadata(content: string): string {
   // A lone "Note: ..." is indistinguishable from prose. Prefer Markdown
   // unless it uses a conventional document or skill metadata key.
   return fields > 1 ||
+    // Specs decisions use lowercase status alone. "Status: **ready**" is prose.
+    firstKey === "status" ||
     /^(?:name|description|title|date|author|authors|tags|layout|draft|slug|summary|categories|version|metadata|license)$/i.test(
       firstKey,
     )
