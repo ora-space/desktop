@@ -6,7 +6,10 @@ import {
 } from "../../state/hooks/use-managed-chats";
 import { useManagedSelection } from "../../state/hooks/use-managed-selection";
 import { useAgentDiscovery } from "../../state/hooks/use-agent-discovery";
-import { persistManagedIntent } from "../../state/stores/draft-sessions-store";
+import {
+  activeModelReviewSession,
+  persistManagedIntent,
+} from "../../state/stores/draft-sessions-store";
 import { ManagedPendingButton } from "./managed-chat-tree";
 import { ManagedDirectory } from "./managed-directory";
 import { rememberVersion, entryId, unfinished } from "../chat/entry-versions";
@@ -306,7 +309,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
   const modelReview = useDraftSessionsStore((s) =>
     s.drafts.find(
       (d) =>
-        d.modelReviewSessionId &&
+        activeModelReviewSession(d) &&
         (d.modelReviewSessionId === selection.sessionId ||
           d.id === selection.draftId),
     ),

@@ -2,7 +2,10 @@ import {
   managedModelOption,
   useManagedPermissions,
 } from "../../state/hooks/use-managed-chats";
-import { useDraftSessionsStore } from "../../state/stores/draft-sessions-store";
+import {
+  activeModelReviewSession,
+  useDraftSessionsStore,
+} from "../../state/stores/draft-sessions-store";
 import { visionTarget, type VisionTarget } from "./pdf-vision";
 import { useLayoutEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -218,7 +221,9 @@ export function ModelSelector({
   const requiresModelChoice = useDraftSessionsStore(
     (s) =>
       modelSelection.sessionId !== null &&
-      s.drafts.some((d) => d.modelReviewSessionId === modelSelection.sessionId),
+      s.drafts.some(
+        (d) => activeModelReviewSession(d) === modelSelection.sessionId,
+      ),
   );
   const usesSessionOptions =
     optionsSessionId !== null &&

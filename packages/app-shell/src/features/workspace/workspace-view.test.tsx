@@ -1298,11 +1298,33 @@ describe("WorkspaceView", () => {
       expect(prompts).toHaveLength(0);
     },
   );
-  it.each(["accepted", "unknown", "refused", "missing"])(
-    "guards managed queue delivery after first dispatch: %s",
-    async (delivery) => {
+  it.each([
+    ["accepted", "default"],
+    ["accepted", "B"],
+    ["unknown", "default"],
+    ["refused", "default"],
+    ["missing", "default"],
+  ] as const)(
+    "guards managed queue delivery after first dispatch: %s (%s)",
+    async (delivery, model) => {
       const user = userEvent.setup();
-      const base = createFixtureHandlers(createFixtureState());
+      const state = createFixtureState();
+      if (model === "B") {
+        useAgentModelPreferenceStore
+          .getState()
+          .rememberModel(AGENT_REF.opencode, model);
+        state.configOptions = [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            type: "select",
+            currentValue: model,
+            options: [{ value: model, name: "Real model B" }],
+          },
+        ];
+      }
+      const base = createFixtureHandlers(state);
       const start = createTestClient(base);
       const chats: ManagedChatInfo[] = [];
       const prompts: PromptSessionRequest[] = [];
@@ -1435,6 +1457,13 @@ describe("WorkspaceView", () => {
       await act(async () => {
         await query.invalidateQueries({ queryKey: managedChatKey });
       });
+      if (model === "B") {
+        expect(prompts[0]?.model).toBe(model);
+        expect(
+          screen.queryByText(/所选模型不可用|selected model is unavailable/i),
+        ).not.toBeInTheDocument();
+        expect(composerText(screen.getByRole("textbox"))).toBe("");
+      }
       await screen.findByRole("button", { name: /^排队$|^Queue$/ });
       await user.type(await screen.findByRole("textbox"), "second{Enter}");
       await waitFor(() =>
