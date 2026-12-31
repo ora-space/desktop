@@ -173,3 +173,26 @@ it("keeps links only for the identical prefix while another turn is pending", ()
   act(() => vi.runAllTimers());
   expect(result.current?.[1].referenced).toEqual(["src/a.ts", "src/b.ts"]);
 });
+
+it("keeps reopened single-turn links while indexing a follow-up", () => {
+  vi.useFakeTimers();
+  const first = history("src/a.ts")[0]!;
+  first.items = first.items.slice(0, 1);
+  const previous = renderHook(() => useArtifactIndices([first], true, true));
+  const index = previous.result.current?.[0];
+  expect(index?.referenced).toEqual(["src/a.ts"]);
+  previous.unmount();
+
+  const { result, rerender } = renderHook(
+    (turns: ChatTurn[]) => useArtifactIndices(turns, true, true),
+    { initialProps: [first] },
+  );
+  const next = { ...history("src/b.ts")[0]!, id: "next" };
+  rerender([first, next]);
+  expect(result.current?.[0]).toBe(index);
+  expect(result.current?.[1]).toBeUndefined();
+  rerender([{ ...first }, next]);
+  expect(result.current).toBeUndefined();
+  act(() => vi.runAllTimers());
+  expect(result.current?.[1].referenced).toEqual(["src/a.ts", "src/b.ts"]);
+});

@@ -148,7 +148,13 @@ export function useArtifactIndices(
         prefix.push(entry.cumulative);
         parent = entry;
       }
-      return prefix.length ? prefix : undefined;
+      if (prefix.length) return prefix;
+      // A reopened single turn can come from the shared WeakMap without
+      // populating this mount's cache. Only the same first turn has no parent.
+      const first = turns[0];
+      return first?.status === "completed"
+        ? singleTurnIndices.get(first)
+        : undefined;
     }
     const only =
       turns.length === 1 && turns[0]?.status === "completed"
