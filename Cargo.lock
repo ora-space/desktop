@@ -4773,6 +4773,7 @@ dependencies = [
  "ora-remote",
  "ora-remote-protocol",
  "pretty_assertions",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

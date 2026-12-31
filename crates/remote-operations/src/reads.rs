@@ -136,6 +136,12 @@ impl Reads {
         }
     }
 
+    /// Changes whose result is awaited.
+    #[cfg(test)]
+    pub(crate) fn awaited(&self) -> usize {
+        self.changes.len()
+    }
+
     /// Notes a change that is about to be sent.
     pub(crate) fn begin(
         &mut self,

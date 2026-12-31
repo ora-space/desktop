@@ -167,10 +167,7 @@ impl RemoteOperations {
         let recorded = tokio::spawn(async move {
             let admission = operations.0.admission.clone().read_owned().await;
             let link = operations.admit(&owner).await?;
-            if let Some((context, change)) = draft.change {
-                let mut reads = lock(&operations.0.reads);
-                reads.begin(&owner.session, context, id.clone(), change);
-            }
+            let session = owner.session.clone();
             let now = now();
             let row = RemoteOperation {
                 id: stored_id(&id),
@@ -194,6 +191,12 @@ impl RemoteOperations {
                 finished_at: None,
             };
             let operation = operations.0.log.insert(row).await?;
+            // Only what is on record gets a result, which ends this again. No check runs before
+            // the admission is given back.
+            if let Some((context, change)) = draft.change {
+                let mut reads = lock(&operations.0.reads);
+                reads.begin(&session, context, id.clone(), change);
+            }
             drop(admission);
             tokio::spawn(async move { operations.send(&link, id, request).await });
             Ok(operation)
@@ -390,3 +393,7 @@ impl RemoteOperations {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "dispatch_tests.rs"]
+mod tests;
