@@ -44,49 +44,22 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             .unwrap_or_else(SessionFollowers::new);
         // An exit without a terminal provider response cannot prove remote work stopped.
         self.record_cleanup(operation_id, Err(runtime_unavailable()));
-        let Some(mut channel) = self.channel.take() else {
+        let Some(channel) = self.channel.take() else {
             // Nothing was sent, so no side of the turn can be credited with ending it.
             end_report.record(PromptEndCause::Unknown);
             followers.finish(StopReason::Cancelled);
             return;
         };
         let client = channel.connection.client.clone();
-        // Named managed first sends already drained before publishing and checking setup.
-        if self.managed_version.is_none() || record_prompt.managed_model.is_none() {
-            drain_idle_events(self, &mut channel).await;
-        }
-        if let Ok(control) = channel.controls.try_recv() {
-            match control {
-                SessionControl::QueueOverflow => {
-                    end_report.record(PromptEndCause::Unknown);
-                    let _ = end_report.send_terminal(
-                        &events,
-                        Err(session_event_overflow("session event queue overflowed")),
-                    );
-                    self.isolate_channel(channel).await;
-                    // A rebuild resend continues a recorded turn, which fails on Ora's side (D2).
-                    if attempt.skip_record {
-                        let failure = crate::turn_failure::internal_failure();
-                        self.end_turn_with(StopReason::Cancelled, None, Some(failure), false);
-                    }
-                    followers.finish(StopReason::Cancelled);
-                    return;
-                }
-                SessionControl::ConnectionLost(error) => {
-                    end_report.record(PromptEndCause::SessionCrashed);
-                    self.fail_prompt(&events, &end_report, error);
-                    // The Agent was lost before the rebuild resend of a recorded turn (D2).
-                    if attempt.skip_record {
-                        let failure = crate::turn_failure::agent_unavailable_failure();
-                        self.end_turn_with(StopReason::Cancelled, None, Some(failure), false);
-                    }
-                    followers.finish(StopReason::Cancelled);
-                    return;
-                }
-            }
-        }
         let Some(mut channel) = self
-            .publish_pending_prompt_updates(channel, &mut followers, &events, &end_report, &attempt)
+            .publish_pending_prompt_updates(
+                channel,
+                &mut followers,
+                &events,
+                &end_report,
+                &attempt,
+                record_prompt.managed_model.is_some(),
+            )
             .await
         else {
             return;
@@ -186,6 +159,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             return;
         }
         ora_debug!(session_id = %self.session.id, content_count = content_count, policy = ?inactivity_policy, "session/prompt sent");
+        let steering_enabled = channel.connection.steering_supported && !record_prompt.workflow;
+        let mut steering;
         let (mut pending, mut receipt) = match crate::prompt_reservation::send_prompt_request(
             &channel.connection,
             AcpSessionId::new(agent_session_id.clone()),
@@ -197,6 +172,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         {
             Ok(pending) => {
                 let receipt = self.record_prompt_admission(&record_prompt);
+                steering = end_report.steering.open(steering_enabled);
                 self.accept_branch_version(recorded, &title_skills);
                 let _ = events.try_send(Ok(PromptSessionEvent::PromptAccepted {
                     queue_safe: channel.connection.queue_safe,
@@ -241,44 +217,29 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         let mut permission_seen = false;
         let mut tool_timings = ToolTimings::default();
         let mut priority_stop = None;
+        let mut driver = steering::Driver::new(self.steering_port.clone(), turn_id.clone());
         loop {
-            // At expiry, drain only the inputs already ready at the boundary. A flowing
-            // queue of unrelated notifications must not postpone a timeout indefinitely.
-            let input = if let Some(stop) = priority_stop.take() {
-                Some(stop)
-            } else if let Some(deadline) = liveness.wait_deadline() {
-                let boundary = input_state.boundary_deadline().unwrap_or(deadline);
-                if tokio::time::Instant::now() >= boundary {
-                    let next = input_state.at_wait_deadline(
-                        boundary,
-                        &mut channel.events,
-                        &mut channel.controls,
-                        &mut self.commands,
-                        &self.turn_cancel,
-                    );
-                    if next.is_none() && boundary != deadline {
-                        input_state.clear_wait_boundary();
-                        continue;
-                    }
-                    next
-                } else if self.turn_cancel.deadline().is_none()
-                    && let Some(permission) = permissions.take_deferred()
-                {
-                    Some(ActiveInput::Event(SessionEvent::Permission(permission)))
-                } else {
-                    tokio::select! {
-                        biased;
-                        () = tokio::time::sleep_until(deadline) => continue,
-                        input = input_state.recv(&mut channel.events, &mut channel.controls, &mut self.commands) => Some(input),
-                    }
-                }
-            } else {
-                tokio::select! {
-                    input = input_state.recv(&mut channel.events, &mut channel.controls, &mut self.commands) => Some(input),
-                    () = liveness.wait(), if inactivity_policy == PromptInactivityPolicy::Timeout => None,
-                }
-            };
+            driver.refresh(
+                &mut steering,
+                &end_report.steering,
+                steering_enabled
+                    && permissions.pending.is_empty()
+                    && self.turn_cancel.deadline().is_none(),
+            );
+            let input = self
+                .next_prompt_input(
+                    &mut channel,
+                    &mut input_state,
+                    &mut permissions,
+                    &mut driver,
+                    &mut liveness,
+                    inactivity_policy,
+                    &mut priority_stop,
+                )
+                .await;
             let Some(input) = input else {
+                drop(steering.take());
+                driver.advertise(None);
                 if liveness.wait_deadline().is_some() {
                     self.finish_expired_wait(
                         channel,
@@ -436,6 +397,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     return;
                 }
                 ActiveInput::Event(SessionEvent::Permission(permission)) => {
+                    drop(steering.take());
+                    driver.advertise(None);
                     receipt.on_activity();
                     permission_seen = true;
                     let result = if let Some(mode) = &self.managed_version {
@@ -494,6 +457,31 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     }
                 }
                 ActiveInput::Event(SessionEvent::Response(response)) => {
+                    if driver.matches(&response) {
+                        // A held answer still owns the outcome. The retired binding is
+                        // isolated by completion before the owner sees that answer.
+                        if driver.settle(response, self, &mut followers)
+                            && !driver.holding_terminal()
+                        {
+                            self.isolate_channel(channel).await;
+                            end_report.record(PromptEndCause::Unknown);
+                            self.end_timed_turn_with(
+                                StopReason::Cancelled,
+                                &tool_timings,
+                                None,
+                                None,
+                                saw_output,
+                            );
+                            followers.finish(StopReason::Cancelled);
+                            self.fail_prompt(&events, &end_report, runtime_unavailable());
+                            return;
+                        }
+                        continue;
+                    }
+                    if pending.matches_response(&response) && driver.busy() {
+                        driver.hold(response);
+                        continue;
+                    }
                     if !pending.matches_response(&response) {
                         if let Some(update) = self.settle_config_change(&mut channel, response) {
                             followers.send_update(&update, None);
@@ -505,6 +493,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         }
                         continue;
                     }
+                    drop(steering.take());
+                    driver.advertise(None);
                     receipt.retry();
                     if !permissions.pending.is_empty() {
                         // The prompt answered during arbitration. Release its deferred requests before reusing the channel.
@@ -536,7 +526,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         Err(error) => {
                             // A restored workflow session can be rebuilt only after explicit
                             // rejection of this provider session, never on a generic RPC failure.
-                            let retry_cutoff = retry_cutoff.filter(|_| {
+                            let retry_cutoff = retry_cutoff.filter(|_| !driver.sent).filter(|_| {
                                 !record_prompt.workflow
                                     || (!permission_seen
                                         && crate::support::provider_session_invalid(&error))
@@ -568,6 +558,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 lost @ (ActiveInput::Control(SessionControl::ConnectionLost(_))
                 | ActiveInput::EventsClosed
                 | ActiveInput::ControlsClosed) => {
+                    driver.abort();
                     let error = match lost {
                         ActiveInput::Control(SessionControl::ConnectionLost(error)) => error,
                         _ => runtime_unavailable(),
@@ -792,6 +783,8 @@ mod entry;
 mod failure;
 #[path = "actor_prompt/follow.rs"]
 mod follow;
+#[path = "actor_prompt/input.rs"]
+mod input;
 #[path = "actor_prompt/skills.rs"]
 mod skills;
 #[path = "actor_prompt/stale_load.rs"]

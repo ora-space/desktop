@@ -187,6 +187,7 @@ export const tauriCommands = {
   startManaged: "start_managed",
   startSession: "start_session",
   startWorkflowRun: "start_workflow_run",
+  steerSession: "steer_session",
   stopPlugin: "stop_plugin",
   stopSession: "stop_session",
   switchSessionAgent: "switch_session_agent",

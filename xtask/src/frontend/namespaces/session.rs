@@ -70,6 +70,14 @@ pub(super) const ENDPOINTS: &[FrontendEndpoint] = &[
         response_mode: FrontendResponseMode::Unary,
     },
     FrontendEndpoint {
+        operation_name: "steerSession",
+        namespace: NAMESPACE,
+        member_name: "steer",
+        request_type: "SteerSessionRequest",
+        response_type: "SteerSessionResponse",
+        response_mode: FrontendResponseMode::Unary,
+    },
+    FrontendEndpoint {
         operation_name: "setSessionConfig",
         namespace: NAMESPACE,
         member_name: "setConfig",

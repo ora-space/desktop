@@ -1780,6 +1780,38 @@ describe("Composer", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
   });
 
+  it("steers only on an explicit click and keeps Enter and Stop independent", async () => {
+    const user = userEvent.setup();
+    const steer = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    const queue = vi.fn(() => true);
+    const send = vi.fn(),
+      stop = vi.fn();
+    renderWithI18n(
+      <Composer
+        isResponding
+        isStreaming
+        onSend={send}
+        onQueue={queue}
+        onSteer={steer}
+        onStop={stop}
+      />,
+    );
+    const editor = screen.getByRole("textbox");
+    await user.type(editor, "next{Enter}");
+    expect(queue).toHaveBeenCalledWith("next");
+    expect(steer).not.toHaveBeenCalled();
+    await user.type(editor, "correct");
+    await user.click(screen.getByRole("button", { name: "引导" }));
+    expect(steer).toHaveBeenCalledWith("correct");
+    expect(composerText(editor)).toBe("");
+    await user.type(editor, "keep");
+    await user.click(screen.getByRole("button", { name: "引导" }));
+    expect(composerText(editor)).toBe("keep");
+    expect(queue).toHaveBeenCalledTimes(1);
+    expect(stop).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("queues text during a response and preserves the draft on refusal", async () => {
     const user = userEvent.setup();
     const send = vi.fn();
