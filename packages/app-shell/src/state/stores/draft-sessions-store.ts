@@ -1,7 +1,10 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type * as acp from "@agentclientprotocol/sdk";
-import { useComposerInputStore } from "./composer-input-store";
+import {
+  composerInputHasContent,
+  useComposerInputStore,
+} from "./composer-input-store";
 import { createDebouncedJSONStorage } from "./debounced-json-storage";
 
 /** One image parked on a client-only session draft (memory only; not written to disk). */
@@ -277,13 +280,18 @@ export const useDraftSessionsStore = create<DraftSessionsState>()(
     (set, get) => ({
       drafts: [],
       ensureEmptyDraft: (scope) => {
-        const existing = get().drafts.find(
-          (draft) =>
+        // Document-only drafts can have an empty summary while the composer owns files.
+        const parked = useComposerInputStore.getState().byKey;
+        const existing = get().drafts.find((draft) => {
+          const input = parked["draft:" + draft.id];
+          return (
             sameDraftScope(draft, scope) &&
             !draftHasContent(draft) &&
+            (!input || !composerInputHasContent(input)) &&
             draft.pendingSessionId === null &&
-            !draft.sendInFlight,
-        );
+            !draft.sendInFlight
+          );
+        });
         if (existing !== undefined) return existing.id;
         const id = crypto.randomUUID();
         set((state) => ({

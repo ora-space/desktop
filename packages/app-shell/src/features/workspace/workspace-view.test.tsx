@@ -1495,7 +1495,7 @@ describe("WorkspaceView", () => {
     );
   });
 
-  it.each(["", "next draft"])(
+  it.each(["", "next draft", "documents only"])(
     "recovers an abandoned first send separately from %s",
     async (next) => {
       const user = userEvent.setup();
@@ -1555,7 +1555,8 @@ describe("WorkspaceView", () => {
 
       const composer = await screen.findByRole("textbox");
       await waitFor(() => expect(composer).toBeEnabled());
-      await user.type(composer, "leave mid send");
+      const documentsOnly = next === "documents only";
+      if (!documentsOnly) await user.type(composer, "leave mid send");
       if (next) {
         fireEvent.paste(composer, {
           clipboardData: {
@@ -1574,7 +1575,15 @@ describe("WorkspaceView", () => {
         ).toBeInTheDocument(),
       );
 
-      if (next) await user.type(composer, next);
+      if (documentsOnly) {
+        fireEvent.paste(composer, {
+          clipboardData: {
+            files: [new File(["second doc"], "newer.txt")],
+            getData: () => "",
+          },
+        });
+        await screen.findByText("1: second doc");
+      } else if (next) await user.type(composer, next);
       await act(() => {
         useWorkspaceSelectionStore
           .getState()
@@ -1589,6 +1598,25 @@ describe("WorkspaceView", () => {
       });
       await flushComposerEffects();
 
+      if (documentsOnly) {
+        await waitFor(() => {
+          const inputs = useComposerInputStore.getState().byKey;
+          expect(
+            inputs["draft:" + draftId]?.documents?.map((file) => file.name),
+          ).toEqual(["newer.txt"]);
+          const recovered = useDraftSessionsStore
+            .getState()
+            .drafts.find(
+              (d) =>
+                d.id !== draftId &&
+                inputs["draft:" + d.id]?.documents?.some(
+                  (file) => file.name === "spec.txt",
+                ),
+            );
+          expect(recovered).toBeDefined();
+        });
+        return;
+      }
       await waitFor(() =>
         expect(
           useDraftSessionsStore.getState().drafts.find((d) => d.id === draftId)
