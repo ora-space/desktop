@@ -264,6 +264,18 @@ const extensionAliases = new Map<string, BundledLanguage>([
   ["ex", "elixir"],
   ["exs", "elixir"],
   ["sol", "solidity"],
+  ["psm1", "powershell"],
+  ["psd1", "powershell"],
+  ["fsx", "fsharp"],
+  ["hrl", "erlang"],
+  ["gradle", "groovy"],
+  ["htm", "html"],
+  ["xaml", "xml"],
+  ["csproj", "xml"],
+  ["fsproj", "xml"],
+  ["vbproj", "xml"],
+  ["nuspec", "xml"],
+  ["env", "dotenv"],
 ]);
 
 function isBundledLanguage(id: string): id is BundledLanguage {
@@ -278,6 +290,8 @@ export function workspaceFileVisual(path: string): WorkspaceFileVisual {
   if (namedVisual !== undefined) return namedVisual;
 
   if (filename === "cargo.lock") return VISUALS_BY_EXTENSION.toml;
+  if (filename.startsWith(".env."))
+    return { ...CODE_VISUAL, language: "dotenv", label: "ENV" };
   const extension = filename.includes(".")
     ? (filename.split(".").at(-1) ?? "")
     : "";
