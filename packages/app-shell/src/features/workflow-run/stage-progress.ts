@@ -18,6 +18,7 @@ type Position = {
   terminal?: "failed" | "cancelled";
 };
 type Member = {
+  uncertain: boolean;
   id: string;
   title: string;
   status: GraphWorkflowNodeStatus | "skipped";
@@ -155,8 +156,12 @@ function routes(definition: WorkflowDefinition, position: Position) {
 }
 
 /** Idle is meaningful only while dispatch remains possible and the route is known. */
-export function showStageStatus(g: ProgressGroup, status: Member["status"]) {
-  return status !== "idle" || (!g.position.terminal && !g.uncertain);
+export function showStageStatus(
+  g: ProgressGroup,
+  status: Member["status"],
+  uncertain = g.uncertain,
+) {
+  return status !== "idle" || (!g.position.terminal && !uncertain);
 }
 
 /** Count the frozen definition once per effective execution position, never per retry. */
@@ -203,7 +208,13 @@ export function stageProgress(run: GraphWorkflowRun) {
           : raw === "inactive"
             ? "idle"
             : raw;
-        group.members.push({ id: node.id, title: node.data.title, status });
+        group.members.push({
+          id: node.id,
+          title: node.data.title,
+          status,
+          uncertain:
+            status === "idle" && !position.terminal && uncertain.has(node.id),
+        });
         if (status !== "skipped") group.total++;
         if (status === "succeeded") group.success++;
         if (
