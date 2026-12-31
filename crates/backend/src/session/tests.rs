@@ -224,7 +224,9 @@ fn managed_chat_recovery_keeps_workspace_and_rejects_stale_identity_and_busy_dir
     run_test(async {
         use crate::managed_chat::{allocate, lock, verified};
         let temp = TempDir::new().expect("managed fixture");
-        let backend = Backend::open(backend_paths(temp.path(), temp.path())).expect("backend");
+        let paths = backend_paths(temp.path(), temp.path());
+        let generations = paths.app_data_directory.join("reaper-generations");
+        let backend = Backend::open(paths).expect("backend");
         let sessions = backend.sessions();
         let repo = sessions.managed_repo();
         let root = &sessions.managed.root;
@@ -291,6 +293,24 @@ fn managed_chat_recovery_keeps_workspace_and_rejects_stale_identity_and_busy_dir
         assert_eq!(confirmed.workspace_id, id);
         assert_eq!(confirmed.state, ManagedDirectoryState::Available);
         std::fs::write(current.join("retained"), "keep").expect("user file");
+        std::fs::create_dir_all(&generations).unwrap();
+        let prior = ora_utils::fs::ExclusiveFileLock::try_acquire(
+            &generations.join("generation-prior.lock"),
+        )
+        .unwrap();
+        for expected_versions in [None, Some(vec![("m".into(), false)])] {
+            assert!(
+                sessions
+                    .delete(DeleteSessionRequest {
+                        session_id: "m".into(),
+                        expected_versions,
+                    })
+                    .await
+                    .is_err()
+            );
+        }
+        std::fs::write(current.join("retained"), "late").expect("old writer");
+        drop(prior);
         sessions
             .delete(DeleteSessionRequest {
                 session_id: "m".into(),
@@ -312,7 +332,7 @@ fn managed_chat_recovery_keeps_workspace_and_rejects_stale_identity_and_busy_dir
         );
         assert_eq!(
             std::fs::read(current.join("retained")).expect("retained"),
-            b"keep"
+            b"late"
         );
     });
 }

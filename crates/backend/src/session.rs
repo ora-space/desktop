@@ -255,6 +255,24 @@ impl Sessions {
         &self,
         request: DeleteSessionRequest,
     ) -> Result<DeleteSessionResponse, BackendError> {
+        // A previous Desktop process can still have a live writer even though
+        // this process has no actor. Guard both entry and individual deletion.
+        let session = self
+            .get(GetSessionRequest {
+                session_id: request.session_id.clone(),
+            })?
+            .session;
+        if self
+            .managed_repo()
+            .find_managed(&session.workspace_id)
+            .map_err(crate::managed_chat::db)?
+            .is_some()
+        {
+            self.managed
+                .admission
+                .ensure_previous_generations_stopped()
+                .map_err(BackendError::from)?;
+        }
         if let Some(expected) = request.expected_versions {
             return Ok(self
                 .agent_runtime
