@@ -1,0 +1,102 @@
+{
+  "schema": 1,
+  "version": "0.10.2",
+  "date": "2026-12-31",
+  "entries": [
+    {
+      "category": "important",
+      "zh-CN": "首次尝试在无项目聊天中发送消息后，旧版可能无法再用当前数据启动。即使消息未送达或删除聊天，限制也可能仍在。如需回退，请在升级前退出 Ora 并备份数据目录。",
+      "en-US": "After you first try to send a message without a project, older versions may no longer start with your data, even if the message never arrives or you delete the chat. To keep the option to roll back, quit Ora and back up your data folder before upgrading."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "无需打开项目就能开始聊天。首次发送时确认模型，操作默认逐次授权。删除会话后仍可在本地找到文件。",
+      "en-US": "Start a chat without opening a project. Confirm the model on first send and review actions one at a time by default. Files stay on disk after you delete the chat."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "普通聊天中可排队发送文字追问，也可编辑等待中的消息。部分 Agent 需要逐条点击「继续」。重启后，所有队列都会暂停，等你确认继续。",
+      "en-US": "Queue and edit text follow-ups while the assistant replies in a regular chat. Some agents require you to click Resume for each message. After a restart, all queues wait for you to resume them."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "点击助手回复中的文件路径可定位到对应行。在 Windows 上还可以另存文件，或用默认应用、VS Code 打开。用这些应用修改文件后，返回 Ora 时会收到提醒。",
+      "en-US": "Click a file reference in a reply to jump to the cited line. On Windows, you can also save a copy or open the file in its default app or VS Code. Ora alerts you when you return if the file changed."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "工作流画布可以按阶段折叠和展开。查看运行进度时，可从阶段摘要跳到正在执行的节点。",
+      "en-US": "Collapse or expand workflow stages and jump from a stage summary to the running node."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "交互式工作流节点可以启用交付物清单，完成步骤前逐项核对交付结果。",
+      "en-US": "Enable a deliverable checklist on interactive workflow nodes to review results before completing a step."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "在加号菜单中搜索技能和命令。拖入文件夹或附件功能不支持的文件类型时，输入框会插入路径引用。",
+      "en-US": "Search skills and commands in the plus menu. Drag a folder or a file with an unsupported attachment extension into the message box to insert a path reference."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "在侧栏直接展开父会话就能查看分支，点击标题仍可打开原会话。",
+      "en-US": "Expand a conversation in the sidebar to see its branches. Click its title to open the original chat."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "文件面板支持预览 Markdown，预览失败时自动切回源码。修复了部分含中文的源文件打不开和保存后预览仍报错的问题。",
+      "en-US": "Preview Markdown in the file panel. If rendering fails, the panel switches to source view. Fixed errors opening some source files with Chinese text and stale errors after saving."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "节点会话隐藏自动发送的首条指令，保留人工追问。长指令可折叠，切换长对话更快，窄窗口下也能看到发送按钮。",
+      "en-US": "Node chats hide the automatic opening prompt and keep your follow-ups visible. Collapse long instructions, switch long chats faster and keep the send button in view in narrow windows."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "插件市场、已安装插件和市场源可在同一页切换。从插件详情返回时保留搜索条件。",
+      "en-US": "Switch between the marketplace, installed plugins and sources on one page. Your search stays in place when you return from plugin details."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "指定的可信市场源同步成功后，会自动安装缺失的 CodeAgent，保留已有安装。旧版未记录的卸载可能导致升级后补装一次。从本版起，手动卸载后不会自动装回。",
+      "en-US": "When the designated trusted marketplace syncs successfully, it installs CodeAgent if missing and keeps existing installations. An uninstall from an older version may lead to a one-time reinstall after upgrading. Future syncs respect manual removals made in this version."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "MCP 连接超时会自动重试一次。你可以在当前会话中重新检测失败的连接或关闭提示，空闲插件会显示为按需连接。",
+      "en-US": "Ora retries a timed-out MCP connection once. Recheck failed connections or dismiss the warning in the current chat. Idle plugins now show that they connect on demand."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "修复了从早期 Task 版本升级时，部分工作流和聊天历史无法读取的问题。",
+      "en-US": "Fixed an upgrade issue that prevented some workflows and chat histories from older Task versions from opening."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "工作流连线可从输入端拖到目标卡片。修复了无效连线被误接和缩放时卡片抖动的问题。",
+      "en-US": "Drag from an input to a card to connect workflow nodes. Fixed invalid connections and flickering cards during zoom."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "导入格式有误的工作流时，错误提示会指出需要检查的位置，长提示也能完整显示。",
+      "en-US": "Workflow import errors now point to the part to check, and long messages wrap to fit the dialog."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "修复了下载插件日志时误报失败或重复保存的问题。下载失败时，原有文件保持不变。",
+      "en-US": "Fixed misleading errors and duplicate saves when downloading plugin logs. If a download fails, your existing file stays intact."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "修复了聊天内容超出窗口，以及在 Windows 和 Linux 打开设置后无法操作窗口按钮的问题。",
+      "en-US": "Fixed chat content overflowing its pane and restored access to window controls in Settings on Windows and Linux."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "在支持此功能的 Codex 和 Claude 会话中，点击「引导」可给正在进行的回复补充文字指令。按回车仍会把消息加入队列。若无法确认引导是否送达，队列会暂停，指令不会自动重发。",
+      "en-US": "In supported Codex and Claude chats, click Steer to add instructions while the assistant is replying. Pressing Enter still queues the message. If delivery is uncertain, the queue pauses and Ora will not resend the instructions automatically."
+    }
+  ]
+}

@@ -200,6 +200,8 @@ export const workflowRunTranslations = {
     "workflowRun.field.startedAt": "开始",
     "workflowRun.field.finishedAt": "结束",
     "workflowRun.field.fileChanges": "文件改动",
+    "workflowRun.field.fileChangesUnavailable":
+      "无法确定此步骤的文件改动。请在“变更”中查看当前工作区差异。",
     "workflowRun.progressValue": "{{done}} / {{total}}",
     "workflowRun.currentNodeIdle": "等待开始",
     "workflowRun.currentNodeDone": "已全部完成",
@@ -1174,6 +1176,8 @@ export const workflowRunTranslations = {
     "workflowRun.field.startedAt": "Started",
     "workflowRun.field.finishedAt": "Finished",
     "workflowRun.field.fileChanges": "File changes",
+    "workflowRun.field.fileChangesUnavailable":
+      "File changes for this step could not be determined. Check Changes for the current workspace diff.",
     "workflowRun.progressValue": "{{done}} / {{total}}",
     "workflowRun.currentNodeIdle": "Waiting to start",
     "workflowRun.currentNodeDone": "All nodes finished",

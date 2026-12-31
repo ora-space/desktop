@@ -7,6 +7,8 @@ use crate::exec::env::GitEnv;
 use crate::exec::runner::GitRunner;
 use crate::git::Git;
 use crate::parse::commit::parse_commit_response;
+use std::collections::HashSet;
+use std::path::Path;
 
 /// Carries the information needed to stage one or more repo-relative paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,7 +93,50 @@ impl<R: GitRunner> Git<R> {
                 unstaged_paths: Vec::new(),
             });
         }
-        let command = build_unstage_command(&request);
+        // The review list presents a rename as one row at its destination.
+        // Restoring only that path would leave the source staged for deletion.
+        // Resolve against the current index, never the task's branch baseline.
+        let staged = self.staged_files_for_restore(request.worktree)?;
+        let mut selected = request
+            .paths
+            .iter()
+            .map(RepoRelativePath::as_path)
+            .collect::<HashSet<_>>();
+        for file in &staged.files {
+            if let Some(source) = &file.old_path
+                && selected.contains(Path::new(&file.path))
+            {
+                selected.insert(Path::new(source));
+            }
+        }
+        // Even a literal pathspec matches descendants. Reject file/directory
+        // collisions before writing anything, including partially staged blobs.
+        let parents: HashSet<_> = selected
+            .iter()
+            .flat_map(|p| p.ancestors().skip(1))
+            .collect();
+        for file in &staged.files {
+            for path in std::iter::once(&file.path).chain(file.old_path.iter()) {
+                let path = Path::new(path);
+                // A deleted parent (including a rename source) is absent
+                // from the index, so restoring a child cannot displace it.
+                let indexed_parent =
+                    file.status != "D" && path == Path::new(&file.path) && parents.contains(path);
+                if !selected.contains(path)
+                    && (indexed_parent || path.ancestors().skip(1).any(|p| selected.contains(p)))
+                {
+                    return Err(crate::error::DomainError::UnstageConflict(path.to_owned()).into());
+                }
+            }
+        }
+        // For src -> src/a, HEAD has only src. Passing both pathspecs fails.
+        let command = unstage_paths(
+            request.worktree,
+            selected
+                .iter()
+                .filter(|path| !path.ancestors().skip(1).any(|p| selected.contains(p)))
+                .copied(),
+        );
         let _output = self.runner().run(&command)?;
 
         Ok(UnstageResponse {
@@ -147,7 +192,11 @@ impl<R: GitRunner> Git<R> {
 
 /// Builds a stable `git add` command so staging behavior can be tested independently from process execution.
 pub fn build_add_command(request: &AddRequest<'_>) -> GitCommand {
-    let mut args = vec!["add".to_string(), "--".to_string()];
+    let mut args = vec![
+        "--literal-pathspecs".to_string(),
+        "add".to_string(),
+        "--".to_string(),
+    ];
     args.extend(
         request
             .paths
@@ -165,20 +214,26 @@ pub fn build_add_command(request: &AddRequest<'_>) -> GitCommand {
 
 /// Builds a stable `git restore --staged` command so unstaging can be tested without process execution.
 pub fn build_unstage_command(request: &UnstageRequest<'_>) -> GitCommand {
+    unstage_paths(
+        request.worktree,
+        request.paths.iter().map(RepoRelativePath::as_path),
+    )
+}
+
+fn unstage_paths<'a>(
+    worktree: &WorktreeHandle,
+    paths: impl Iterator<Item = &'a Path>,
+) -> GitCommand {
     let mut args = vec![
+        "--literal-pathspecs".to_string(),
         "restore".to_string(),
         "--staged".to_string(),
         "--".to_string(),
     ];
-    args.extend(
-        request
-            .paths
-            .iter()
-            .map(|path| path.as_path().to_string_lossy().into_owned()),
-    );
+    args.extend(paths.map(|path| path.to_string_lossy().into_owned()));
 
     GitCommand::new(
-        request.worktree.worktree_root().as_path().to_path_buf(),
+        worktree.worktree_root().as_path().to_path_buf(),
         args,
         GitEnv::default(),
         GitIntent::Mutating,
@@ -233,6 +288,7 @@ mod tests {
             GitCommand::new(
                 worktree.worktree_root().as_path().to_path_buf(),
                 vec![
+                    "--literal-pathspecs".to_string(),
                     "restore".to_string(),
                     "--staged".to_string(),
                     "--".to_string(),

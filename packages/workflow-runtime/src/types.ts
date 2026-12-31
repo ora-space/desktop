@@ -841,6 +841,7 @@ export interface GraphWorkflowNodeState {
   conversation?: WorkflowNodeConversationItem[];
   /** Incremental worktree changes recorded in `payload.file_changes`. */
   fileChanges?: WorkflowNodeFileChange[];
+  fileChangesStatus?: "recorded" | "unavailable";
 }
 
 /** One persisted Loop round with node states keyed inside that execution scope. */

@@ -1,6 +1,9 @@
 import { diffLines } from "diff";
 import type { ChatToolCall, ChatTurn } from "@ora/chat";
-import { isAbsoluteWorkspacePath } from "../../lib/workspace-path";
+import {
+  isAbsoluteWorkspacePath,
+  stripTaskCwdPrefix,
+} from "../../lib/workspace-path";
 
 export interface TurnDiffFile {
   path: string;
@@ -10,45 +13,99 @@ export interface TurnDiffFile {
   deletions: number;
 }
 
-/** Merges repeated edits to a path so the summary represents its complete turn-level change. */
-export function collectTurnDiffFiles(turn: ChatTurn): TurnDiffFile[] {
+/**
+ * Merges repeated edits to a path so the summary represents its complete turn-level change.
+ *
+ * `matchCase` is for a project on a server, where a path that differs from `cwd` only in case is
+ * outside it.
+ */
+export function collectTurnDiffFiles(
+  turn: ChatTurn,
+  cwd?: string,
+  matchCase = false,
+): TurnDiffFile[] {
   const files = new Map<
     string,
     { path: string; oldText: string; newText: string }
   >();
 
+  const priorCounts = new Map<string, ReturnType<typeof countTextChanges>>();
+  const fragments = new Set<string>();
+  function record(
+    rawPath: string,
+    oldText: string,
+    newText: string,
+    fragment = false,
+  ) {
+    const path = displayPath(rawPath, cwd, matchCase);
+    if (!path) return;
+    const previous = files.get(path);
+    // Separate raw replacements can target unrelated regions. Only chain
+    // snippets when the previous result is actually the next input.
+    const previousFragment = fragments.has(path);
+    if (fragment) fragments.add(path);
+    else fragments.delete(path);
+    if (
+      (fragment || previousFragment) &&
+      previous &&
+      previous.newText !== oldText
+    ) {
+      const prior = priorCounts.get(path);
+      const delta = countTextChanges(previous.oldText, previous.newText);
+      priorCounts.set(path, {
+        additions: (prior?.additions ?? 0) + delta.additions,
+        deletions: (prior?.deletions ?? 0) + delta.deletions,
+      });
+      files.set(path, { path, oldText, newText });
+      return;
+    }
+    files.set(path, {
+      path,
+      oldText: previous?.oldText ?? oldText,
+      newText,
+    });
+  }
+
   for (const item of turn.items) {
-    if (item.kind !== "toolCall" || item.status !== "completed") continue;
+    if (item.kind !== "toolCall") continue;
+    // ACP status is optional. Only trust an explicit diff after a successful
+    // turn in that case: raw input alone may describe an unexecuted edit.
+    if (
+      item.status !== "completed" &&
+      !(
+        item.status === undefined &&
+        turn.status === "completed" &&
+        turn.stopReason === "end_turn"
+      )
+    )
+      continue;
     let receivedProtocolDiff = false;
     for (const content of item.content) {
-      if (content.type !== "diff") continue;
+      if (content.type !== "diff" || !content.path) continue;
       receivedProtocolDiff = true;
-      const existing = files.get(content.path);
-      files.set(content.path, {
-        path: content.path,
-        oldText: existing?.oldText ?? content.oldText ?? "",
-        newText: content.newText,
-      });
+      record(content.path, content.oldText ?? "", content.newText);
     }
-
-    // Some ACP adapters classify write tools as edits but only preserve their raw input.
-    // Falling back to the full written content keeps provider choice from hiding new files.
-    if (!receivedProtocolDiff) {
-      const fallback = fullContentWriteDiff(item);
-      if (fallback !== null) {
-        const existing = files.get(fallback.path);
-        files.set(fallback.path, {
-          ...fallback,
-          oldText: existing?.oldText ?? fallback.oldText,
-        });
-      }
+    if (!receivedProtocolDiff && item.status === "completed") {
+      const fallback = rawEditDiff(item);
+      if (fallback)
+        record(
+          fallback.path,
+          fallback.oldText,
+          fallback.newText,
+          fallback.fragment,
+        );
     }
   }
 
-  return [...files.values()].map((file) => ({
-    ...file,
-    ...countTextChanges(file.oldText, file.newText),
-  }));
+  return [...files.values()].map((file) => {
+    const prior = priorCounts.get(file.path);
+    const delta = countTextChanges(file.oldText, file.newText);
+    return {
+      ...file,
+      additions: delta.additions + (prior?.additions ?? 0),
+      deletions: delta.deletions + (prior?.deletions ?? 0),
+    };
+  });
 }
 
 /** Counts changed lines using the same line-diff semantics as the rendered viewer. */
@@ -71,29 +128,45 @@ function countTextChanges(
   return { additions, deletions };
 }
 
-/** Converts a provider's full-content write input into a new-file diff when ACP omitted one. */
-function fullContentWriteDiff(
-  tool: ChatToolCall,
-): { path: string; oldText: string; newText: string } | null {
+/** Recognizes full writes and paired string replacements when ACP omitted the diff. */
+export function rawEditDiff(tool: ChatToolCall) {
   if (tool.toolKind !== "edit" || !isRecord(tool.rawInput)) return null;
-
+  const path =
+    tool.locations.at(-1)?.path ||
+    stringField(tool.rawInput, ["filePath", "file_path", "path"]);
+  if (!path) return null;
   const newText = stringField(tool.rawInput, [
     "content",
     "newText",
     "new_text",
   ]);
-  if (newText === null) return null;
-
-  const rawPath =
-    tool.locations.at(-1)?.path ??
-    stringField(tool.rawInput, ["filePath", "file_path", "path"]);
-  if (rawPath === null) return null;
-
-  return {
-    path: displayPath(rawPath),
-    oldText: stringField(tool.rawInput, ["oldText", "old_text"]) ?? "",
-    newText,
-  };
+  if (newText !== null) {
+    return {
+      path,
+      fragment: false,
+      oldText: stringField(tool.rawInput, ["oldText", "old_text"]) ?? "",
+      newText,
+    };
+  }
+  for (const [before, after] of [
+    ["old_string", "new_string"],
+    ["oldString", "newString"],
+    ["old_str", "new_str"],
+  ] as const) {
+    const oldText = tool.rawInput[before];
+    const replacement = tool.rawInput[after];
+    if (
+      tool.status === "completed" &&
+      !tool.settledByTurnEnd &&
+      typeof oldText === "string" &&
+      typeof replacement === "string" &&
+      tool.rawInput.replace_all !== true &&
+      tool.rawInput.replaceAll !== true
+    ) {
+      return { path, oldText, newText: replacement, fragment: true };
+    }
+  }
+  return null;
 }
 
 /** Narrows unknown provider payloads before reading their fields. */
@@ -114,10 +187,15 @@ function stringField(
 }
 
 /** Removes the private managed-worktree prefix from absolute provider paths. */
-export function displayPath(path: string): string {
+export function displayPath(
+  path: string,
+  cwd?: string,
+  matchCase = false,
+): string {
   if (!isAbsoluteWorkspacePath(path)) {
-    return path.replaceAll("\\", "/");
+    return path.replaceAll("\\", "/").replace(/^\.\//, "");
   }
+  if (cwd) return stripTaskCwdPrefix(path, cwd, matchCase) ?? path;
   const managedWorktreePath = path.match(
     /[\\/]worktrees[\\/][^\\/]+[\\/](.+)$/,
   )?.[1];

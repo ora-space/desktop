@@ -14,6 +14,11 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppI18nProvider } from "../../i18n/i18n";
+import { PlatformProvider } from "../../platform";
+import { createStubPlatform } from "../../test/stub-platform";
+import { useReviewStore } from "../../state/stores/review-store";
+import { WorkspaceReviewLayout } from "../workspace/workspace-review-layout";
+import { useTaskChangesNavigation } from "./task-changes-navigation-context";
 import { ContractsClientContext } from "../../contracts-client-context";
 import {
   createTestClient,
@@ -53,11 +58,14 @@ function renderRequestedDiff(fileRequest?: {
   requestId?: number;
   line?: number;
   beforeDiff?: () => void;
+  hasBaseline?: boolean;
+  getWorkspaceStatus?: TestHandlers["getWorkspaceStatus"];
   getWorkspaceDiff?: TestHandlers["getWorkspaceDiff"];
   onFileNotFound?: (path: string) => void;
 }) {
   const clientHandlers: TestHandlers = {
-    getWorkspaceStatus: async () => ({ entries: [] }),
+    getWorkspaceStatus:
+      fileRequest?.getWorkspaceStatus ?? (async () => ({ entries: [] })),
   };
   const client = createTestClient(clientHandlers);
   clientHandlers.getWorkspaceDiff =
@@ -88,7 +96,7 @@ function renderRequestedDiff(fileRequest?: {
   const view = (request: TaskDiffFileRequest) => (
     <TaskDiffView
       workspaceId="task-1"
-      hasBaseline
+      hasBaseline={fileRequest?.hasBaseline ?? true}
       viewType="unified"
       fileTreeOpen
       fileRequest={request}
@@ -99,6 +107,7 @@ function renderRequestedDiff(fileRequest?: {
   const rendered = render(
     view({
       path: fileRequest?.path ?? REQUESTED_FILE,
+      workspaceRelative: true,
       requestId: fileRequest?.requestId ?? 1,
       line: fileRequest?.line,
     }),
@@ -169,7 +178,158 @@ function boxRect(top: number, width: number, height: number): DOMRect {
   };
 }
 
+function ChatLink() {
+  const navigation = useTaskChangesNavigation();
+  return (
+    <button onClick={() => navigation?.openDiff(REQUESTED_FILE)}>Jump</button>
+  );
+}
+
 describe("TaskDiffView file requests", () => {
+  it.each(["patch", "files"])(
+    "uses the repository prefix for nested projects in %s mode",
+    async (mode) => {
+      const paths = ["demo.md", "packages/app/demo.md", "unrelated/demo.md"];
+      const missing = vi.fn();
+      let failed = true;
+      const request = renderRequestedDiff({
+        hasBaseline: false,
+        path: "demo.md",
+        onFileNotFound: missing,
+        getWorkspaceStatus: async () => {
+          if (failed) throw new Error("status unavailable");
+          return { entries: [], workspacePrefix: "packages/app" };
+        },
+        getWorkspaceDiff: async ({ selection }) => {
+          if (selection.kind === "files")
+            return {
+              ...requestedFileList,
+              files: paths.map((path) => ({
+                path,
+                oldPath: null,
+                status: "added" as const,
+              })),
+            };
+          if (selection.kind === "file")
+            return {
+              ...requestedFilePreview,
+              patch: addedFilePatch(
+                selection.path,
+                "selected " + selection.path,
+              ),
+            };
+          if (mode === "files") throw diffTooLarge();
+          return {
+            ...requestedFilePreview,
+            kind: "patch",
+            contextLimited: false,
+            patch: paths
+              .map((path) => addedFilePatch(path, "body " + path))
+              .join(""),
+          };
+        },
+      });
+      const user = userEvent.setup();
+      await screen.findByRole("alert");
+      if (mode === "files") {
+        await user.click(
+          await screen.findByRole("button", { name: "按文件查看" }),
+        );
+        await screen.findByText("selected demo.md");
+        request({
+          requestId: 3,
+          path: "demo.md",
+          workspaceRelative: true,
+          line: 1,
+        });
+        expect(
+          document.querySelector(".diff-code-selected, .diff-selected"),
+        ).toBeNull();
+      }
+      expect(missing).not.toHaveBeenCalled();
+      failed = false;
+      await user.click(screen.getByRole("button", { name: "刷新变更" }));
+      if (mode === "files") {
+        await screen.findByText("selected packages/app/demo.md");
+        await waitFor(() =>
+          expect(
+            document.querySelector(".diff-code-selected, .diff-selected"),
+          ).toHaveTextContent("selected packages/app/demo.md"),
+        );
+      } else {
+        await waitFor(() =>
+          expect(
+            screen
+              .getAllByRole("button", { name: "demo.md" })
+              .find((b) => b.getAttribute("aria-current") === "page"),
+          ).toHaveAttribute("title", "packages/app/demo.md"),
+        );
+      }
+      expect(missing).not.toHaveBeenCalled();
+      request({
+        requestId: 2,
+        path: "missing.md",
+        workspaceRelative: true,
+        line: 7,
+      });
+      await waitFor(() =>
+        expect(missing).toHaveBeenCalledWith("missing.md", { line: 7 }),
+      );
+    },
+  );
+
+  it("prefers the exact file over an earlier suffix and resolves rename sources", async () => {
+    const request = renderRequestedDiff({
+      path: "demo.md",
+      getWorkspaceDiff: async () => ({
+        kind: "patch",
+        contextLimited: false,
+        baseCommitId: "base",
+        headCommitId: "head",
+        patch:
+          addedFilePatch("nested/demo.md", "nested") +
+          addedFilePatch("demo.md", "root") +
+          "diff --git a/old.md b/new.md\nsimilarity index 100%\nrename from old.md\nrename to new.md\n",
+      }),
+    });
+    const targets = await screen.findAllByRole("button", { name: "demo.md" });
+    expect(targets[1]).toHaveAttribute("aria-current", "page");
+    request({ path: "old.md", requestId: 2 });
+    expect(screen.getByRole("button", { name: "new.md" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+  });
+
+  it("requests the most specific renamed path in large Changes", async () => {
+    const previews: string[] = [];
+    renderRequestedDiff({
+      path: "C:/Repo/docs/old.md",
+      getWorkspaceDiff: async ({ selection }) => {
+        if (selection.kind === "patch") throw diffTooLarge();
+        if (selection.kind === "files")
+          return {
+            ...requestedFileList,
+            files: [
+              { path: "old.md", oldPath: null, status: "added" },
+              {
+                path: REQUESTED_FILE,
+                oldPath: "docs/old.md",
+                status: "renamed",
+              },
+            ],
+          };
+        previews.push(selection.path);
+        return requestedFilePreview;
+      },
+    });
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "按文件查看" }));
+    await screen.findByText("# demo");
+    expect(previews).toEqual([REQUESTED_FILE]);
+  });
+
   it("preserves the chat request across an initial size limit and only shows unresolved requests after a list refresh failure", async () => {
     let failList = true;
     const onFileNotFound = vi.fn();
@@ -230,6 +390,290 @@ describe("TaskDiffView file requests", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("locates a staged main-workspace edit and returns to unstaged for a different link", async () => {
+    const missing = vi.fn();
+    const request = renderRequestedDiff({
+      hasBaseline: false,
+      onFileNotFound: missing,
+      getWorkspaceStatus: async () => ({
+        entries: [
+          { path: REQUESTED_FILE, isStaged: true, isUntracked: false },
+          { path: FIRST_FILE, isStaged: false, isUntracked: false },
+        ],
+      }),
+      getWorkspaceDiff: async ({ scope }) => ({
+        ...requestedFilePreview,
+        kind: "patch",
+        contextLimited: false,
+        patch:
+          scope === "staged"
+            ? addedFilePatch(REQUESTED_FILE, "indexed")
+            : addedFilePatch(FIRST_FILE, "working"),
+      }),
+    });
+    await screen.findByText("indexed");
+    request({ requestId: 2, path: FIRST_FILE });
+    await screen.findByText("working");
+    expect(missing).not.toHaveBeenCalled();
+  });
+
+  it.each([3, 30])(
+    "restores the last preview in a %i-file patch",
+    async (count) => {
+      let oversized = true;
+      const paths = Array.from({ length: count }, (_, i) => `file-${i}.txt`);
+      const last = paths[count - 1]!;
+      const scrollTo = mockScrollLayout(last, () => true);
+      renderRequestedDiff({
+        path: paths[0],
+        getWorkspaceDiff: async ({ selection }) => {
+          if (selection.kind === "files")
+            return {
+              ...requestedFileList,
+              files: paths.map((path) => ({
+                path,
+                oldPath: null,
+                status: "added" as const,
+              })),
+            };
+          if (selection.kind === "file")
+            return {
+              ...requestedFilePreview,
+              patch: addedFilePatch(
+                selection.path,
+                "preview " + selection.path,
+              ),
+            };
+          if (oversized) throw diffTooLarge();
+          return {
+            ...requestedFilePreview,
+            kind: "patch",
+            contextLimited: false,
+            patch: paths
+              .map((path) => addedFilePatch(path, "full " + path))
+              .join(""),
+          };
+        },
+      });
+      const user = userEvent.setup();
+      await user.click(
+        await screen.findByRole("button", { name: "按文件查看" }),
+      );
+      await user.click(
+        await screen.findByRole("button", { name: new RegExp(last) }),
+      );
+      await screen.findByText("preview " + last);
+      scrollTo.mockClear();
+      oversized = false;
+      await user.click(screen.getByRole("button", { name: "返回变更视图" }));
+      await screen.findByText("full " + last);
+      if (count === 3)
+        await waitFor(() =>
+          expect(scrollTo).toHaveBeenCalledWith({
+            top: REQUESTED_FILE_OFFSET - DIFF_FILE_SCROLL_INSET_PX,
+            behavior: "auto",
+          }),
+        );
+    },
+  );
+
+  it.each(["unstaged", "staged"] as const)(
+    "keeps a resolved %s chat jump across expansion and restore, but allows a new jump",
+    async (targetScope) => {
+      let patch = MULTI_FILE_PATCH;
+      const client = createTestClient({
+        getWorkspaceStatus: async () => ({
+          entries:
+            patch === MULTI_FILE_PATCH
+              ? [
+                  {
+                    path: REQUESTED_FILE,
+                    isStaged: targetScope === "staged",
+                    isUntracked: false,
+                  },
+                ]
+              : [],
+        }),
+        getWorkspaceDiff: async ({ scope }) => ({
+          kind: "patch",
+          contextLimited: false,
+          baseCommitId: null,
+          headCommitId: "head",
+          patch: scope === targetScope ? patch : "",
+        }),
+      });
+      const user = userEvent.setup();
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <ContractsClientContext.Provider value={client}>
+            <PlatformProvider adapter={createStubPlatform()}>
+              <AppI18nProvider>
+                <WorkspaceReviewLayout
+                  context={{
+                    kind: "project",
+                    projectId: "p",
+                    workspaceId: "task-1",
+                  }}
+                >
+                  <ChatLink />
+                </WorkspaceReviewLayout>
+              </AppI18nProvider>
+            </PlatformProvider>
+          </ContractsClientContext.Provider>
+        </QueryClientProvider>,
+      );
+      const click = async (name: string) =>
+        user.click(await screen.findByRole("button", { name }));
+      await click("Jump");
+      await screen.findByText("# demo");
+      await click("宽屏展开变更面板");
+      await screen.findByText("# demo");
+      await click("还原变更面板");
+      await screen.findByText("# demo");
+      patch = addedFilePatch(FIRST_FILE, "# remaining");
+      await click("刷新变更");
+      await screen.findByText("# remaining");
+      await click("宽屏展开变更面板");
+      await click("还原变更面板");
+      await screen.findByText("# remaining");
+      await click("Jump");
+      await waitFor(() =>
+        expect(useReviewStore.getState().byContext["project:p"]?.panel).toBe(
+          "files",
+        ),
+      );
+    },
+  );
+
+  it("does not resolve a cached miss before the current refresh returns", async () => {
+    let finish!: (response: GetWorkspaceDiffResponse) => void;
+    const pending = new Promise<GetWorkspaceDiffResponse>((resolve) => {
+      finish = resolve;
+    });
+    const onFileNotFound = vi.fn();
+    let refresh = false;
+    const jump = renderRequestedDiff({
+      onFileNotFound,
+      getWorkspaceDiff: async () =>
+        refresh
+          ? pending
+          : { ...requestedFilePreview, kind: "patch", contextLimited: false },
+    });
+    await screen.findByText("# demo");
+    refresh = true;
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "刷新变更" }));
+    jump({ requestId: 2, path: LAST_FILE });
+    expect(onFileNotFound).not.toHaveBeenCalled();
+    await act(async () =>
+      finish({
+        ...requestedFilePreview,
+        kind: "patch",
+        contextLimited: false,
+        patch: MULTI_FILE_PATCH,
+      }),
+    );
+    await screen.findByText("# test");
+    expect(onFileNotFound).not.toHaveBeenCalled();
+  });
+
+  it.each(["project", "task"] as const)(
+    "keeps a restored %s review on its actual diff when the saved file is gone",
+    async (kind) => {
+      const workspaceId = "task-1";
+      const context = { kind, projectId: "p", taskId: "t", workspaceId };
+      const key = kind === "project" ? "project:p" : "task:t";
+      useReviewStore.getState().upsertContext(key, {
+        open: true,
+        panel: "changes",
+        files: { changes: { path: "old.ts" } },
+      });
+      const getWorkspaceDiff = vi.fn<
+        NonNullable<TestHandlers["getWorkspaceDiff"]>
+      >(async () => ({
+        kind: "patch",
+        contextLimited: false,
+        baseCommitId: kind === "task" ? "base" : null,
+        headCommitId: "head",
+        patch: MULTI_FILE_PATCH,
+      }));
+      const client = createTestClient({
+        getWorkspaceDiff,
+        getWorkspaceStatus: async () => ({ entries: [] }),
+      });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <ContractsClientContext.Provider value={client}>
+            <PlatformProvider adapter={createStubPlatform()}>
+              <AppI18nProvider>
+                <WorkspaceReviewLayout context={context}>
+                  <main>Chat</main>
+                </WorkspaceReviewLayout>
+              </AppI18nProvider>
+            </PlatformProvider>
+          </ContractsClientContext.Provider>
+        </QueryClientProvider>,
+      );
+      await screen.findByText("# demo");
+      expect(getWorkspaceDiff.mock.calls[0]?.[0]).toEqual({
+        workspaceId,
+        scope: kind === "project" ? "unstaged" : "branch",
+        selection: { kind: "patch" },
+      });
+      expect(useReviewStore.getState().byContext[key]?.panel).toBe("changes");
+    },
+  );
+
+  it.each(["patch", "files"])(
+    "stays in Changes after a resolved %s jump disappears on refresh",
+    async (mode) => {
+      let removed = false;
+      const onFileNotFound = vi.fn();
+      renderRequestedDiff({
+        onFileNotFound,
+        getWorkspaceDiff: async ({ selection }) => {
+          const path = removed ? FIRST_FILE : REQUESTED_FILE;
+          const patch = addedFilePatch(
+            path,
+            removed ? "# remaining" : "# demo",
+          );
+          if (selection.kind === "patch") {
+            if (mode === "files") throw diffTooLarge();
+            return {
+              ...requestedFilePreview,
+              kind: "patch",
+              contextLimited: false,
+              patch,
+            };
+          }
+          if (selection.kind === "files")
+            return {
+              ...requestedFileList,
+              files: [{ path, oldPath: null, status: "added" }],
+            };
+          return { ...requestedFilePreview, patch };
+        },
+      });
+      const user = userEvent.setup();
+      if (mode === "files")
+        await user.click(
+          await screen.findByRole("button", { name: "按文件查看" }),
+        );
+      await screen.findByText("# demo");
+      removed = true;
+      await user.click(screen.getByRole("button", { name: "刷新变更" }));
+      await screen.findByText("# remaining");
+      expect(onFileNotFound).not.toHaveBeenCalled();
+    },
+  );
+
   it("continues a pending chat request by file when a cached patch refresh exceeds the limit", async () => {
     let patchTooLarge = false;
     const onFileNotFound = vi.fn();
@@ -254,6 +698,7 @@ describe("TaskDiffView file requests", () => {
     patchTooLarge = true;
     await user.click(screen.getByRole("button", { name: "刷新变更" }));
     const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("文件数和增删行数可能已过期");
     requestFile({ path: REQUESTED_FILE, requestId: 2 });
     expect(alert).toHaveTextContent(
       `按文件查看后将继续定位 ${REQUESTED_FILE}。`,
@@ -408,6 +853,7 @@ describe("TaskDiffView file requests", () => {
     HTMLElement.prototype.getBoundingClientRect;
 
   afterEach(() => {
+    useReviewStore.setState({ byContext: {} });
     vi.restoreAllMocks();
     HTMLElement.prototype.getBoundingClientRect = nativeGetBoundingClientRect;
     Reflect.deleteProperty(HTMLElement.prototype, "scrollTo");
@@ -437,8 +883,7 @@ describe("TaskDiffView file requests", () => {
     ).not.toHaveAttribute("aria-current");
   });
 
-  it("scrolls the requested file section into view after the panel lays out", async () => {
-    let layoutReady = false;
+  function mockScrollLayout(path: string, ready: () => boolean) {
     const scrollTo = vi.fn();
 
     Object.defineProperty(HTMLElement.prototype, "scrollTo", {
@@ -458,15 +903,14 @@ describe("TaskDiffView file requests", () => {
       configurable: true,
       get() {
         if (!this.classList?.contains("ora-diff-scroll-region")) return 0;
-        return layoutReady ? DIFF_VIEWPORT_HEIGHT : 0;
+        return ready() ? DIFF_VIEWPORT_HEIGHT : 0;
       },
     });
     Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
       configurable: true,
       get() {
-        if (!layoutReady) return 0;
-        if (this.getAttribute?.("data-diff-path") === REQUESTED_FILE)
-          return 120;
+        if (!ready()) return 0;
+        if (this.getAttribute?.("data-diff-path") === path) return 120;
         if (this.classList?.contains("ora-diff-scroll-region"))
           return DIFF_VIEWPORT_HEIGHT;
         return 100;
@@ -475,8 +919,8 @@ describe("TaskDiffView file requests", () => {
     Object.defineProperty(HTMLElement.prototype, "offsetTop", {
       configurable: true,
       get() {
-        if (!layoutReady) return 0;
-        return this.getAttribute?.("data-diff-path") === REQUESTED_FILE
+        if (!ready()) return 0;
+        return this.getAttribute?.("data-diff-path") === path
           ? REQUESTED_FILE_OFFSET
           : 0;
       },
@@ -488,16 +932,21 @@ describe("TaskDiffView file requests", () => {
       },
     });
     HTMLElement.prototype.getBoundingClientRect = function () {
-      if (!layoutReady) return emptyRect();
+      if (!ready()) return emptyRect();
       if (this.classList.contains("ora-diff-scroll-region")) {
         return boxRect(0, 800, DIFF_VIEWPORT_HEIGHT);
       }
-      if (this.getAttribute("data-diff-path") === REQUESTED_FILE) {
+      if (this.getAttribute("data-diff-path") === path) {
         return boxRect(REQUESTED_FILE_OFFSET, 800, 120);
       }
       return nativeGetBoundingClientRect.call(this);
     };
+    return scrollTo;
+  }
 
+  it("scrolls the requested file section into view after the panel lays out", async () => {
+    let layoutReady = false;
+    const scrollTo = mockScrollLayout(REQUESTED_FILE, () => layoutReady);
     renderRequestedDiff();
 
     const requested = await screen.findByRole("button", {

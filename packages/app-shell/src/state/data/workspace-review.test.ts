@@ -11,7 +11,10 @@ import {
 } from "../../test/contracts-transport";
 import { diffKeys } from "./diff";
 import { workspaceStatusKeys } from "./workspace-status";
-import { refreshWorkspaceReview } from "./workspace-review";
+import {
+  pollWorkspaceReview,
+  refreshWorkspaceReview,
+} from "./workspace-review";
 
 const DIFF: GetWorkspaceDiffResponse = {
   kind: "patch" as const,
@@ -34,6 +37,29 @@ function deferred<T>() {
 }
 
 describe("refreshWorkspaceReview", () => {
+  it("samples only the running workspace's open review and shares slow reads", async () => {
+    const client = new QueryClient();
+    const pending = deferred<GetWorkspaceDiffResponse>();
+    const queryFn = vi.fn(() => pending.promise);
+    const observer = new QueryObserver(client, {
+      queryKey: diffKeys.workspaceDiff("A", "branch"),
+      queryFn,
+      initialData: DIFF,
+      staleTime: Infinity,
+    });
+    const close = observer.subscribe(() => undefined);
+    await pollWorkspaceReview(client, "B");
+    expect(queryFn).not.toHaveBeenCalled();
+    const first = pollWorkspaceReview(client, "A");
+    const second = pollWorkspaceReview(client, "A");
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    pending.resolve(DIFF);
+    await Promise.all([first, second]);
+    close();
+    await pollWorkspaceReview(client, "A");
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    client.clear();
+  });
   it.each(["success", "status failure"])(
     "waits for all active scopes with %s and isolates B",
     async (outcome) => {

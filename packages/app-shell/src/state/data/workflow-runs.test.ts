@@ -1165,11 +1165,22 @@ describe("buildDisplayRun", () => {
           error: null,
           output: null,
           payload:
-            '{"file_changes":[{"path":"src/a.ts","additions":1,"deletions":0},{"path":"src/new.ts","additions":1,"deletions":0}]}',
+            '{"file_changes":[null,{"path":"src/a.ts","additions":1,"deletions":0},{"path":"src/new.ts","additions":1,"deletions":0}]}',
         },
       ],
     };
     const display = buildDisplayRun(withFiles, GRAPH);
+    const missing = buildDisplayRun(
+      {
+        ...withFiles,
+        nodes: withFiles.nodes.map((node) => ({
+          ...node,
+          payload: '{"file_changes_status":"unavailable","file_changes":[]}',
+        })),
+      },
+      GRAPH,
+    );
+    expect(missing.nodeStates.explore.fileChangesStatus).toBe("unavailable");
     expect(display.nodeStates.explore.fileChanges).toEqual([
       { path: "src/a.ts", additions: 1, deletions: 0 },
       { path: "src/new.ts", additions: 1, deletions: 0 },

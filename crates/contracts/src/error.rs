@@ -402,6 +402,7 @@ pub enum PublicError {
     WorktreeNotFound(EmptyErrorParams),
     WorkspaceDiffBaselineUnavailable(EmptyErrorParams),
     WorkspaceDiffCommitMessageBlank(EmptyErrorParams),
+    WorkspaceUnstageConflict(EmptyErrorParams),
     WorkspaceDiffTooLarge(EmptyErrorParams),
     WorkspaceNotGitRepository(EmptyErrorParams),
     WorkspaceLocationUnsupported(EmptyErrorParams),
@@ -605,6 +606,7 @@ impl PublicError {
             Self::WorktreeNotFound(_) => "worktree_not_found",
             Self::WorkspaceDiffBaselineUnavailable(_) => "workspace_diff_baseline_unavailable",
             Self::WorkspaceDiffCommitMessageBlank(_) => "workspace_diff_commit_message_blank",
+            Self::WorkspaceUnstageConflict(_) => "workspace_unstage_conflict",
             Self::WorkspaceDiffTooLarge(_) => "workspace_diff_too_large",
             Self::WorkspaceNotGitRepository(_) => "workspace_not_git_repository",
             Self::WorkspaceLocationUnsupported(_) => "workspace_location_unsupported",
@@ -929,6 +931,7 @@ mod tests {
             PublicError::WorktreeNotFound(empty),
             PublicError::WorkspaceDiffBaselineUnavailable(empty),
             PublicError::WorkspaceDiffCommitMessageBlank(empty),
+            PublicError::WorkspaceUnstageConflict(empty),
             PublicError::WorkspaceDiffTooLarge(empty),
             PublicError::WorkspaceNotGitRepository(empty),
             PublicError::WorkspaceLocationUnsupported(empty),
@@ -1215,6 +1218,7 @@ mod tests {
                 | PublicError::WorktreeNotFound(_)
                 | PublicError::WorkspaceDiffBaselineUnavailable(_)
                 | PublicError::WorkspaceDiffCommitMessageBlank(_)
+                | PublicError::WorkspaceUnstageConflict(_)
                 | PublicError::WorkspaceDiffTooLarge(_)
                 | PublicError::WorkspaceNotGitRepository(_)
                 | PublicError::WorkspaceLocationUnsupported(_)
@@ -1356,7 +1360,7 @@ mod tests {
     #[test]
     fn public_error_codes_match_serde_tags_for_every_variant() {
         let samples = public_error_samples();
-        assert_eq!(samples.len(), 186);
+        assert_eq!(samples.len(), 187);
 
         for error in samples {
             let serialized = serde_json::to_value(&error).unwrap();

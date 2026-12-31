@@ -48,6 +48,10 @@ pub enum GitlancerError {
 /// Represents invalid repository and worktree states detected before execution.
 #[derive(Debug, Error)]
 pub enum DomainError {
+    /// A literal restore path would also reset an unselected index entry.
+    #[error("cannot unstage without changing another staged path: {0:?}")]
+    UnstageConflict(PathBuf),
+
     /// Returned when a path is expected to be a repository root but is not.
     #[error("path is not a repository root: {0:?}")]
     NotARepository(PathBuf),

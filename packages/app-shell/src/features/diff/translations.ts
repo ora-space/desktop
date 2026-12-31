@@ -6,7 +6,10 @@ export const diffTranslations = {
     "diff.returnToChanges": "返回变更视图",
     "diff.comparisonChanged": "Git 比较已更新",
     "diff.comparisonChangedDetail": "刷新变更清单后查看该文件。",
-    "diff.largeChanges": "请选择一个文件查看变更及附近的上下文。",
+    "diff.cachedPatch":
+      "当前显示的是上次加载的变更，文件数和增删行数可能已过期。",
+    "diff.largeChanges":
+      "共 {{count}} 个变更文件。选择文件查看变更及附近的上下文。",
     "diff.fileTooLarge": "该文件的 Diff 过大",
     "diff.fileTooLargeDetail":
       "无法预览 {{path}} 的 Diff。你可以继续查看其他文件的变更。",
@@ -57,6 +60,8 @@ export const diffTranslations = {
     "diff.nothingStaged": "没有已暂存的更改",
     "diff.stageFile": "暂存 {{name}}",
     "diff.unstageFile": "取消暂存 {{name}}",
+    "errors.workspace_unstage_conflict":
+      "无法单独取消暂存。这会影响同一路径下的其他已暂存文件。请先检查这些文件，暂存区未更改。",
     "diff.commitSucceeded": "已提交：{{summary}}",
     "diff.push": "推送",
     "diff.pushing": "推送中…",
@@ -103,7 +108,12 @@ export const diffTranslations = {
     "diff.comparisonChanged": "The Git comparison changed",
     "diff.comparisonChangedDetail":
       "Refresh the changed file list to review this file.",
-    "diff.largeChanges": "Select a file to see its changes and nearby context.",
+    "diff.cachedPatch":
+      "Showing the last loaded changes. File and line counts may be out of date.",
+    "diff.largeChanges_one":
+      "{{count}} changed file. Select it to see changes and nearby context.",
+    "diff.largeChanges_other":
+      "{{count}} changed files. Select a file to see changes and nearby context.",
     "diff.fileTooLarge": "This file's diff is too large",
     "diff.fileTooLargeDetail":
       "The diff for {{path}} exceeds the preview limit. Other changed files are still available.",
@@ -160,6 +170,8 @@ export const diffTranslations = {
     "diff.nothingStaged": "No staged changes",
     "diff.stageFile": "Stage {{name}}",
     "diff.unstageFile": "Unstage {{name}}",
+    "errors.workspace_unstage_conflict":
+      "Cannot unstage this change separately. Review the other staged files under the same path first. The index is unchanged.",
     "diff.commitSucceeded": "Committed: {{summary}}",
     "diff.push": "Push",
     "diff.pushing": "Pushing…",

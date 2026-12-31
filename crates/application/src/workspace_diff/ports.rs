@@ -247,11 +247,14 @@ pub struct WorkspaceStatusFile {
 /// Returns the structured per-file staging state of one workspace checkout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceStatusSnapshot {
+    pub workspace_prefix: Option<String>,
     pub entries: Vec<WorkspaceStatusFile>,
 }
 
 #[derive(Debug, Error)]
 pub enum WorkspaceGitWriterError {
+    #[error("unstaging would reset other staged paths")]
+    UnstageConflict,
     /// Indicates that a Git write could not be completed.
     #[error("workspace Git write failed")]
     OperationFailed(#[source] BoxRepositorySource),

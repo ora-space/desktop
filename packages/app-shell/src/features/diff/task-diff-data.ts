@@ -41,12 +41,39 @@ export function splitPatchSegments(patch: string): string[] {
 
 /** Parses a single-file patch segment (always exactly one `FileData`). */
 export function parseTaskDiffSegment(segment: string): FileData | undefined {
-  return parseTaskDiffPatch(segment)[0];
+  const file = parseDiff(segment)[0];
+  if (!file) return undefined;
+  if (file.hunks.length === 0) {
+    // Metadata-only patches lack ---/+++ headers. The parser splits the
+    // first line at spaces, even though Git repeats the whole unquoted
+    // path. Only trust equal halves; rename/copy records have their own paths.
+    const paths = segment.split("\n", 1)[0]!.slice("diff --git ".length);
+    const middle = (paths.length - 1) / 2;
+    if (
+      paths.startsWith("a/") &&
+      paths.startsWith(" b/", middle) &&
+      paths.slice(2, middle) === paths.slice(middle + 3)
+    ) {
+      file.oldPath = file.newPath = paths.slice(2, middle);
+    }
+    if (/^Binary files .* differ$/m.test(segment)) file.isBinary = true;
+    if (/^new file mode /m.test(segment)) file.type = "add";
+    if (/^deleted file mode /m.test(segment)) file.type = "delete";
+    return file;
+  }
+  // Git terminates unquoted names containing spaces with a tab in ---/+++
+  // headers. Literal tabs in Git paths are quoted. Never trim real spaces
+  // or rewrite hunk content that happens to look like a file header.
+  file.oldPath = file.oldPath.replace(/\t$/, "");
+  file.newPath = file.newPath.replace(/\t$/, "");
+  return file;
 }
 
 /** Treats an empty backend snapshot as no files instead of a synthetic blank diff entry. */
 export function parseTaskDiffPatch(patch: string): FileData[] {
-  return patch.trim().length === 0 ? [] : parseDiff(patch);
+  return splitPatchSegments(patch).flatMap(
+    (segment) => parseTaskDiffSegment(segment) ?? [],
+  );
 }
 
 /** Counts inserted and deleted lines across parsed patch files. */

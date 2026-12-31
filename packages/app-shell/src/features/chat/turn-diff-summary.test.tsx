@@ -6,6 +6,7 @@ import { AppI18nProvider } from "../../i18n/i18n";
 import { TaskChangesNavigationProvider } from "../diff/task-changes-navigation";
 import { collectTurnDiffFiles } from "./turn-diff-files";
 import { TurnDiffSummary } from "./turn-diff-summary";
+import { collectTurnArtifactPaths } from "./chat-link/artifact-index";
 
 /** Creates one completed file-edit tool without involving the ACP transport. */
 function editTool(
@@ -43,13 +44,126 @@ function turn(
     },
     items,
     status,
-    stopReason: null,
+    stopReason: status === "completed" ? "end_turn" : null,
     error: null,
     createdAt: 1,
   };
 }
 
 describe("turn diff summary", () => {
+  it("takes a path that differs from the project directory in case for a file of the project only on this computer", () => {
+    const inside = editTool("a", "/data/app/item.ts", "a", "b");
+    const other = editTool("b", "/data/App/item.ts", "c", "d");
+    const paths = (matchCase: boolean) =>
+      collectTurnDiffFiles(turn([inside, other]), "/data/app", matchCase).map(
+        ({ path }) => path,
+      );
+    // On this computer both name the same file, and its edits are merged.
+    expect(paths(false)).toEqual(["item.ts"]);
+    // On a server they are two files, and the second one is not in the project.
+    expect(paths(true)).toEqual(["item.ts", "/data/App/item.ts"]);
+  });
+
+  it("keeps statusless ACP diffs only on successful turns and merges path aliases", () => {
+    const first = editTool("a", "/repo/src/item.ts", "a", "b");
+    delete first.status;
+    const last = editTool("b", "./src/item.ts", "b", "c");
+    const failed = editTool("c", "failed", "", "no");
+    failed.status = "failed";
+    expect(collectTurnDiffFiles(turn([first, last, failed]), "/repo")).toEqual([
+      {
+        path: "src/item.ts",
+        oldText: "a",
+        newText: "c",
+        additions: 1,
+        deletions: 1,
+      },
+    ]);
+    expect(collectTurnDiffFiles(turn([first], "cancelled"))).toEqual([]);
+    expect(
+      collectTurnDiffFiles({ ...turn([first]), stopReason: "max_tokens" }),
+    ).toEqual([]);
+    expect(
+      collectTurnDiffFiles({ ...turn([first]), stopReason: null }),
+    ).toEqual([]);
+  });
+
+  it("does not advertise unconfirmed replacements as edits", () => {
+    const edit = editTool("a", "item.ts", "", "");
+    edit.content = [];
+    edit.rawInput = { old_string: "old", new_string: "new" };
+    for (const tool of [
+      { ...edit, status: "pending" as const },
+      { ...edit, settledByTurnEnd: true },
+    ]) {
+      const response = turn([tool]);
+      expect(collectTurnDiffFiles(response)).toEqual([]);
+      expect(collectTurnArtifactPaths(response).edited).toEqual([]);
+    }
+  });
+
+  it("does not compare a replacement fragment with an unrelated full snapshot", () => {
+    const edit = editTool("a", "item.ts", "", "");
+    edit.content = [];
+    edit.rawInput = { oldString: "gone\n", newString: "" };
+    const full = editTool("b", "item.ts", "keep\n", "keep\nnew\n");
+    expect(collectTurnDiffFiles(turn([edit, full]))).toMatchObject([
+      { additions: 1, deletions: 1 },
+    ]);
+  });
+
+  it("includes completed raw string replacements and preserves an empty replacement", () => {
+    const edit = editTool("a", "item.ts", "", "");
+    edit.content = [];
+    edit.rawInput = {
+      file_path: "item.ts",
+      old_string: "gone",
+      new_string: "",
+    };
+    expect(collectTurnDiffFiles(turn([edit]))).toEqual([
+      {
+        path: "item.ts",
+        oldText: "gone",
+        newText: "",
+        additions: 0,
+        deletions: 1,
+      },
+    ]);
+  });
+
+  it("counts distinct replacements in a single file without dropping earlier edits", () => {
+    const edits = ["one", "two"].map((oldString) => ({
+      ...editTool(oldString, "a.ts", "", ""),
+      content: [],
+      rawInput: { oldString, newString: "changed" },
+    }));
+    expect(collectTurnDiffFiles(turn(edits))).toMatchObject([
+      { path: "a.ts", additions: 2, deletions: 2 },
+    ]);
+  });
+
+  it("keeps all ACP files without inventing raw-only or failed changes", () => {
+    const edit = editTool("a", "src/a", "", "new");
+    edit.content.push({
+      type: "diff",
+      path: "src/b",
+      oldText: "removed",
+      newText: "",
+    });
+    edit.rawInput = { path: "extra", content: "ignored" };
+    const pending = editTool("b", "pending", "", "");
+    pending.content = [];
+    pending.rawInput = { content: "not confirmed" };
+    delete pending.status;
+    const failed = editTool("c", "failed", "", "failed");
+    failed.status = "failed";
+    expect(
+      collectTurnDiffFiles(turn([edit, pending, failed])).map(
+        (file) => file.path,
+      ),
+    ).toEqual(["src/a", "src/b"]);
+  });
+
   it("merges repeated edits and reports the final per-file line totals", () => {
     expect(
       collectTurnDiffFiles(

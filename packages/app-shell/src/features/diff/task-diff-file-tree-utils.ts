@@ -1,3 +1,7 @@
+import {
+  isAbsoluteWorkspacePath,
+  normalizeDiffPath,
+} from "../../lib/workspace-path";
 import type { FileData } from "react-diff-view";
 
 export type DiffFileTreeNode =
@@ -61,6 +65,46 @@ export function buildDiffFileTree(files: FileData[]): DiffFileTreeNode[] {
 /** Chooses the user-facing path for added, deleted, and renamed files. */
 export function diffFilePath(file: FileData): string {
   return file.type === "delete" ? file.oldPath : file.newPath;
+}
+
+/** Resolve once for selection and highlights. Absolute ACP paths may have
+ * an unknown checkout prefix. Prefer the longest matching Git path there,
+ * and never guess between equally good candidates. */
+export function requestedDiffFile<T extends { oldPath: string | null }>(
+  files: readonly T[],
+  request: string,
+  pathOf: (file: T) => string,
+): T | undefined {
+  const target = normalizeDiffPath(request);
+  const folded = target.toLowerCase();
+  const absolute = isAbsoluteWorkspacePath(request);
+  let best: T | undefined;
+  let bestScore = 0;
+  for (const file of files) {
+    const current = pathOf(file);
+    if (current === target && !absolute) return file;
+    for (const candidate of [current, file.oldPath]) {
+      if (!candidate || candidate === "/dev/null") continue;
+      const path = candidate.toLowerCase();
+      if (
+        absolute
+          ? !folded.endsWith("/" + path) && folded !== path
+          : folded !== path
+      )
+        continue;
+      const exactCase =
+        target === candidate || target.endsWith("/" + candidate);
+      const score =
+        path.length * 4 + Number(exactCase) * 2 + Number(candidate === current);
+      if (score > bestScore) {
+        bestScore = score;
+        best = file;
+      } else if (score === bestScore && file !== best) {
+        best = undefined;
+      }
+    }
+  }
+  return best;
 }
 
 /** Filters changed files case-insensitively against their complete display paths. */
