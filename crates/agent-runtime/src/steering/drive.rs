@@ -139,6 +139,7 @@ impl Driver {
         &mut self,
         response: SessionResponse,
         actor: &mut RuntimeActor<H>,
+        followers: &mut crate::session_followers::SessionFollowers,
     ) -> bool {
         let Some((job, p)) = self.pending.take() else {
             return false;
@@ -153,12 +154,21 @@ impl Driver {
                     input.message_id
                 ]);
                 let id = MessageId::new(format!("ora.steer.v1/{marker}"));
-                let (result, seq) = actor.recorder.record_identified_prompt(
-                    &[ContentBlock::Text(TextContent::new(input.text))],
-                    id,
-                );
+                let block = ContentBlock::Text(TextContent::new(input.text));
+                let (result, seq) = actor
+                    .recorder
+                    .record_identified_prompt(std::slice::from_ref(&block), id.clone());
                 actor.settle_record(result);
-                if seq.is_some() {
+                if let Some(seq) = seq {
+                    use agent_client_protocol_schema::v1::{ContentChunk, SessionUpdate};
+                    let mut chunk = ContentChunk::new(block);
+                    chunk.message_id = Some(id);
+                    followers.send_event(ora_contracts::LoadSessionEvent::SessionUpdate {
+                        update: SessionUpdate::UserMessageChunk(chunk),
+                        recorded_at: None,
+                        tool_timing: None,
+                        seq: Some(seq),
+                    });
                     Outcome::Injected
                 } else {
                     self.disabled = true;

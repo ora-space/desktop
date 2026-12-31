@@ -31,6 +31,15 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             self.observe_session_update(&update.update);
                             continue;
                         }
+                        // A permission after the prompt terminal has no active owner.
+                        Some(event @ SessionEvent::Permission(_)) => {
+                            tokio::select! {
+                                biased;
+                                _ = driver.wait() => driver.abort(),
+                                () = crate::events::settle_idle_event(&channel.connection.client, event) => {}
+                            }
+                            continue;
+                        }
                         Some(event) => Some(ActiveInput::Event(event)),
                         None => { driver.abort(); continue; }
                     },

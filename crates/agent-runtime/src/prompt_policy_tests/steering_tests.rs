@@ -247,6 +247,14 @@ fn unexpected_new_turn_cannot_rewrite_a_held_end_turn() {
         let initial = f.next_frame().await;
         let (frame, result) = steer(&mut f).await;
         respond(&f, &initial, json!({"stopReason":"end_turn"}));
+        f.agent
+            .send(AgentInput::Permission {
+                session_id: "guide".into(),
+                tool_call: json!({"toolCallId":"late"}),
+            })
+            .unwrap();
+        let denied = f.next_frame().await;
+        assert_eq!(denied["result"]["outcome"]["outcome"], "cancelled");
         respond(&f, &frame, json!({"outcome":"startedNewTurn"}));
         assert_eq!(
             result.await.unwrap().outcome,
@@ -407,6 +415,53 @@ fn unknown_steering_rebuilds_and_restores_the_confirmed_model_before_prompting()
         assert_eq!(sent["params"]["sessionId"], "fresh");
         respond(&f, &sent, json!({"stopReason":"end_turn"}));
         assert_eq!(completion(&mut owner).await, StopReason::EndTurn);
+        f.shutdown().await;
+    });
+}
+
+#[test]
+fn attached_follower_receives_durable_guidance_before_turn_end() {
+    run_case(async {
+        let mut f = Fixture::new().await;
+        attached(&f);
+        let mut stream = opened(f.manager.prompt_session(prompt("guide")).await.unwrap()).await;
+        let initial = f.next_frame().await;
+        let (frame, result) = steer(&mut f).await;
+        let mut follower = f
+            .manager
+            .load_session(ora_contracts::LoadSessionRequest {
+                session_id: "guide".into(),
+            })
+            .await
+            .unwrap();
+        while !matches!(
+            follower.recv().await.unwrap().unwrap(),
+            ora_contracts::LoadSessionEvent::TurnStarted { .. }
+        ) {}
+        respond(&f, &frame, json!({"outcome":"injected"}));
+        assert_eq!(
+            result.await.unwrap().outcome,
+            Some(SteeringOutcome::Injected)
+        );
+        respond(&f, &initial, json!({"stopReason":"end_turn"}));
+        let ora_contracts::LoadSessionEvent::SessionUpdate {
+            update: SessionUpdate::UserMessageChunk(chunk),
+            seq: Some(_),
+            ..
+        } = follower.recv().await.unwrap().unwrap()
+        else {
+            panic!("missing identified guidance")
+        };
+        assert!(chunk.message_id.unwrap().0.starts_with("ora.steer.v1/"));
+        assert_eq!(
+            chunk.content,
+            ContentBlock::Text(TextContent::new("change"))
+        );
+        assert!(matches!(
+            follower.recv().await.unwrap().unwrap(),
+            ora_contracts::LoadSessionEvent::TurnEnded { .. }
+        ));
+        assert_eq!(completion(&mut stream).await, StopReason::EndTurn);
         f.shutdown().await;
     });
 }
