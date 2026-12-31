@@ -52,7 +52,14 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         };
         let client = channel.connection.client.clone();
         let Some(mut channel) = self
-            .publish_pending_prompt_updates(channel, &mut followers, &events, &end_report, &attempt)
+            .publish_pending_prompt_updates(
+                channel,
+                &mut followers,
+                &events,
+                &end_report,
+                &attempt,
+                record_prompt.managed_model.is_some(),
+            )
             .await
         else {
             return;

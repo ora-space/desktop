@@ -1,7 +1,10 @@
 import { TextLimit } from "./attachment-content";
 import { PdfLimit } from "./pdf-pages";
 import { useComposerInputStore } from "../../state/stores/composer-input-store";
-import { useDraftSessionsStore } from "../../state/stores/draft-sessions-store";
+import {
+  activeModelReviewSession,
+  useDraftSessionsStore,
+} from "../../state/stores/draft-sessions-store";
 import {
   type Attachment,
   type Extracted,
@@ -21,7 +24,7 @@ export function setDocuments(key: string, documents: Attachment[]) {
   const drafts = useDraftSessionsStore.getState();
   const draftId = key.startsWith("draft:")
     ? key.slice("draft:".length)
-    : drafts.drafts.find((d) => d.modelReviewSessionId === key)?.id;
+    : drafts.drafts.find((d) => activeModelReviewSession(d) === key)?.id;
   if (draftId) {
     drafts.updateContent(draftId, {
       retainedDocuments: documents.length > 0,

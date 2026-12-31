@@ -98,6 +98,15 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         if !attaching || !self.session_mcp.preserve_provider_identity() {
             self.ensure_current_mcp().await?;
         }
+        // Drain a named managed choice before publishing setup, so the picker and
+        // the first-send check both see any configuration queued during attachment.
+        if self.managed_version.is_some()
+            && model.is_some()
+            && let Some(mut channel) = self.channel.take()
+        {
+            super::events::drain_idle_events(self, &mut channel).await;
+            self.channel = Some(channel);
+        }
         // A retained channel may outlive admission on its supervisor. Refuse a new operation
         // once that owner begins retirement, even before its loss notification is delivered.
         let channel = self

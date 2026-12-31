@@ -1,4 +1,4 @@
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 import { invalidateScopedFileQueries, resolveFilesScope } from "./files";
 import { fileKeys } from "./files";
@@ -20,6 +20,63 @@ describe("resolveFilesScope", () => {
 });
 
 describe("file query invalidation", () => {
+  it("retires only affected first reads and ignores late responses from before a rename", async () => {
+    const client = new QueryClient();
+    const keys = [
+      fileKeys.workspaceFile("task", "old.cpp"),
+      fileKeys.workspaceFile("task", "new.cpp"),
+      fileKeys.workspaceFile("task", "other.cpp"),
+      fileKeys.workspaceFile("neighbor", "new.cpp"),
+      fileKeys.projectFile("task", "new.cpp"),
+    ];
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const requests = keys.map((): AbortSignal[] => []);
+    const unsubscribe = keys.map((queryKey, index) => {
+      const signals = requests[index]!;
+      return new QueryObserver(client, {
+        queryKey,
+        queryFn: async ({ signal }) => {
+          signals.push(signal);
+          if (signals.length > 1) return "current";
+          await pending;
+          return "original";
+        },
+      }).subscribe(() => {});
+    });
+    try {
+      const refresh = invalidateScopedFileQueries(
+        client,
+        resolveFilesScope("project", "task"),
+        [
+          { kind: "renamed", from: "old.cpp", path: "new.cpp" },
+          { kind: "modified", path: "new.cpp" },
+        ],
+      );
+      finish();
+      await refresh;
+      expect(requests.map((signals) => signals.map((s) => s.aborted))).toEqual([
+        [true, false],
+        [true, false],
+        [false],
+        [false],
+        [false],
+      ]);
+      expect(keys.map((key) => client.getQueryData(key))).toEqual([
+        "current",
+        "current",
+        "original",
+        "original",
+        "original",
+      ]);
+    } finally {
+      unsubscribe.forEach((stop) => stop());
+      client.clear();
+    }
+  });
+
   it("invalidates both rename paths and searches, but no unrelated scope or directory", async () => {
     const client = new QueryClient();
     const keys = {

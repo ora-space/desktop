@@ -125,6 +125,51 @@ function addUnknownPath(
   if (!edited.has(key) && !referenced.has(key)) unknown.set(key, path);
 }
 
+// The chat store replaces tool objects on updates. A weak key allows reopening
+// the same transcript without retaining discarded sessions or sharing by id.
+const outputs = new WeakMap<
+  ChatToolCall,
+  ReturnType<typeof collectToolOutputArtifacts>
+>();
+
+/** Publish only a completed parse for the immutable tool that produced it. */
+export function rememberToolArtifacts(
+  tool: ChatToolCall,
+  result: ReturnType<typeof collectToolOutputArtifacts>,
+) {
+  outputs.set(tool, result);
+}
+
+export function toolArtifacts(tool: ChatToolCall) {
+  let result = outputs.get(tool);
+  if (!result) {
+    result = collectToolOutputArtifacts(tool);
+    outputs.set(tool, result);
+  }
+  return result;
+}
+
+export function needsToolArtifacts(tool: ChatToolCall) {
+  return !outputs.has(tool);
+}
+
+export function pendingToolOutputs(turns: ChatTurn[]): ChatToolCall[] {
+  const pending: ChatToolCall[] = [];
+  for (const turn of turns) {
+    for (const item of turn.items) {
+      if (
+        item.kind === "toolCall" &&
+        item.status !== "failed" &&
+        item.status !== "cancelled" &&
+        !outputs.has(item) &&
+        (item.content.length > 0 || item.rawOutput !== undefined)
+      )
+        pending.push(item);
+    }
+  }
+  return pending;
+}
+
 /** Collects edited and referenced paths for one turn without reading diff text. */
 export function collectTurnArtifactPaths(turn: ChatTurn): {
   edited: string[];
@@ -185,7 +230,7 @@ export function collectTurnArtifactPaths(turn: ChatTurn): {
         addUnknownPath(fallback, edited, referenced, unknown);
       }
     }
-    const outputArtifacts = collectToolOutputArtifacts(item);
+    const outputArtifacts = toolArtifacts(item);
     for (const outputPath of outputArtifacts.files) {
       const path = storedArtifactPath(outputPath);
       const key = path.toLowerCase();
@@ -261,6 +306,17 @@ export function collectCumulativeArtifactIndices(
       continue;
     }
 
+    // A first turn without directory/unknown conflicts is already deduplicated.
+    // Reuse its immutable arrays, hydrating maps only if a later turn needs them.
+    if (!previousEntry && !entry.directories && !entry.unknown) {
+      entry.cumulative = { edited: entry.edited, referenced: entry.referenced };
+      entry.cumulativeParent = null;
+      indices.push(entry.cumulative);
+      previousEntry = entry;
+      mapsHydrated = false;
+      continue;
+    }
+
     if (!mapsHydrated) {
       edited.clear();
       referenced.clear();
@@ -309,14 +365,9 @@ export function collectCumulativeArtifactIndices(
       }
     }
 
-    const currentReferenced = new Map(referenced);
-    for (const key of edited.keys()) {
-      currentReferenced.delete(key);
-    }
-
     const cumulative: SessionArtifactIndex = {
       edited: [...edited.values()],
-      referenced: [...currentReferenced.values()],
+      referenced: [...referenced.values()],
       ...(directories.size === 0
         ? {}
         : { directories: [...directories.values()] }),

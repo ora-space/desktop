@@ -83,7 +83,10 @@ import {
   useComposerInputStore,
 } from "../../state/stores/composer-input-store";
 import { conversationKeyFor } from "../../state/stores/conversation-key";
-import { useDraftSessionsStore } from "../../state/stores/draft-sessions-store";
+import {
+  activeModelReviewSession,
+  useDraftSessionsStore,
+} from "../../state/stores/draft-sessions-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
 import {
   DraftSendAbandonedError,
@@ -245,8 +248,9 @@ export function Composer({
   const reviewDraftId = useDraftSessionsStore((state) =>
     selectedSessionId === null
       ? undefined
-      : state.drafts.find((d) => d.modelReviewSessionId === selectedSessionId)
-          ?.id,
+      : state.drafts.find(
+          (d) => activeModelReviewSession(d) === selectedSessionId,
+        )?.id,
   );
   const contentDraftId = draftId ?? reviewDraftId;
   // The composer park is cleared on submit. A crash before acceptance still
@@ -1739,6 +1743,7 @@ export function Composer({
           >
             {(allowDocuments || showModelSelector) && (
               <ModelSelector
+                managed={managed}
                 hidden={!showModelSelector}
                 onVisionTarget={allowDocuments ? setVisionTarget : undefined}
                 disabled={modelSelectorDisabled}

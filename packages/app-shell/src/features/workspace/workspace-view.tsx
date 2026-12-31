@@ -1,10 +1,15 @@
-import { findModelOption, selectableValues } from "@ora/chat";
+import { selectableValues } from "@ora/chat";
 import {
+  managedModelOption,
   managedChatKey,
   useManagedPermissions,
 } from "../../state/hooks/use-managed-chats";
 import { useManagedSelection } from "../../state/hooks/use-managed-selection";
-import { persistManagedIntent } from "../../state/stores/draft-sessions-store";
+import { useAgentDiscovery } from "../../state/hooks/use-agent-discovery";
+import {
+  activeModelReviewSession,
+  persistManagedIntent,
+} from "../../state/stores/draft-sessions-store";
 import { ManagedPendingButton } from "./managed-chat-tree";
 import { ManagedDirectory } from "./managed-directory";
 import { rememberVersion, entryId, unfinished } from "../chat/entry-versions";
@@ -304,7 +309,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
   const modelReview = useDraftSessionsStore((s) =>
     s.drafts.find(
       (d) =>
-        d.modelReviewSessionId &&
+        activeModelReviewSession(d) &&
         (d.modelReviewSessionId === selection.sessionId ||
           d.id === selection.draftId),
     ),
@@ -314,27 +319,44 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       ? s.models[pendingModelKey(selection, targetAgentCli)]
       : undefined,
   );
-  const modelConfirmed = useStore(chatStore, (s) => {
-    if (!modelReview) return true;
-    if (
-      !pickedModel ||
-      !session ||
-      session.agentRef !== targetAgentCli ||
-      original?.delivery !== "created" ||
-      original.intentId !== modelReview.id
-    )
-      return false;
-    const live = s.conversations[session.id];
-    if (!live || live.isLoading) return false;
-    // A stopped provider is configured at attach by the explicit pending model.
-    if (live.providerLost || (live.isLoaded && !live.configOptions.length))
-      return true;
-    const option = findModelOption(live.configOptions);
-    return (
-      option?.currentValue === pickedModel &&
-      selectableValues(option).some((v) => v.value === pickedModel)
-    );
-  });
+  const review = useStore(chatStore, (s) =>
+    modelReview &&
+    session &&
+    session.agentRef === targetAgentCli &&
+    original?.delivery === "created" &&
+    original.intentId === modelReview.id
+      ? s.conversations[session.id]
+      : undefined,
+  );
+  const ready =
+    review?.isLoaded && !review.isLoading && review.errorSource !== "load";
+  const detached =
+    ready &&
+    (review.providerLost ||
+      (session?.status === "stopped" && !review.configOptions.length));
+  const catalog = useAgentDiscovery(
+    detached ? targetAgentCli : null,
+    detached ? (session?.workspaceId ?? null) : null,
+  );
+  const option = ready ? managedModelOption(review.configOptions) : null;
+  const choices = option ? selectableValues(option) : [];
+  // A pending or failed load/discovery is not evidence of an empty catalog.
+  const defaultAvailable =
+    ready &&
+    (detached
+      ? catalog.isSuccess && !catalog.isFetching && catalog.models.length === 0
+      : choices.length === 0);
+  const [defaultFor, setDefaultFor] = useState<string | null>(null);
+  const defaultConfirmed = defaultAvailable && defaultFor === modelReview?.id;
+  const modelConfirmed =
+    !modelReview ||
+    defaultConfirmed ||
+    (ready &&
+      pickedModel &&
+      (detached
+        ? catalog.isSuccess && catalog.models.some((m) => m.id === pickedModel)
+        : option?.currentValue === pickedModel &&
+          choices.some((v) => v.value === pickedModel)));
   const contentDraftId = selection.draftId ?? modelReview?.id;
   const missingImages = useDraftSessionsStore((s) =>
     s.drafts.some(
@@ -600,7 +622,11 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
     if (session) {
       const { prepare, boundModelKey, boundModel } = prepareBoundSend(session);
       // Role expansion may have yielded since the composer checked the gate.
-      if (modelReview && (!boundModel || boundModel !== pickedModel))
+      if (
+        modelReview &&
+        !defaultConfirmed &&
+        (!boundModel || boundModel !== pickedModel)
+      )
         throw new Error(t("managed.model"));
       let firstAccepted = false;
       try {
@@ -619,7 +645,9 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
           agentText,
           images,
           selectedSkills,
-          ...(boundModel === undefined ? {} : { model: boundModel }),
+          ...(defaultConfirmed || boundModel === undefined
+            ? {}
+            : { model: boundModel }),
           prepare,
         });
         // Cleared only after the send returns: a prompt that never reached the agent leaves the
@@ -642,6 +670,21 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
             projectId: null,
             taskId: null,
           });
+        if (
+          original?.delivery === "created" &&
+          !firstAccepted &&
+          error instanceof RemoteContractError &&
+          error.code === "agent_model_discovery_failed"
+        ) {
+          // The stream already supplied the new options. Keep the original
+          // intent unclaimed and require fresh consent on this binding.
+          if (boundModelKey)
+            usePendingAgentStore.getState().clearPendingModel(boundModelKey);
+          setDefaultFor(null);
+          useDraftSessionsStore
+            .getState()
+            .requireModelChoice(original.intentId, session.id);
+        }
         throw error;
       } finally {
         // Connection failures can stop the provider process, so refresh the persisted
@@ -678,6 +721,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
     });
     let started: Awaited<ReturnType<typeof client.session.start>>;
     let modelUnconfirmed = false;
+    let requestedModel: string | undefined;
     const draftIdAtSend = selection.draftId;
     // Hide × for the whole handshake and persistence operation.
     if (draftIdAtSend !== null) {
@@ -756,6 +800,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         useAgentModelPreferenceStore.getState().models[targetAgentCli] ??
         null;
       if (managedDraft && draftIdAtSend !== null) {
+        requestedModel = model ?? undefined;
         if (!persistManagedIntent(draftIdAtSend))
           throw new Error(t("managed.saveFailed"));
         started = await client.session.startManaged({
@@ -763,16 +808,19 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
           agentRef: targetAgentCli,
           model,
         });
-        const actual = findModelOption(started.configOptions);
+        const actual = managedModelOption(started.configOptions);
         modelUnconfirmed =
           model !== null &&
           (!actual ||
             actual.currentValue !== model ||
             !selectableValues(actual).some((v) => v.value === model));
-        if (modelUnconfirmed) {
+        // Persist the review target before delivery. A restart loses the
+        // in-memory pick, so the user must confirm against the real session.
+        if (model !== null)
           useDraftSessionsStore
             .getState()
             .requireModelChoice(draftIdAtSend, started.session.id);
+        if (modelUnconfirmed) {
           usePendingAgentStore
             .getState()
             .clearPendingModel(
@@ -870,6 +918,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
     const projectId = project?.id ?? null;
     const taskId = selection.taskId;
     let accepted = false;
+    let retryModel: string | undefined;
     try {
       queryClient.setQueryData<Session[]>(sessionKeys.sessions, (current) =>
         upsertById(current, started.session),
@@ -908,6 +957,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         managedIntentId: managedDraft
           ? (draftIdAtSend ?? undefined)
           : undefined,
+        model: requestedModel,
         text: displayText,
         agentText,
         images,
@@ -954,6 +1004,16 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       setPendingSend(null);
       await sent;
     } catch (error) {
+      if (managedDraft && draftId && !accepted && !modelUnconfirmed) {
+        if (
+          error instanceof RemoteContractError &&
+          error.code === "agent_model_discovery_failed"
+        )
+          useDraftSessionsStore
+            .getState()
+            .requireModelChoice(draftId, sessionId);
+        else retryModel = requestedModel;
+      }
       // The composer puts the message back on this session, wherever the user is by now.
       const refused = isPromptRefusal(error, accepted);
       noteFailedSendSession(
@@ -985,13 +1045,25 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       endDraftSend();
       if (managedDraft) {
         const fresh = await managed.refetch();
-        if (
-          draftId &&
-          fresh.data?.chats.some(
-            (c) => c.intentId === draftId && c.delivery === "accepted",
-          )
-        )
+        const chat = fresh.data?.chats.find((c) => c.intentId === draftId);
+        if (draftId && chat?.delivery === "accepted")
           useDraftSessionsStore.getState().remove(draftId);
+        // Never carry a first-send choice into an acknowledged conversation.
+        if (
+          fresh.isSuccess &&
+          chat?.delivery === "created" &&
+          chat.sessionId === sessionId &&
+          retryModel !== undefined
+        )
+          usePendingAgentStore
+            .getState()
+            .setPendingModel(
+              pendingModelKey(
+                { ...selection, sessionId },
+                started.session.agentRef,
+              ),
+              retryModel,
+            );
       }
       await Promise.all([
         sessionsQuery.refetch(),
@@ -1044,7 +1116,10 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
           ? original.intentId
           : null;
       if (intentId) {
-        const fresh = await managed.refetch();
+        // A failed read retains stale "created" data. Retry only the status
+        // lookup before restoring potentially delivered text to the composer.
+        const status = await managed.refetch();
+        const fresh = status.isError ? await managed.refetch() : status;
         const delivery = fresh.data?.chats.find(
           (chat) => chat.intentId === intentId,
         )?.delivery;
@@ -1674,6 +1749,23 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
             className="flex flex-wrap items-center gap-2 px-4 text-sm"
           >
             {sendBlock}
+            {defaultAvailable && !modelConfirmed && modelReview && session && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  usePendingAgentStore
+                    .getState()
+                    .clearPendingModel(
+                      pendingModelKey(selection, session.agentRef),
+                    );
+                  setDefaultFor(modelReview.id);
+                }}
+              >
+                {t("managed.useDefault")}
+              </Button>
+            )}
             {needsReview && session && (
               <Button
                 type="button"

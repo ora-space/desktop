@@ -13,10 +13,14 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         events: &mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
         end_report: &PromptEndReport,
         attempt: &PromptAttempt,
+        named_model: bool,
     ) -> Option<SessionChannel> {
         // Catch events that arrived after the previous operation ended but before this command
         // was accepted. Setup updates in `pending_updates` are intentional and stay separate.
-        drain_idle_events(self, &mut channel).await;
+        // Named managed first sends drained before publishing and checking setup.
+        if self.managed_version.is_none() || !named_model {
+            drain_idle_events(self, &mut channel).await;
+        }
         if let Ok(control) = channel.controls.try_recv() {
             match control {
                 SessionControl::QueueOverflow => {
@@ -123,6 +127,20 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         end_report: PromptEndReport,
         events: mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
     ) {
+        // Setup has already published the attached provider's real choices. Leave the
+        // replacement pending for reselection, without starting or recording a turn.
+        if self.managed_version.is_some()
+            && let Some(model) = record_prompt.managed_model.as_deref()
+            && !crate::model_config::confirms_model(&self.reported_config_options, model)
+        {
+            self.record_cleanup(operation_id, Ok(()));
+            end_report.record(PromptEndCause::Unknown);
+            let error = crate::support::agent_model_discovery_failed(std::io::Error::other(
+                "attached managed session did not confirm the requested model",
+            ));
+            let _ = end_report.send_terminal(&events, Err(error));
+            return;
+        }
         let turn_id = uuid::Uuid::new_v4().to_string();
         self.branch_handoff_in_turn = false;
         if events

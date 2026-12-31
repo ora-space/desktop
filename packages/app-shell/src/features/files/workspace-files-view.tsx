@@ -433,7 +433,15 @@ export function WorkspaceFilesView({
     [fileFilterQuery.data],
   );
 
-  const openSearchResult = (result: WorkspaceSearchResult) => {
+  const openFile = (result: WorkspaceSearchResult) => {
+    // Selecting the same failed path leaves the query key unchanged.
+    if (
+      result.path === selectedPath &&
+      fileQuery.isError &&
+      !fileQuery.isFetching
+    ) {
+      void fileQuery.refetch();
+    }
     setPendingArtifact(null);
     setArtifactResolutionMessage(null);
     setSelectedDirectory(null);
@@ -691,7 +699,7 @@ export function WorkspaceFilesView({
                       loading={fileFilterQuery.isFetching}
                       error={fileFilterQuery.error}
                       selectedPath={selectedPath}
-                      onSelect={openSearchResult}
+                      onSelect={openFile}
                     />
                   ) : (
                     <div className="flex min-h-full flex-col">
@@ -735,13 +743,9 @@ export function WorkspaceFilesView({
                             setSelectedDirectory(path);
                             toggleDirectory(path);
                           }}
-                          onSelectFile={(path) => {
-                            setPendingArtifact(null);
-                            setArtifactResolutionMessage(null);
-                            setSelectedDirectory(null);
-                            setSelectedPath(path);
-                            setSelectedTarget(null);
-                          }}
+                          onSelectFile={(path) =>
+                            openFile({ kind: "file", path })
+                          }
                         />
                         <FileTreeRootMenu>
                           <div className="min-h-8 flex-1" />
@@ -755,7 +759,7 @@ export function WorkspaceFilesView({
                     loading={searchQuery.isFetching}
                     error={searchQuery.error}
                     selectedPath={selectedPath}
-                    onSelect={openSearchResult}
+                    onSelect={openFile}
                   />
                 )}
               </div>
