@@ -3,10 +3,31 @@
 use super::follow::{OwnerDeliveryError, send_owner_update};
 use super::*;
 use crate::host_tools::HostNews;
-use crate::skill_catalog::{SkillCatalogInjection, insert_catalog_block};
+use crate::skill_catalog::insert_catalog_block;
 use agent_client_protocol_schema::v1::{ContentChunk, MessageId, TextContent};
 
 impl<H: AgentRuntimeHost> RuntimeActor<H> {
+    /// Asks what Ora has to tell along with this message and puts it in.
+    ///
+    /// The news comes back as well, for the conversation to show. `None` means there is nothing
+    /// to send: the author wrote no words and Ora has no news.
+    pub(super) async fn compose_message(
+        &mut self,
+        blocks: Vec<ContentBlock>,
+        prefix_len: usize,
+        wordless: bool,
+    ) -> Option<(skills::Prepared, Option<HostNews>)> {
+        // Asked before the news: a new context has to hear again what an earlier one knew.
+        let introduction = self.host_tools.introduction(&self.session.id).await;
+        let news = self.host_tools.news(&self.session.id).await;
+        if wordless && news.is_none() {
+            return None;
+        }
+        let text = news.as_ref().map(|news| news.text.clone());
+        let composed = self.complete_message(blocks, prefix_len, introduction, text);
+        Some((composed, news))
+    }
+
     /// Adds what the agent has to know, in the order introduction, Skills, news.
     ///
     /// It goes before the message, except in one that carries the introduction. There the words of
@@ -16,17 +37,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
     /// The Skill catalog in it counts as announced only once the message was sent. It is `None`
     /// if the catalog could not be read. The names of the Skills come last, for a branch that
     /// still has to find its title in this message.
-    pub(super) fn complete_message(
+    fn complete_message(
         &self,
         blocks: Vec<ContentBlock>,
         prefix_len: usize,
         introduction: Option<String>,
         news: Option<String>,
-    ) -> (
-        Vec<ContentBlock>,
-        Option<Option<SkillCatalogInjection>>,
-        Vec<String>,
-    ) {
+    ) -> skills::Prepared {
         let end = blocks.len();
         let add = |mut blocks: Vec<ContentBlock>, text: String| {
             if introduction.is_some() {
@@ -40,49 +57,20 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             Some(text) => add(blocks, text),
             None => blocks,
         };
-        let mut title_skills = Vec::new();
-        let (blocks, catalog_commit) = match self
-            .skill_catalog
-            .skill_catalog(&self.session.workspace_id)
-        {
-            Ok(current_skills) => {
-                if self.session.lineage.is_some() && self.session.edit_accepted != Some(true) {
-                    title_skills = current_skills
-                        .entries
-                        .iter()
-                        .map(|skill| skill.name.clone())
-                        .collect();
-                }
-                let skill_injection = crate::skill_catalog::prepare_skill_catalog_injection(
-                    self.announced_skills.as_ref(),
-                    &current_skills,
-                );
-                let blocks = crate::skill_catalog::quote_handoff_skill_mentions(
-                    blocks,
-                    &current_skills.entries,
-                    prefix_len,
-                );
-                let blocks = match &skill_injection {
-                    Some(injection) => add(blocks, injection.block_text.clone()),
-                    None => blocks,
-                };
-                (blocks, Some(skill_injection))
-            }
-            Err(error) => {
-                ora_warn!(
-                    session_id = %self.session.id,
-                    workspace_id = %self.session.workspace_id,
-                    error = %error,
-                    "failed to read skill catalog for prompt; skipping catalog injection for this turn",
-                );
-                (blocks, None)
-            }
-        };
+        let skills::Prepared {
+            blocks,
+            title_skills,
+            catalog_commit,
+        } = self.prepare_prompt_skills(blocks, prefix_len, add);
         let blocks = match introduction.clone() {
             Some(text) => add(blocks, text),
             None => blocks,
         };
-        (blocks, catalog_commit, title_skills)
+        skills::Prepared {
+            blocks,
+            title_skills,
+            catalog_commit,
+        }
     }
 
     /// Shows the news in the conversation, where the views have only the message so far. The

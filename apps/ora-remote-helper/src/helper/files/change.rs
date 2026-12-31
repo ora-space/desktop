@@ -25,6 +25,8 @@ pub struct Change<'a> {
     path: &'a RemotePath,
     project: &'a RemotePath,
     expected: Expected<'a>,
+    /// Real path of the file that is meant.
+    expected_path: Option<&'a RemotePath>,
     content: Content<'a>,
 }
 
@@ -48,6 +50,7 @@ impl<'a> From<&'a EditFile> for Change<'a> {
             path: &request.path,
             project: &request.project,
             expected: Expected::Digest(&request.expected),
+            expected_path: request.expected_path.as_ref(),
             content: Content::Edit {
                 old: &request.old_text,
                 new: &request.new_text,
@@ -65,6 +68,7 @@ impl<'a> From<&'a WriteFile> for Change<'a> {
                 ExpectedContent::Absent => Expected::Absent,
                 ExpectedContent::Digest(digest) => Expected::Digest(digest),
             },
+            expected_path: request.expected_path.as_ref(),
             content: Content::Whole(&request.content),
         }
     }
@@ -135,6 +139,8 @@ impl Change<'_> {
 
 /// A change that only needs to be put in place. Dropping it removes its temporary file.
 pub struct Staged {
+    /// The path as it was given, which must still lead to the target.
+    path: RemotePath,
     target: Target,
     file: StagedFile,
     /// What the file must still hold; `None` when it must not exist.
@@ -146,6 +152,11 @@ impl Staged {
     /// Checks the change against the file and writes the new content next to it.
     pub fn prepare(record: &Record, change: &Change<'_>) -> Result<Self, RemoteError> {
         let target = resolve(change.path)?;
+        if let Some(expected) = change.expected_path
+            && Path::new(expected.as_str()) != target.real_path
+        {
+            return Err(redirected(change.path));
+        }
         let current = match (&change.expected, target.exists) {
             (Expected::Absent, true) => return Err(exists(&target.real_path)),
             (Expected::Digest(_), false) => return Err(change.vanished()),
@@ -177,6 +188,7 @@ impl Staged {
             change: Some(difference::between(old_text, &new_text)),
         };
         Ok(Self {
+            path: change.path.clone(),
             target,
             file,
             before,
@@ -201,10 +213,12 @@ impl Staged {
         match &self.before {
             Some(expected) => {
                 load_expected(&self.target, expected)?;
+                self.expect_same_target()?;
                 fault::point("change-checked");
                 self.file.replace(real_path)?;
             }
             None => {
+                self.expect_same_target()?;
                 let created = create_directories(&self.target.missing)?;
                 if let Err(error) = self.file.create_at(real_path) {
                     for directory in created.iter().rev() {
@@ -219,6 +233,16 @@ impl Staged {
         }
         fault::point("change-replaced");
         Ok(self.receipt)
+    }
+
+    /// Fails if a link on the way was changed since the change was prepared. Other content would
+    /// be noticed anyway, but the same content may be in a file nobody has read.
+    fn expect_same_target(&self) -> Result<(), RemoteError> {
+        match resolve(&self.path) {
+            Ok(target) if target.real_path == self.target.real_path => Ok(()),
+            Err(error) if error.code != ErrorCode::NotFound => Err(error),
+            Ok(_) | Err(_) => Err(redirected(&self.path)),
+        }
     }
 }
 
@@ -284,6 +308,13 @@ fn create_directories(missing: &[std::path::PathBuf]) -> Result<Vec<&Path>, Remo
         }
     }
     Ok(created)
+}
+
+fn redirected(path: &RemotePath) -> RemoteError {
+    RemoteError::new(
+        ErrorCode::FileChanged,
+        format!("{path} leads to another file than the one that was read; read it again"),
+    )
 }
 
 fn exists(path: &Path) -> RemoteError {

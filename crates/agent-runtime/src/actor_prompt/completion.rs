@@ -34,6 +34,18 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         let turn_ended_seq = self.end_timed_turn(response.stop_reason, tool_timings);
         followers.finish(response.stop_reason);
         self.load_restoration = LoadRestoration::NotRestored;
+        if self.steering_port.retired() {
+            self.isolate_channel(channel).await;
+            let _ = end_report.send_terminal(
+                events,
+                Ok(PromptSessionEvent::Completed {
+                    stop_reason: response.stop_reason,
+                    token_usage,
+                    turn_ended_seq,
+                }),
+            );
+            return;
+        }
         self.maybe_start_title_acquisition(response.stop_reason);
         if end_report
             .send_terminal(

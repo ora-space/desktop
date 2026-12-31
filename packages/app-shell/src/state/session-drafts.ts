@@ -5,8 +5,6 @@ import type { DraftScope } from "./stores/draft-sessions-store";
 import { useComposerInputStore } from "./stores/composer-input-store";
 import { useUiStore } from "./stores/ui-store";
 import { useWorkspaceSelectionStore } from "./stores/workspace-selection-store";
-import type { WorkspaceCreateFocus } from "./stores/workspace-selection-store";
-import type { WorkspaceSelection } from "./stores/sanitize-workspace-selection";
 
 /**
  * Thrown when a first send is abandoned (Stop / navigated away) so the
@@ -14,7 +12,7 @@ import type { WorkspaceSelection } from "./stores/sanitize-workspace-selection";
  * hard failure.
  */
 export class DraftSendAbandonedError extends Error {
-  constructor() {
+  constructor(readonly recoveredDraftId?: string) {
     super("draft send abandoned");
     this.name = "DraftSendAbandonedError";
   }
@@ -26,19 +24,36 @@ export class DraftSendAbandonedError extends Error {
  * The composer puts the message back on that session, and the user may have left it by then. Keyed
  * per failure rather than per landing page, because two first sends from one page can overlap.
  */
-const sessionCreatedByFailedSend = new WeakMap<object, string>();
+const sessionCreatedByFailedSend = new WeakMap<
+  object,
+  { sessionId: string; recoveryScope?: DraftScope }
+>();
 
 /** Records which session the first send that failed with `error` had created. */
-export function noteFailedSendSession(error: unknown, sessionId: string): void {
+export function noteFailedSendSession(
+  error: unknown,
+  sessionId: string,
+  recoveryScope?: DraftScope,
+): void {
   if (typeof error === "object" && error !== null) {
-    sessionCreatedByFailedSend.set(error, sessionId);
+    sessionCreatedByFailedSend.set(error, {
+      sessionId,
+      ...(recoveryScope ? { recoveryScope } : {}),
+    });
   }
 }
 
 /** Session the failed first send had created, if it got that far. */
 export function failedSendSession(error: unknown): string | undefined {
   return typeof error === "object" && error !== null
-    ? sessionCreatedByFailedSend.get(error)
+    ? sessionCreatedByFailedSend.get(error)?.sessionId
+    : undefined;
+}
+
+/** A pre-acceptance failure may preserve a draft without proving non-delivery. */
+export function firstSendRecoveryScope(error: unknown): DraftScope | undefined {
+  return typeof error === "object" && error !== null
+    ? sessionCreatedByFailedSend.get(error)?.recoveryScope
     : undefined;
 }
 
@@ -57,7 +72,8 @@ function base64ByteLength(data: string): number {
  * explicitly navigated and owns the layout.
  */
 function expandDraftScope(scope: DraftScope): void {
-  useUiStore.getState().expandProject(scope.projectId);
+  if (scope.projectId !== null)
+    useUiStore.getState().expandProject(scope.projectId);
   if (scope.taskId !== null) useUiStore.getState().expandTask(scope.taskId);
 }
 
@@ -87,84 +103,6 @@ export function reparkDraftComposerContent(args: {
   });
 }
 
-/** Loaded tree shape `resolveNewChatScope` validates New-chat targets against. */
-type NewChatTree = {
-  projects: readonly { id: string }[];
-  tasks: readonly { id: string; projectId: string }[];
-};
-
-/**
- * Picks where global New chat / Ctrl+N should create a draft.
- *
- * Prefers the last tree create-focus (project/worktree row click), then the
- * live selection's project/task, then the first project. Returns null only
- * when the workspace has no projects at all.
- *
- * When `tree` is provided, a create-focus or selection whose project vanished
- * is ignored and a missing or mismatched task is demoted to a direct
- * project-level draft. The sidebar only renders a task-scoped draft under a
- * worktree branch, so New chat must never keep an orphaned task id.
- */
-export function resolveNewChatScope(
-  createFocus: WorkspaceCreateFocus | null,
-  selection: WorkspaceSelection,
-  firstProjectId: string | null,
-  tree?: NewChatTree,
-): DraftScope | null {
-  const focus = clampCreateFocus(createFocus, tree);
-  if (focus !== null) {
-    return {
-      projectId: focus.projectId,
-      taskId: focus.taskId,
-    };
-  }
-  if (selection.projectId !== null) {
-    const scope = scopeDraftTarget(
-      { projectId: selection.projectId, taskId: selection.taskId },
-      tree,
-    );
-    if (scope !== null) return scope;
-  }
-  if (firstProjectId !== null) {
-    return { projectId: firstProjectId, taskId: null };
-  }
-  return null;
-}
-
-/**
- * Validates a {project, task} target against the loaded tree and returns the
- * draft scope New chat should create under. A missing or mismatched task
- * demotes to a project-level draft. Returns null only when the project itself
- * is gone, so the caller falls through to the next preference instead of
- * creating a draft under a deleted project.
- */
-function scopeDraftTarget(
-  scope: { projectId: string; taskId: string | null },
-  tree: NewChatTree | undefined,
-): { projectId: string; taskId: string | null } | null {
-  if (tree === undefined) return scope;
-  if (!tree.projects.some((project) => project.id === scope.projectId)) {
-    return null;
-  }
-  if (scope.taskId === null) return scope;
-  const task = tree.tasks.find((item) => item.id === scope.taskId);
-  if (task === undefined || task.projectId !== scope.projectId) {
-    return { projectId: scope.projectId, taskId: null };
-  }
-  return scope;
-}
-
-/** Drops or demotes create-focus that no longer matches the loaded tree. */
-function clampCreateFocus(
-  createFocus: WorkspaceCreateFocus | null,
-  tree: NewChatTree | undefined,
-): WorkspaceCreateFocus | null {
-  if (createFocus === null) return null;
-  if (tree === undefined) return createFocus;
-  const scoped = scopeDraftTarget(createFocus, tree);
-  return scoped === null ? null : scoped;
-}
-
 /**
  * Opens a new-chat surface: reuse the unused empty draft for this scope, or
  * mint one, then select it and expand its ancestors so the muted leaf is
@@ -185,7 +123,10 @@ export function startSessionDraft(scope: DraftScope): string {
     .selectDraft(id, scope.taskId, scope.projectId);
   const group = scope.taskId === null ? "sessions" : "worktrees";
   const ui = useUiStore.getState();
-  if (ui.collapsedGroups.get(scope.projectId)?.has(group)) {
+  if (
+    scope.projectId !== null &&
+    ui.collapsedGroups.get(scope.projectId)?.has(group)
+  ) {
     ui.toggleGroup(scope.projectId, group);
   }
   expandDraftScope(scope);
@@ -202,8 +143,12 @@ function resolveDraftReturnTo(previous: {
   taskId: string | null;
   projectId: string | null;
   draftId: string | null;
-}): { sessionId: string; taskId: string | null; projectId: string } | null {
-  if (previous.sessionId !== null && previous.projectId !== null) {
+}): {
+  sessionId: string;
+  taskId: string | null;
+  projectId: string | null;
+} | null {
+  if (previous.sessionId !== null) {
     return {
       sessionId: previous.sessionId,
       taskId: previous.taskId,
@@ -224,11 +169,11 @@ function resolveDraftReturnTo(previous: {
  * at the started session id. Used when the muted row is clicked mid-send.
  */
 export function selectBoundDraftSession(draft: {
-  projectId: string;
+  projectId: string | null;
   taskId: string | null;
   pendingSessionId: string;
 }): void {
-  if (draft.taskId !== null) {
+  if (draft.taskId !== null && draft.projectId !== null) {
     useWorkspaceSelectionStore
       .getState()
       .selectSession(draft.pendingSessionId, draft.taskId, draft.projectId);
@@ -282,7 +227,7 @@ export function dismissSessionDraft(id: string): void {
     return;
   }
   if (returnTo !== null) {
-    if (returnTo.taskId !== null) {
+    if (returnTo.taskId !== null && returnTo.projectId !== null) {
       useWorkspaceSelectionStore
         .getState()
         .selectSession(returnTo.sessionId, returnTo.taskId, returnTo.projectId);
@@ -294,11 +239,11 @@ export function dismissSessionDraft(id: string): void {
     expandDraftScope(returnTo);
     return;
   }
-  if (draft.taskId !== null) {
+  if (draft.taskId !== null && draft.projectId !== null) {
     useWorkspaceSelectionStore
       .getState()
       .selectTask(draft.taskId, draft.projectId);
     return;
   }
-  useWorkspaceSelectionStore.getState().selectProject(draft.projectId);
+  useWorkspaceSelectionStore.getState().setProject(draft.projectId);
 }

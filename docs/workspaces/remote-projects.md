@@ -87,9 +87,13 @@ for both. The differences:
   is listed but cannot be opened.
 - A directory lists at most 5,000 entries, and `omitted` says how many are missing. A search returns
   at most 1,000 results.
+- Of a long matching line only the beginning arrives. When the match cannot be located in it, the
+  result opens the line without highlighting a match.
 - A file that is too large and a file that is not text are reported separately.
 - Without a connection the panel keeps what it read and says that it may be out of date, while `@`
   says that files are unavailable and lists none.
+- Links in chats tell paths apart that differ only in case, from collecting the paths of a turn to
+  opening one. On this computer such paths are one file.
 
 ## In the interface
 

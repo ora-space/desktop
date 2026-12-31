@@ -167,6 +167,11 @@ pub struct EditFile {
     pub project: RemotePath,
     /// Digest of the file as it was last read.
     pub expected: Sha256Digest,
+    /// Real path of the file that was read. If `path` leads anywhere else when the content is put
+    /// in place, the edit is refused, whatever is there. `None`, as from an earlier version of
+    /// Ora, compares the content only.
+    #[serde(default)]
+    pub expected_path: Option<RemotePath>,
     pub old_text: String,
     pub new_text: String,
 }
@@ -179,6 +184,9 @@ pub struct WriteFile {
     pub path: RemotePath,
     pub project: RemotePath,
     pub expected: ExpectedContent,
+    /// The same as [`EditFile::expected_path`].
+    #[serde(default)]
+    pub expected_path: Option<RemotePath>,
     pub content: String,
 }
 

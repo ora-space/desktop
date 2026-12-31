@@ -80,6 +80,16 @@ impl World {
         Ok(())
     }
 
+    /// Logs in to a helper that pauses at a named place. It creates the returned file there, and
+    /// goes on once that is removed.
+    pub async fn log_in_pausing(&mut self, place: &str) -> TestResult<PathBuf> {
+        let reached = self.home()?.join(place);
+        let fault = format!("{place}:pause:{}", reached.display());
+        self.log_in(&[("ORA_REMOTE_HELPER_FAULT", &fault)]).await?;
+        self.ready().await?;
+        Ok(reached)
+    }
+
     async fn open_stream(&mut self, environment: &[(&str, &str)]) -> TestResult<HelperLink> {
         let mut process = Command::new(env!("CARGO_BIN_EXE_ora-remote-helper"))
             .arg("serve")
@@ -265,6 +275,12 @@ impl World {
         self.status.subscribe()
     }
 
+    /// Changes Ora's database behind its back.
+    pub fn alter_database(&self, statement: &str) -> TestResult {
+        let database = rusqlite::Connection::open(self.root.path().join(&self.database))?;
+        Ok(database.execute_batch(statement)?)
+    }
+
     fn show(&self, state: ConnectionState) {
         self.show_status(ConnectionStatus {
             state,
@@ -406,3 +422,13 @@ pub fn owner() -> Owner {
 }
 
 pub const FOREGROUND: CommandMode = CommandMode::Foreground { timeout_secs: None };
+
+/// Waits until a file exists.
+pub async fn appears(file: &std::path::Path) -> TestResult {
+    let exists = async {
+        while !file.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    Ok(tokio::time::timeout(PATIENCE, exists).await?)
+}

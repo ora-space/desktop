@@ -159,6 +159,8 @@ async fn run_invalidation_during_a_turn_scenario() {
         .manager
         .prompt_session(PromptSessionRequest {
             message_id: None,
+            queued: false,
+            managed_intent_id: None,
             session_id: session_id.clone(),
             prompt: vec![ContentBlock::Text(TextContent::new("a long turn"))],
             record_prompt: None,

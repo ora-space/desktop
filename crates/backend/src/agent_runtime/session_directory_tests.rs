@@ -24,6 +24,7 @@ fn only_local_sessions_run_inside_the_project() {
     let remote = seed_project(&pool, "remote", ssh_location("/srv/project"));
     let agents = temporary.path().join("agents");
     let directory = DesktopWorkspaceDirectory {
+        chats_root: temporary.path().join("chats"),
         pool,
         relative_path_base: temporary.path().to_path_buf(),
         agent_directories: AgentDirectories::new(agents.clone()),

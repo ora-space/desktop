@@ -23,6 +23,8 @@ fn blocked_task_rejects_human_prompt_and_replaced_force_identity() -> TestResult
         let error = backend
             .sessions()
             .prompt(PromptSessionRequest {
+                queued: false,
+                managed_intent_id: None,
                 session_id: old.session_id.clone().ok_or("missing blocked session")?,
                 prompt: vec![ContentBlock::Text(TextContent::new("human continuation"))],
                 message_id: None,

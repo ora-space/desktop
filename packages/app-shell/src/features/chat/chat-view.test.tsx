@@ -1780,6 +1780,69 @@ describe("Composer", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
   });
 
+  it("steers only on an explicit click and keeps Enter and Stop independent", async () => {
+    const user = userEvent.setup();
+    const steer = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    const queue = vi.fn(() => true);
+    const send = vi.fn(),
+      stop = vi.fn();
+    renderWithI18n(
+      <Composer
+        isResponding
+        isStreaming
+        onSend={send}
+        onQueue={queue}
+        onSteer={steer}
+        onStop={stop}
+      />,
+    );
+    const editor = screen.getByRole("textbox");
+    await user.type(editor, "next{Enter}");
+    expect(queue).toHaveBeenCalledWith("next");
+    expect(steer).not.toHaveBeenCalled();
+    await user.type(editor, "correct");
+    await user.click(screen.getByRole("button", { name: "引导" }));
+    expect(steer).toHaveBeenCalledWith("correct");
+    expect(composerText(editor)).toBe("");
+    await user.type(editor, "keep");
+    await user.click(screen.getByRole("button", { name: "引导" }));
+    expect(composerText(editor)).toBe("keep");
+    expect(queue).toHaveBeenCalledTimes(1);
+    expect(stop).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("queues text during a response and preserves the draft on refusal", async () => {
+    const user = userEvent.setup();
+    const send = vi.fn();
+    const queue = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    const stop = vi.fn();
+    renderWithI18n(
+      <Composer
+        onQueue={queue}
+        onSend={send}
+        isResponding
+        isStreaming
+        onStop={stop}
+      />,
+    );
+    const editor = screen.getByRole("textbox");
+    await user.type(editor, "next");
+    fireEvent.keyDown(editor, {
+      key: "Enter",
+      isComposing: true,
+      keyCode: 229,
+    });
+    expect(queue).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(queue).toHaveBeenCalledWith("next");
+    expect(composerText(editor)).toBe("");
+    await user.type(editor, "keep{Enter}");
+    expect(composerText(editor)).toBe("keep");
+    expect(send).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+  });
+
   it("keeps a document pasted into the next draft during an agent response", async () => {
     const user = userEvent.setup();
     const send = vi.fn();
@@ -3102,50 +3165,54 @@ describe("Composer", () => {
     ).toBeUndefined();
   });
 
-  it("restores a hard failure onto the session the draft adopted", async () => {
-    const user = userEvent.setup();
-    let rejectSend!: (error: Error) => void;
-    let sendPromise!: Promise<void>;
-    const onSend = vi.fn(() => {
-      sendPromise = new Promise<void>((_resolve, reject) => {
-        rejectSend = reject;
+  it.each(["", "new draft"])(
+    "restores a failed adopted send without overwriting %s",
+    async (next) => {
+      const user = userEvent.setup();
+      let rejectSend!: (error: Error) => void;
+      let sendPromise!: Promise<void>;
+      const onSend = vi.fn(() => {
+        sendPromise = new Promise<void>((_resolve, reject) => {
+          rejectSend = reject;
+        });
+        return sendPromise;
       });
-      return sendPromise;
-    });
-    useComposerInputStore.getState().reset();
-    useDraftSessionsStore.getState().clear();
-    const draftId = useDraftSessionsStore.getState().ensureEmptyDraft({
-      projectId: "project-1",
-      taskId: null,
-    });
-    useWorkspaceSelectionStore
-      .getState()
-      .selectDraft(draftId, null, "project-1");
-
-    renderWithI18n(<Composer onSend={onSend} isResponding={false} />);
-    const textarea = screen.getByRole("textbox");
-    await user.type(textarea, "keep on session{Enter}");
-
-    await act(() => {
+      useComposerInputStore.getState().reset();
+      useDraftSessionsStore.getState().clear();
+      const draftId = useDraftSessionsStore.getState().ensureEmptyDraft({
+        projectId: "project-1",
+        taskId: null,
+      });
       useWorkspaceSelectionStore
         .getState()
-        .selectSession("adopted-session", "task-1", "project-1");
-    });
-    await flushComposerEffects();
-    await waitFor(() => expect(composerText(textarea)).toBe(""));
+        .selectDraft(draftId, null, "project-1");
 
-    await act(async () => {
-      const error = new Error("attach failed");
-      noteFailedSendSession(error, "adopted-session");
-      rejectSend(error);
-      await sendPromise.then(
-        () => undefined,
-        () => undefined,
-      );
-      await Promise.resolve();
-    });
-    expect(composerText(textarea)).toBe("keep on session");
-  });
+      renderWithI18n(<Composer onSend={onSend} isResponding={false} />);
+      const textarea = screen.getByRole("textbox");
+      await user.type(textarea, "keep on session{Enter}");
+
+      await act(() => {
+        useWorkspaceSelectionStore
+          .getState()
+          .selectSession("adopted-session", "task-1", "project-1");
+      });
+      await flushComposerEffects();
+      await waitFor(() => expect(composerText(textarea)).toBe(""));
+
+      if (next) await user.type(textarea, next);
+      await act(async () => {
+        const error = new Error("attach failed");
+        noteFailedSendSession(error, "adopted-session");
+        rejectSend(error);
+        await sendPromise.then(
+          () => undefined,
+          () => undefined,
+        );
+        await Promise.resolve();
+      });
+      expect(composerText(textarea)).toBe(next || "keep on session");
+    },
+  );
 
   it("mentions a workspace file with @ and inserts a path chip", async () => {
     const user = userEvent.setup();
@@ -3819,6 +3886,103 @@ describe("Structured ACP content", () => {
 });
 
 describe("ChatView", () => {
+  it.each([true, false])(
+    "exposes full managed command and path, never a remembered permission (once=%s)",
+    async (once) => {
+      const user = userEvent.setup();
+      const answer = vi.fn();
+      const command = "build --input " + "deep/".repeat(80) + "source.txt";
+      const path = "folder/".repeat(90) + "destination.txt";
+      renderWithI18n(
+        <ChatView
+          managed
+          managedTitle="Alpha"
+          sessionId="version-2"
+          turns={[]}
+          userName="Eric"
+          isResponding
+          onStop={vi.fn()}
+          error={null}
+          onSend={vi.fn()}
+          onRespondToPermission={answer}
+          pendingPermissions={[
+            {
+              permissionRequestId: "opaque",
+              toolCall: {
+                toolCallId: "t",
+                title: "Edit",
+                rawInput: { command, path },
+              },
+              options: [
+                {
+                  optionId: "forever",
+                  kind: "allow_always",
+                  name: "Never expose this",
+                },
+                ...(once
+                  ? [
+                      {
+                        optionId: "one",
+                        kind: "allow_once" as const,
+                        name: "Once",
+                      },
+                    ]
+                  : []),
+              ],
+            },
+          ]}
+        />,
+      );
+      expect(
+        screen.getByRole("button", { name: /停止|Stop generating/ }),
+      ).toBeEnabled();
+      expect(screen.getByText(/Alpha .*version-2/)).toBeInTheDocument();
+      await user.click(screen.getByText(/完整操作范围|Full operation details/));
+      const details = document.querySelector("details[open] pre");
+      expect(details?.textContent).toContain(command);
+      expect(details?.textContent).toContain(path);
+      expect(screen.queryByText("Never expose this")).toBeNull();
+      const allow = screen.queryByRole("button", {
+        name: /仅允许这次|Allow once/,
+      });
+      if (once) {
+        expect(allow).toBeInTheDocument();
+        await user.click(allow!);
+      } else {
+        expect(allow).toBeNull();
+        await user.click(screen.getByRole("button", { name: /拒绝|Deny/ }));
+      }
+      expect(answer).toHaveBeenCalledWith("opaque", once ? "one" : "");
+    },
+  );
+
+  it("shows loaded node replies immediately and keeps ordinary chat's entrance", () => {
+    const props = {
+      turns: [
+        turn("t1", "prompt", 1, [assistantItem("a1", "Loaded reply", 2)]),
+      ],
+      userName: "Eric",
+      isResponding: false,
+      error: null,
+      onSend: vi.fn(),
+    };
+    const view = renderWithI18n(
+      <ChatView
+        {...props}
+        hideInitialUserMessage
+        conversationNavigation={{ placement: "container" }}
+      />,
+    );
+    const list = screen.getByTestId("message-list");
+    expect(list).toHaveTextContent("Loaded reply");
+    expect(list).not.toHaveClass("fade-in");
+    view.rerender(<ChatView {...props} />);
+    expect(screen.getByTestId("message-list")).toHaveClass(
+      "animate-in",
+      "fade-in",
+    );
+  });
+
   it("fits a multiline node editor beside a wrapping step bar and resets for ordinary chat", async () => {
     const callbacks = new Map<Element, () => void>();
     vi.stubGlobal(

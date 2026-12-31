@@ -145,7 +145,14 @@ fn branch_handoff_effective_delivered(history: &SessionHistory) -> bool {
     for line in &history.lines {
         match &line.record {
             HistoryRecord::Update { update, .. } => match update.as_ref() {
-                SessionUpdate::UserMessageChunk(_) => saw_output = false,
+                SessionUpdate::UserMessageChunk(chunk)
+                    if !chunk
+                        .message_id
+                        .as_ref()
+                        .is_some_and(|id| id.0.starts_with("ora.steer.v1/")) =>
+                {
+                    saw_output = false
+                }
                 SessionUpdate::AgentMessageChunk(_)
                 | SessionUpdate::ToolCall(_)
                 | SessionUpdate::AgentThoughtChunk(_) => saw_output = true,
@@ -288,6 +295,8 @@ fn previous_agent(history: &SessionHistory) -> Option<AgentRef> {
 pub(crate) struct HandoffTurn {
     user: Vec<String>,
     assistant: Vec<String>,
+    /// Position among the assistant blocks, followed by the human correction.
+    guidance: Vec<(usize, String)>,
     /// Tool titles paired with the status recorded for them.
     ///
     /// The status is kept rather than rendered on arrival because how it reads
@@ -303,6 +312,9 @@ impl HandoffTurn {
         for text in &mut self.user {
             *text = transform(text);
         }
+        for (_, text) in &mut self.guidance {
+            *text = transform(text);
+        }
         for text in &mut self.assistant {
             *text = transform(text);
         }
@@ -311,6 +323,7 @@ impl HandoffTurn {
     /// Reports whether this turn carries anything at all.
     pub(crate) fn is_empty(&self) -> bool {
         self.user.is_empty()
+            && self.guidance.is_empty()
             && self.assistant.is_empty()
             && self.tools.is_empty()
             && self.notes.is_empty()
@@ -320,11 +333,23 @@ impl HandoffTurn {
         if !self.user.is_empty() {
             let _ = write!(rendered, "\n**User:**\n{}\n", self.user.join("\n"));
         }
-        if !self.assistant.is_empty() {
+        let mut start = 0;
+        for (at, text) in &self.guidance {
+            if *at > start {
+                let _ = write!(
+                    rendered,
+                    "\n**Assistant:**\n{}\n",
+                    self.assistant[start..*at].join("\n")
+                );
+            }
+            let _ = write!(rendered, "\n**User (in-turn guidance):**\n{text}\n");
+            start = *at;
+        }
+        if start < self.assistant.len() {
             let _ = write!(
                 rendered,
                 "\n**Assistant:**\n{}\n",
-                self.assistant.join("\n")
+                self.assistant[start..].join("\n")
             );
         }
         if !self.tools.is_empty() {
@@ -394,7 +419,16 @@ pub(crate) fn collect_turns(history: &SessionHistory) -> Vec<HandoffTurn> {
 fn absorb_update(turn: &mut HandoffTurn, update: &SessionUpdate) {
     match update {
         SessionUpdate::UserMessageChunk(chunk) => {
-            turn.user.push(describe_content(&chunk.content));
+            if chunk
+                .message_id
+                .as_ref()
+                .is_some_and(|id| id.0.starts_with("ora.steer.v1/"))
+            {
+                turn.guidance
+                    .push((turn.assistant.len(), describe_content(&chunk.content)));
+            } else {
+                turn.user.push(describe_content(&chunk.content));
+            }
         }
         SessionUpdate::AgentMessageChunk(chunk) => {
             turn.assistant.push(describe_content(&chunk.content));
@@ -530,6 +564,10 @@ pub(crate) fn render_turn_summary_with_number(
     if !user.is_empty() {
         let truncated = truncate_utf8_ellipsis(&user, user_prefix_bytes);
         let _ = write!(rendered, "\n**User:**\n{truncated}\n");
+    }
+    for (_, text) in &turn.guidance {
+        let truncated = truncate_utf8_ellipsis(text, user_prefix_bytes);
+        let _ = write!(rendered, "\n**User (in-turn guidance):**\n{truncated}\n");
     }
     if !turn.assistant.is_empty() {
         rendered.push_str("\n**Assistant:**\n[earlier assistant response omitted]\n");

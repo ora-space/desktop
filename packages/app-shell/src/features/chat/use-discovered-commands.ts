@@ -16,6 +16,7 @@ export function useDiscoveredCommands({
   agentRef,
   workspaceId,
   directoryMissing,
+  managedDraft,
 }: {
   sessionId: string | null;
   hasReport: boolean;
@@ -25,6 +26,7 @@ export function useDiscoveredCommands({
   agentRef: string | null;
   workspaceId: string | undefined;
   directoryMissing: boolean;
+  managedDraft?: boolean;
 }): DiscoveredCommands | undefined {
   const pendingSwitch = usePendingSwitch(sessionId);
   const isNeeded =
@@ -33,6 +35,8 @@ export function useDiscoveredCommands({
   const discovery = useAgentDiscovery(
     isNeeded && !directoryMissing ? agentRef : null,
     workspaceId ?? null,
+    undefined,
+    managedDraft,
   );
   const { commands, isLoading } = discovery;
   return useMemo(

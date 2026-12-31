@@ -8,6 +8,129 @@ use ora_contracts::*;
 use std::path::Path;
 use tauri::State;
 
+/// List the verified managed location without granting access to project mutations.
+#[tauri::command]
+pub async fn list_managed_directory(
+    state: State<'_, DesktopState>,
+    request: ListManagedDirectoryRequest,
+) -> Result<ListWorkspaceDirectoryResponse, CommandError> {
+    run_backend(
+        "list_managed_directory",
+        (state.backend.workspaces(), state.workspace_files.clone()),
+        request,
+        |(backend, files), request| {
+            let root = backend.resolve_managed_cwd(&request.workspace_id)?;
+            let path = Path::new(request.path.as_deref().unwrap_or_default());
+            files
+                .list_directory(&root, path)
+                .map_err(workspace_file_backend_error)
+        },
+    )
+    .await
+}
+
+/// Use the same bounded text preview as the project viewer.
+#[tauri::command]
+pub async fn read_managed_file(
+    state: State<'_, DesktopState>,
+    request: ManagedFileRequest,
+) -> Result<ReadWorkspaceFileResponse, CommandError> {
+    run_backend(
+        "read_managed_file",
+        (state.backend.workspaces(), state.workspace_files.clone()),
+        request,
+        |(backend, files), request| {
+            let root = backend.resolve_managed_cwd(&request.workspace_id)?;
+            files
+                .read_file(&root, Path::new(&request.path))
+                .map_err(workspace_file_backend_error)
+        },
+    )
+    .await
+}
+
+/// A webview can only suggest a contained source. The save dialog owns the destination.
+#[tauri::command]
+pub async fn save_managed_file_as(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    request: ManagedFileRequest,
+) -> Result<SaveManagedFileAsResponse, CommandError> {
+    use crate::chat_document::{Outcome, save_copy};
+    use tauri::Manager;
+    use tauri_plugin_dialog::DialogExt;
+
+    run_backend(
+        "save_managed_file_as",
+        (state.backend.workspaces(), app),
+        request,
+        |(backend, app), request| {
+            let resolve = || {
+                let root = backend.resolve_managed_cwd(&request.workspace_id)?;
+                managed_source(&root, &request.path)
+            };
+            let source = resolve()?;
+            let name = source
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(invalid_source)?;
+            let window = app
+                .get_webview_window(crate::surface::MAIN_WINDOW_LABEL)
+                .ok_or_else(invalid_source)?;
+            let Some(chosen) = app
+                .dialog()
+                .file()
+                .set_parent(&window)
+                .set_file_name(name)
+                .blocking_save_file()
+            else {
+                return Ok(SaveManagedFileAsResponse { saved: false });
+            };
+            let destination = chosen.into_path().map_err(|_| invalid_source())?;
+            if resolve()? != source {
+                return Err(invalid_source());
+            }
+            match save_copy(&source, &destination) {
+                Outcome::Saved => Ok(SaveManagedFileAsResponse { saved: true }),
+                Outcome::Exists => Err(workspace_file_backend_error(
+                    ora_fs::WorkspaceFileSystemError::AlreadyExists { path: destination },
+                )),
+                _ => Err(BackendError::new(
+                    ora_backend::ErrorClassification::HostUnavailable,
+                    PublicError::InternalError(Box::default()),
+                    "managed file save unavailable",
+                )),
+            }
+        },
+    )
+    .await
+}
+
+fn invalid_source() -> BackendError {
+    BackendError::new(
+        ora_backend::ErrorClassification::InvalidRequest,
+        PublicError::InvalidRequest(EmptyErrorParams {}),
+        "managed file is unavailable",
+    )
+}
+
+/// Match the preview's portable path and containment checks, including binary files.
+fn managed_source(root: &Path, path: &str) -> Result<std::path::PathBuf, BackendError> {
+    use ora_utils::path::{CanonicalPathRoot, PortableRelativePath};
+    let relative = PortableRelativePath::parse(path).map_err(|_| invalid_source())?;
+    if relative.as_str() != path || path.contains(':') {
+        return Err(invalid_source());
+    }
+    let boundary = CanonicalPathRoot::new(root).map_err(|_| invalid_source())?;
+    let source = boundary
+        .resolve_existing(&relative)
+        .map_err(|_| invalid_source())?;
+    if !source.is_file() || source != boundary.as_path().join(relative.to_path_buf()) {
+        return Err(invalid_source());
+    }
+    Ok(source)
+}
+
 /// Resolves a task-owned checkout before creating the native watcher at the filesystem seam.
 pub(super) async fn start_workspace_watch(
     state: State<'_, DesktopState>,
@@ -492,4 +615,42 @@ fn delete_project_entry_backend(
         Path::new(&request.path),
     )?;
     Ok(DeleteFileSystemEntryResponse {})
+}
+
+#[cfg(test)]
+mod managed_tests {
+    use super::managed_source;
+    use crate::chat_document::{Outcome, save_copy};
+
+    #[test]
+    fn managed_save_requires_a_contained_regular_source_and_preserves_existing_files() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("work");
+        std::fs::create_dir_all(root.join("nested")).unwrap();
+        std::fs::write(root.join("nested/report.bin"), [0, 255]).unwrap();
+        let outside = home.path().join("private");
+        std::fs::write(&outside, "secret").unwrap();
+        for path in [
+            "",
+            "..",
+            "../private",
+            "nested",
+            "nested/report.bin:stream",
+            outside.to_str().unwrap(),
+            "nested/../private",
+        ] {
+            assert!(managed_source(&root, path).is_err());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, root.join("external")).unwrap();
+            assert!(managed_source(&root, "external").is_err());
+        }
+        let source = managed_source(&root, "nested/report.bin").unwrap();
+        let saved = home.path().join("report.bin");
+        assert!(matches!(save_copy(&source, &saved), Outcome::Saved));
+        assert_eq!(std::fs::read(&saved).unwrap(), [0, 255]);
+        assert!(matches!(save_copy(&source, &outside), Outcome::Exists));
+        assert_eq!(std::fs::read(&outside).unwrap(), b"secret");
+    }
 }

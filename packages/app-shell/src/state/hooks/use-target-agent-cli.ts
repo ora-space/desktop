@@ -63,7 +63,10 @@ export function useTargetAgentCli(selection: AgentSelection): string | null {
 export function chatSurfaceTargetKey(selection: {
   projectId: string | null;
   taskId: string | null;
+  draftId?: string | null;
 }): string | null {
+  if (selection.draftId && selection.projectId === null)
+    return "draft:" + selection.draftId;
   return selection.taskId !== null
     ? `task:${selection.taskId}`
     : selection.projectId !== null

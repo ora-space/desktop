@@ -126,14 +126,17 @@ mod platform {
 
     use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
 
-    use crate::windows_security::{OwnerOnly, wide};
+    use crate::windows_security::{OwnerOnly, is_owner_only, wide};
 
     /// Creates the directory with an access list for the user, the system and administrators.
     ///
     /// The list is set at creation and does not inherit, because a shared parent such as
     /// `C:\ProgramData` lets every user add files to the directories below it.
     pub(super) fn create_private(path: &Path) -> io::Result<()> {
-        let security = OwnerOnly::new()?;
+        create_with(path, &OwnerOnly::new()?)
+    }
+
+    pub(super) fn create_with(path: &Path, security: &OwnerOnly) -> io::Result<()> {
         let path = wide(path.as_os_str());
         // SAFETY: `path` is NUL-terminated, and `security` keeps the descriptor its attributes
         // point to alive until after the call.
@@ -143,10 +146,12 @@ mod platform {
         Ok(())
     }
 
-    /// The access list set at creation already keeps other users out; Windows grants renaming a
-    /// directory through that directory's own list, so its parents need no separate check.
+    /// Whether the directory belongs to the current user and still has an access list like the
+    /// one set at creation, so one that another user made or opened up is told apart. Windows
+    /// grants renaming a directory through that directory's own list, so its parents need no
+    /// separate check.
     pub(crate) fn is_exclusive(directory: &Path) -> bool {
-        directory.is_dir()
+        directory.is_dir() && is_owner_only(directory.as_os_str())
     }
 }
 
@@ -223,6 +228,43 @@ mod tests {
         for kept in [&open_to_others, &unrelated, &starting, &file] {
             assert!(kept.exists(), "{}", kept.display());
         }
+        assert!(running.path().join(IN_USE_FILE).exists());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use pretty_assertions::assert_eq;
+
+    use super::platform::{create_private, create_with};
+    use super::{IN_USE_FILE, PrivateDirectory, is_exclusive, remove_leftovers};
+    use crate::windows_security::OwnerOnly;
+
+    /// What a crashed Ora left is removed. A directory with the same kind of name whose access
+    /// list lets other users in is neither trusted nor removed, and one in use stays.
+    #[test]
+    fn removes_only_what_no_other_user_can_change() {
+        let base = tempfile::tempdir().expect("temporary directory");
+        let crashed = base.path().join("p-crashed");
+        create_private(&crashed).expect("directory");
+        let open_to_others = base.path().join("p-open");
+        let everyone = OwnerOnly::open_to_everyone().expect("access list");
+        create_with(&open_to_others, &everyone).expect("directory");
+        for left_behind in [&crashed, &open_to_others] {
+            std::fs::write(left_behind.join(IN_USE_FILE), b"").expect("file");
+        }
+        let running = PrivateDirectory::create(base.path(), "p-").expect("create");
+
+        assert_eq!(
+            [
+                is_exclusive(&crashed),
+                is_exclusive(&open_to_others),
+                is_exclusive(running.path()),
+            ],
+            [true, false, true],
+        );
+        remove_leftovers(base.path(), "p-");
+        assert_eq!([crashed.exists(), open_to_others.exists()], [false, true]);
         assert!(running.path().join(IN_USE_FILE).exists());
     }
 }

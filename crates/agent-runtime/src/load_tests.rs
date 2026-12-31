@@ -265,6 +265,8 @@ fn a_live_actor_answers_its_own_load() {
                     .insert(
                         SessionId::new(SESSION_ID),
                         RuntimeActorHandle {
+                            steering_port: Default::default(),
+                            managed_version: None,
                             admission_epoch: Default::default(),
                             cwd: temporary.path().to_path_buf(),
                             physical_cwd: ora_utils::path::PhysicalDirectory::open(

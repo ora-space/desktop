@@ -114,6 +114,7 @@ export interface ChatTurnRetry {
 
 /** Groups one user message with every agent update produced in response. */
 export interface ChatTurn {
+  guidance?: import("./steering.ts").Guidance[];
   id: string;
   /** True for turns created by sendMessage, including pending or failed sends before history loads. */
   sentLocally?: boolean;

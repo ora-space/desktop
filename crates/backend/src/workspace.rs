@@ -80,6 +80,7 @@ pub struct WorkspaceFileMutationGuard {
 /// Clones share the existing configuration and use leases; they never create new locks or workers.
 #[derive(Clone)]
 pub struct WorkspaceApi {
+    chats_root: PathBuf,
     pool: RepositoryPool,
     git_cleanup: crate::git_cleanup::GitCleanupHandle,
     relative_path_base: PathBuf,
@@ -237,8 +238,19 @@ impl WorkspaceApi {
         crate::task::project_execution(&self.pool, &ora_domain::ProjectId::new(project_id))
     }
 
+    /// Only a verified managed chat may be used by the managed file viewer.
+    pub fn resolve_managed_cwd(&self, workspace_id: &str) -> Result<PathBuf, BackendError> {
+        crate::managed_chat::resolve(&self.pool, &self.chats_root, workspace_id)?
+            .ok_or_else(crate::task::workspace_unavailable)
+    }
+
     /// Resolves the local directory backing one Workspace for host integrations.
     pub fn resolve_workspace_cwd(&self, workspace_id: &str) -> Result<PathBuf, BackendError> {
+        if let Some(path) =
+            crate::managed_chat::resolve(&self.pool, &self.chats_root, workspace_id)?
+        {
+            return Ok(path);
+        }
         crate::task::resolve_workspace_cwd(
             &self.pool,
             &ora_domain::WorkspaceId::new(workspace_id),
@@ -295,6 +307,7 @@ impl WorkspaceApi {
 
     /// Wires workspace use cases to existing storage, root settings, and cleanup use leases.
     pub(crate) fn new(
+        chats_root: PathBuf,
         pool: RepositoryPool,
         git_cleanup: crate::git_cleanup::GitCleanupHandle,
         relative_path_base: PathBuf,
@@ -302,6 +315,7 @@ impl WorkspaceApi {
         settings: Arc<Settings>,
     ) -> Self {
         Self {
+            chats_root,
             pool,
             git_cleanup,
             relative_path_base,

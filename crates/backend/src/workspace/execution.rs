@@ -224,6 +224,14 @@ pub struct RemoteSearchQuery {
     pub max_matches: usize,
 }
 
+impl RemoteSearchQuery {
+    /// Tells whether a content search ignores case. Upper case in the text asks for an exact
+    /// match, as in local projects.
+    pub fn ignores_case(&self) -> bool {
+        !self.text.chars().any(char::is_uppercase)
+    }
+}
+
 /// Selects file paths or file contents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoteSearchTarget {

@@ -49,6 +49,7 @@ mod session_followers;
 mod session_setup;
 mod skill_catalog;
 mod start;
+mod steering;
 mod stream;
 mod subagent_update;
 mod support;
@@ -121,8 +122,8 @@ use connection::{ConnectionStatus, ConnectionSupervisor, ConnectionSupervisors};
 use ora_contracts::{
     CancelSessionPromptRequest, CancelSessionPromptResponse, DeleteSessionResponse,
     LoadSessionEvent, LoadSessionRequest, PromptSessionEvent, PromptSessionRequest,
-    RespondToPermissionRequest, RespondToPermissionResponse, StopSessionRequest,
-    StopSessionResponse, SwitchSessionAgentRequest, SwitchSessionAgentResponse,
+    RespondToPermissionRequest, StopSessionRequest, StopSessionResponse, SwitchSessionAgentRequest,
+    SwitchSessionAgentResponse,
 };
 use ora_contracts::{EmptyErrorParams, PublicError};
 use ora_domain::{
@@ -157,7 +158,7 @@ impl<H: AgentRuntimeHost> Clone for AgentRuntimeManager<H> {
 
 struct ManagerInner<H: AgentRuntimeHost> {
     store: H::Store,
-    directory: H::Directory,
+    directory: Arc<H::Directory>,
     actors: RwLock<HashMap<SessionId, RuntimeActorHandle>>,
     /// Workflow sessions stay unpublished here until their durable node-run binding exists.
     unpublished_workflow_sessions: RwLock<HashMap<SessionId, unpublished::UnpublishedProvider>>,
@@ -187,6 +188,8 @@ struct RuntimeActorHandle {
     /// Stop and untargeted cancellation invalidate sends waiting outside
     /// the actor. The counter belongs to this actor, even across handle clones.
     admission_epoch: Arc<AtomicU64>,
+    steering_port: steering::Port,
+    managed_version: Option<Arc<prompt_reservation::ManagedVersion>>,
     cwd: PathBuf,
     physical_cwd: Option<ora_utils::path::PhysicalDirectory>,
     commands: mpsc::UnboundedSender<RuntimeCommand>,
@@ -195,6 +198,8 @@ struct RuntimeActorHandle {
 }
 
 struct RuntimeActor<H: AgentRuntimeHost> {
+    steering_port: steering::Port,
+    managed_version: Option<Arc<prompt_reservation::ManagedVersion>>,
     cleanup_outcomes: HashMap<u64, Result<(), RuntimeError>>,
     session: Session,
     cwd: PathBuf,
@@ -304,7 +309,12 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             .discovery_attempt_count
             .fetch_add(1, Ordering::Relaxed);
         let workspace_id = WorkspaceId::new(request.workspace_id);
-        let cwd = self.session_directory(&workspace_id)?.into_path();
+        let discovery = workspace_id.as_ref() == ":managed-discovery:";
+        let cwd = if discovery {
+            self.inner.directory.discovery_cwd()?
+        } else {
+            self.session_directory(&workspace_id)?.into_path()
+        };
         let agent_ref = domain_agent_ref(request.agent_ref)?;
         let connection = self.inner.connections.for_agent(&agent_ref)?.current()?;
         let scope = if request.include_commands {
@@ -430,6 +440,11 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         if let HistoryState::Degraded { .. } = session.history_state {
             return Err(history_degraded());
         }
+        let permit = self
+            .inner
+            .directory
+            .reserve_managed(&session.workspace_id)?
+            .map(Arc::from);
         let directory = self.session_directory(&session.workspace_id)?;
         let session_mcp = session_mcp.for_directory(&directory);
         let cwd = directory.into_path();
@@ -449,6 +464,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 &cwd,
                 request.model.as_deref(),
                 &session_mcp,
+                permit,
             )
             .await?;
         // Only now is the move certain, so the old binding can be released. Its
@@ -548,25 +564,6 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             prior_handoff,
             prompt_accepted,
         ))
-    }
-
-    /// Routes one opaque permission response to the actor that registered the request.
-    pub async fn respond_to_permission(
-        &self,
-        request: RespondToPermissionRequest,
-    ) -> Result<RespondToPermissionResponse, RuntimeError> {
-        let _lifecycle = self.inner.lifecycle.lock().await;
-        let session = self.find_session(&request.session_id)?;
-        let handle = self.actor_for(session)?;
-        let (response_sender, response) = oneshot::channel();
-        handle
-            .commands
-            .send(RuntimeCommand::RespondToPermission {
-                request,
-                response: response_sender,
-            })
-            .map_err(runtime_unavailable_with)?;
-        response.await.map_err(runtime_unavailable_with)?
     }
 
     /// Cancels the active prompt without unloading the reusable session actor.
@@ -730,7 +727,20 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             return Ok(handle.clone());
         }
         let (commands, receiver) = mpsc::unbounded_channel();
+        let managed = self
+            .inner
+            .store
+            .is_managed_chat(&session.workspace_id)
+            .map_err(|error| {
+                RuntimeError::internal("failed to verify workspace ownership", error)
+            })?;
         let handle = RuntimeActorHandle {
+            steering_port: Default::default(),
+            managed_version: managed.then(|| {
+                Arc::new(prompt_reservation::ManagedVersion::new(
+                    self.inner.directory.clone(),
+                ))
+            }),
             admission_epoch: Arc::default(),
             cwd: setup.cwd.clone(),
             physical_cwd: ora_utils::path::PhysicalDirectory::open(&setup.cwd).ok(),
@@ -750,6 +760,8 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         tokio::spawn(
             RuntimeActor {
+                steering_port: handle.steering_port.clone(),
+                managed_version: handle.managed_version.clone(),
                 cleanup_outcomes: HashMap::new(),
                 session,
                 cwd: setup.cwd,

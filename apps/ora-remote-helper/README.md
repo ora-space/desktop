@@ -38,7 +38,9 @@ seconds without a message.
   as damaged. Its operation may have run and is never executed again. Other operations of the
   connection are not affected. Its command can still be listed and stopped: the supervisor is the
   process that has the record's `guard` open, and without one the environment of the processes
-  names the operation. Any other failure to read one record is reported for that record alone.
+  names the operation. That a started command lacks its mark of the start shows by what its
+  supervisor left. Any other failure to read one record is reported for that record alone, even if
+  its directory cannot be entered; a supervisor then stops its command on the signal alone.
 - **Removing.** Only acknowledged operations are cleaned up. A write is closed at once. Output is
   removed 7 days after the acknowledgement, or earlier, the oldest first, when a connection keeps
   more than 1 GiB or less than 16 MiB of the disk is free. If that does not help, new writes and
@@ -57,8 +59,9 @@ depends on the file system.
 - Only UTF-8 text is read and changed. Files up to 10 MiB carry a digest of the whole file; larger
   ones can be read in slices but not changed.
 - A change writes the complete new content to a temporary file in the same file system, takes the
-  connection's `lock`, compares the file with the digest the change was based on once more, and
-  renames. A new file is created without replacing one that appeared meanwhile.
+  connection's `lock`, compares the file with the digest the change was based on once more, checks
+  that the path still leads to the file that was read, and renames. A new file is created without
+  replacing one that appeared meanwhile.
 - Owner, group, permissions and extended attributes are kept as far as the account may set them.
   Other hard links to a replaced file keep the old content.
 - Another program can still act between the last comparison and the rename. The lock only binds

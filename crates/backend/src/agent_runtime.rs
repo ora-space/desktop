@@ -93,7 +93,25 @@ impl AgentRuntime {
         &self,
         request: DiscoverAgentRequest,
     ) -> Result<DiscoverAgentResponse, BackendError> {
+        if request.workspace_id == ":managed-discovery:" {
+            return Err(crate::task::workspace_unavailable());
+        }
         Ok(self.inner.discover(request).await?)
+    }
+
+    /// Discover in the dedicated neutral environment, never in an existing chat.
+    pub async fn discover_managed(
+        &self,
+        request: ora_contracts::DiscoverManagedRequest,
+    ) -> Result<DiscoverAgentResponse, BackendError> {
+        Ok(self
+            .inner
+            .discover(DiscoverAgentRequest {
+                agent_ref: request.agent_ref,
+                include_commands: request.include_commands,
+                workspace_id: ":managed-discovery:".into(),
+            })
+            .await?)
     }
 }
 
@@ -179,6 +197,7 @@ pub(crate) fn open_agent_runtime(
             store: DesktopSessionStore { pool: pool.clone() },
             skill_catalog,
             directory: DesktopWorkspaceDirectory {
+                chats_root: home_directory.join("chats"),
                 pool: pool.clone(),
                 relative_path_base,
                 agent_directories,
@@ -209,6 +228,85 @@ impl DesktopSessionStore {
 
 impl SessionStore for DesktopSessionStore {
     type Error = RepositoryError;
+
+    fn is_managed_chat(&self, workspace_id: &WorkspaceId) -> Result<bool, RepositoryError> {
+        ora_db::SqliteWorkspaceRepository::new(self.pool.clone())
+            .find_managed(workspace_id.as_ref())
+            .map(|v| v.is_some())
+            .map_err(RepositoryError::new)
+    }
+    fn managed_binding_stale(&self, id: &SessionId) -> Result<bool, RepositoryError> {
+        ora_db::SqliteWorkspaceRepository::new(self.pool.clone())
+            .managed_binding_stale(id.as_ref())
+            .map_err(RepositoryError::new)
+    }
+    // Take the durable claim at the wire boundary. A preflight failure stays retryable,
+    // whereas a crash between this update and the receipt stays ambiguous.
+    fn claim_managed_delivery(
+        &self,
+        id: &SessionId,
+        intent: Option<&str>,
+    ) -> Result<(), RepositoryError> {
+        let repo = ora_db::SqliteWorkspaceRepository::new(self.pool.clone());
+        let session = self
+            .find_session(id)?
+            .ok_or_else(|| RepositoryError::from_message("missing managed session"))?;
+        let chat = repo
+            .find_managed(session.workspace_id.as_ref())
+            .map_err(RepositoryError::new)?
+            .ok_or_else(|| RepositoryError::from_message("missing managed workspace"))?;
+        if chat.session_id.as_deref() != Some(id.as_ref())
+            || matches!(chat.delivery.as_str(), "accepted" | "acknowledged")
+        {
+            return if intent.is_none() {
+                Ok(())
+            } else {
+                Err(RepositoryError::from_message(
+                    "first delivery already claimed",
+                ))
+            };
+        }
+        if intent != Some(chat.intent_id.as_str()) {
+            return Err(RepositoryError::from_message(
+                "missing or mismatched first delivery intent",
+            ));
+        }
+        if !repo
+            .mark_managed_sending(&chat.intent_id, id.as_ref())
+            .map_err(RepositoryError::new)?
+        {
+            return Err(RepositoryError::from_message(
+                "first delivery is unresolved",
+            ));
+        }
+        Ok(())
+    }
+
+    fn release_managed_delivery(
+        &self,
+        id: &SessionId,
+        intent: &str,
+    ) -> Result<(), RepositoryError> {
+        ora_db::SqliteWorkspaceRepository::new(self.pool.clone())
+            .release_managed_delivery(intent, id.as_ref())
+            .map(|_| ())
+            .map_err(RepositoryError::new)
+    }
+
+    fn mark_managed_accepted(&self, id: &SessionId) -> Result<(), RepositoryError> {
+        let repo = ora_db::SqliteWorkspaceRepository::new(self.pool.clone());
+        if let Some(session) = self.find_session(id)?
+            && let Some(chat) = repo
+                .find_managed(session.workspace_id.as_ref())
+                .map_err(RepositoryError::new)?
+            && chat.session_id.as_deref() == Some(id.as_ref())
+            && chat.delivery == "unknown"
+        {
+            repo.mark_managed_accepted(&chat.intent_id, id.as_ref())
+                .map_err(RepositoryError::new)?;
+        }
+        Ok(())
+    }
 
     fn delete_versions(
         &self,
@@ -412,19 +510,16 @@ fn mcp_runtime_error(error: SessionMcpError) -> RuntimeError {
 
 /// Resolves a Workspace's local directory against the bootstrap path base.
 pub(crate) struct DesktopWorkspaceDirectory {
+    chats_root: PathBuf,
     pool: RepositoryPool,
     relative_path_base: PathBuf,
     agent_directories: AgentDirectories,
     admission: crate::worktree_admission::WorktreeAdmission,
 }
 
-impl WorkspaceDirectory for DesktopWorkspaceDirectory {
-    fn workspace_cwd(&self, workspace_id: &WorkspaceId) -> Result<PathBuf, RuntimeError> {
-        resolve_workspace_cwd(&self.pool, workspace_id, &self.relative_path_base)
-            .map_err(RuntimeError::from)
-    }
-
-    fn session_directory(
+impl DesktopWorkspaceDirectory {
+    /// Resolves where Agent processes run for a Workspace that belongs to a project.
+    fn project_directory(
         &self,
         workspace_id: &WorkspaceId,
     ) -> Result<SessionDirectory, RuntimeError> {
@@ -440,6 +535,64 @@ impl WorkspaceDirectory for DesktopWorkspaceDirectory {
         }
         .map_err(RuntimeError::from)
     }
+}
+
+impl WorkspaceDirectory for DesktopWorkspaceDirectory {
+    fn discovery_cwd(&self) -> Result<PathBuf, RuntimeError> {
+        Ok(crate::managed_chat::discover(&self.chats_root).map_err(crate::managed_chat::local)?)
+    }
+    fn reserve_managed(
+        &self,
+        id: &WorkspaceId,
+    ) -> Result<Option<Box<dyn Send + Sync>>, RuntimeError> {
+        use crate::managed_chat::{db, local, lock, verified};
+        use crate::worktree_admission::{Holder, WorktreeRegion};
+        let repo = ora_db::SqliteWorkspaceRepository::new(self.pool.clone());
+        let Some(chat) = repo.find_managed(id.as_ref()).map_err(db)? else {
+            return Ok(None);
+        };
+        let lease = lock(&self.chats_root, id.as_ref(), false).map_err(local)?;
+        let path = verified(&self.chats_root, &chat)?;
+        let region = WorktreeRegion::resolve_shared(&path)
+            .map_err(|e| BackendError::internal("managed directory admission", e))?;
+        let permit = self
+            .admission
+            .try_shared(
+                region,
+                Holder {
+                    kind: "session",
+                    id: id.to_string(),
+                    name: "Chat".into(),
+                    status: "starting",
+                },
+            )
+            .map_err(BackendError::from)?;
+        repo.mark_managed_used(id.as_ref(), &chat.identity)
+            .map_err(db)?;
+        Ok(Some(Box::new((lease, permit))))
+    }
+    fn workspace_cwd(&self, workspace_id: &WorkspaceId) -> Result<PathBuf, RuntimeError> {
+        if let Some(path) =
+            crate::managed_chat::resolve(&self.pool, &self.chats_root, workspace_id.as_ref())?
+        {
+            return Ok(path);
+        }
+        resolve_workspace_cwd(&self.pool, workspace_id, &self.relative_path_base)
+            .map_err(RuntimeError::from)
+    }
+
+    fn session_directory(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Result<SessionDirectory, RuntimeError> {
+        // A chat without a project runs in its own verified directory, which holds its files.
+        if let Some(path) =
+            crate::managed_chat::resolve(&self.pool, &self.chats_root, workspace_id.as_ref())?
+        {
+            return Ok(SessionDirectory::Project(path));
+        }
+        self.project_directory(workspace_id)
+    }
 
     fn admit_prompt(
         &self,
@@ -448,8 +601,21 @@ impl WorkspaceDirectory for DesktopWorkspaceDirectory {
     ) -> Result<Option<Arc<dyn ora_agent_runtime::PromptReservation>>, RuntimeError> {
         use crate::worktree_admission::{Holder, WorktreeRegion};
 
-        let directory = self.session_directory(&session.workspace_id)?;
-        let region = WorktreeRegion::resolve_shared(directory.path()).map_err(|error| {
+        let repo = ora_db::SqliteWorkspaceRepository::new(self.pool.clone());
+        let id = session.workspace_id.as_ref();
+        let (path, managed) =
+            if let Some(chat) = repo.find_managed(id).map_err(crate::managed_chat::db)? {
+                let lease = crate::managed_chat::lock(&self.chats_root, id, false)
+                    .map_err(crate::managed_chat::local)?;
+                let path = crate::managed_chat::verified(&self.chats_root, &chat)?;
+                (path, Some((lease, self.chats_root.clone(), chat)))
+            } else {
+                (
+                    self.project_directory(&session.workspace_id)?.into_path(),
+                    None,
+                )
+            };
+        let region = WorktreeRegion::resolve_shared(&path).map_err(|error| {
             BackendError::internal("cannot verify session worktree identity", error)
         })?;
         let workflow = if workflow_owner.is_some() {
@@ -494,6 +660,16 @@ impl WorkspaceDirectory for DesktopWorkspaceDirectory {
                 parent,
             )
             .map_err(BackendError::from)?;
+        if let Some((lease, root, chat)) = managed {
+            repo.mark_managed_used(id, &chat.identity)
+                .map_err(crate::managed_chat::db)?;
+            return Ok(Some(Arc::new(DesktopPrompt {
+                ticket,
+                _lease: lease,
+                root,
+                chat,
+            })));
+        }
         Ok(Some(Arc::new(ticket)))
     }
 }
@@ -569,5 +745,31 @@ impl<Event: Send + 'static> SessionEventStream<Event> {
 impl<Event> From<ora_agent_runtime::SessionEventStream<Event>> for SessionEventStream<Event> {
     fn from(inner: ora_agent_runtime::SessionEventStream<Event>) -> Self {
         Self { inner }
+    }
+}
+
+/// Retain the ID lease until the same terminal evidence as the physical ticket.
+struct DesktopPrompt {
+    ticket: crate::worktree_admission::SharedTicket,
+    _lease: std::fs::File,
+    root: PathBuf,
+    chat: ora_db::ManagedChat,
+}
+impl ora_agent_runtime::PromptReservation for DesktopPrompt {
+    fn mark_stop_unconfirmed(&self) {
+        self.ticket.mark_stop_unconfirmed()
+    }
+    fn admit_provider_attempt(&self) -> Result<(), RuntimeError> {
+        crate::managed_chat::verified(&self.root, &self.chat)?;
+        self.ticket.admit_provider_attempt()
+    }
+    fn is_provider_attempt_temporarily_blocked(&self, e: &RuntimeError) -> bool {
+        self.ticket.is_provider_attempt_temporarily_blocked(e)
+    }
+    fn verify_cwd(&self, path: &Path) -> Result<(), RuntimeError> {
+        if crate::managed_chat::verified(&self.root, &self.chat)? != path {
+            return Err(crate::task::workspace_unavailable().into());
+        }
+        self.ticket.verify_cwd(path)
     }
 }

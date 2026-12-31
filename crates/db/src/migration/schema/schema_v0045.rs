@@ -1,18 +1,23 @@
 use super::Migration;
 
 const UP_STATEMENTS: &[&str] = &[
-    // Set while a server is being added: its login is already tested, but nobody has decided to
-    // keep it. Whatever is still marked when Ora starts was left behind.
-    r#"ALTER TABLE remote_connections
-    ADD COLUMN is_draft INTEGER NOT NULL DEFAULT 0 CHECK (is_draft IN (0, 1));"#,
+    // Calls of an agent that were not carried out because the server could not be used. The agent
+    // gets to know when it can try again, also after Ora was restarted. `key` identifies the tool
+    // with its arguments, so asking for the same thing again does not count twice.
+    r#"CREATE TABLE remote_missed_calls (
+    session_id    TEXT NOT NULL,
+    key           TEXT NOT NULL,
+    connection_id TEXT NOT NULL,
+    tool          TEXT NOT NULL,
+    subject       TEXT NOT NULL,
+    missed_at     INTEGER NOT NULL,
+    PRIMARY KEY (session_id, key)
+) WITHOUT ROWID;"#,
 ];
 
-const DOWN_STATEMENTS: &[&str] = &[
-    r#"DELETE FROM remote_connections WHERE is_draft = 1;"#,
-    r#"ALTER TABLE remote_connections DROP COLUMN is_draft;"#,
-];
+const DOWN_STATEMENTS: &[&str] = &[r#"DROP TABLE remote_missed_calls;"#];
 
-/// Tells servers that are only being added from saved ones.
+/// Adds the calls on servers that an agent has to hear about once the server can be used again.
 pub fn migration() -> Migration {
     Migration::new("0045", UP_STATEMENTS, DOWN_STATEMENTS)
 }

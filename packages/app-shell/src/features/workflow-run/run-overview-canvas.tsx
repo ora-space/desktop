@@ -1,3 +1,11 @@
+import { StageOverview } from "../workflow-editor/stage-overview";
+import {
+  useStageOverview,
+  useStageFold,
+  type StageFold,
+} from "../workflow-editor/use-stage-fold";
+import { showStageStatus, stageProgress } from "./stage-progress";
+import { runStatusTone } from "./run-status-style";
 import { StageProvider } from "../workflow-editor/workflow-stage-navigation";
 import { RunStageNavigation } from "./run-stage-navigation";
 import {
@@ -68,6 +76,7 @@ const DEFAULT_EDGE_OPTIONS = {
 } satisfies DefaultEdgeOptions;
 
 interface RunOverviewCanvasProps {
+  stageFold?: StageFold;
   /** Progress excludes disconnected nodes that remain visible on the canvas. */
   progressRun?: GraphWorkflowRun;
   run: GraphWorkflowRun;
@@ -91,33 +100,44 @@ interface RunOverviewCanvasProps {
  * reads as a top-to-bottom jump when switching from Theater.
  */
 function OverviewViewportController({
+  memory,
   containerRef,
   snapshotId,
   fitRequestKey,
   userAdjustedRef,
 }: {
+  memory?: StageFold["saved"];
   containerRef: RefObject<HTMLDivElement | null>;
   snapshotId: string;
   fitRequestKey: number;
   userAdjustedRef: MutableRefObject<boolean>;
 }) {
-  const { fitView } = useReactFlow();
+  const { fitView, setViewport } = useReactFlow();
   const suppressResizeFitRef = useRef(true);
 
   useEffect(() => {
-    userAdjustedRef.current = false;
+    const saved = memory?.();
+    userAdjustedRef.current = !!saved;
     // Ignore ResizeObserver callbacks that fire from the Theater→Overview
     // layout swap; those would otherwise queue a second fit right after mount.
     suppressResizeFitRef.current = true;
     const frame = requestAnimationFrame(() => {
-      void fitView({ padding: FIT_PADDING, duration: 0 });
+      if (saved) void setViewport(saved);
+      else void fitView({ padding: FIT_PADDING, duration: 0 });
       // Allow resize auto-fit only after the enter fit has committed.
       requestAnimationFrame(() => {
         suppressResizeFitRef.current = false;
       });
     });
     return () => cancelAnimationFrame(frame);
-  }, [fitRequestKey, fitView, snapshotId, userAdjustedRef]);
+  }, [
+    fitRequestKey,
+    fitView,
+    snapshotId,
+    userAdjustedRef,
+    memory,
+    setViewport,
+  ]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -211,6 +231,7 @@ function RunOverviewViewportControls({ onFit }: { onFit: () => void }) {
  * Clicking a node focuses it for Theater (caller switches mode).
  */
 export function RunOverviewCanvas({
+  stageFold,
   progressRun,
   run,
   focusedNodeId,
@@ -223,6 +244,21 @@ export function RunOverviewCanvas({
   const containerRef = useRef<HTMLDivElement>(null);
   const userAdjustedRef = useRef(false);
   const snapshot = run.definitionSnapshot;
+  const localFold = useStageFold(snapshot.id, true);
+  const fold = stageFold ?? localFold;
+  const overview = useStageOverview(snapshot, fold);
+  const groups = useMemo(
+    () => (overview ? stageProgress(progressRun ?? run) : null),
+    [overview, progressRun, run],
+  );
+  const unused = useMemo(() => {
+    const active = new Set(
+      (progressRun ?? run).definitionSnapshot.nodes.map((n) => n.id),
+    );
+    return new Set(
+      snapshot.nodes.filter((n) => !active.has(n.id)).map((n) => n.id),
+    );
+  }, [progressRun, run, snapshot]);
   const nodeStates = useMemo(() => projectLoopRoundNodeStates(run, {}), [run]);
   const visibleRun = useMemo(() => ({ ...run, nodeStates }), [run, nodeStates]);
   const focus = useMemo(
@@ -306,6 +342,119 @@ export function RunOverviewCanvas({
     });
   }, [snapshot.edges, nodeStates]);
 
+  if (overview && fold.mode.kind === "overview")
+    return (
+      <div
+        className="relative min-h-0 flex-1"
+        aria-label={t("workflowRun.overview.label")}
+      >
+        <StageProvider
+          raw={snapshot.stageLayout}
+          nodes={snapshot.nodes}
+          fold={fold}
+        >
+          <StageOverview
+            view={overview}
+            fold={fold}
+            fitKey={fitRequestKey}
+            reserve={reserveReviewControls}
+            unused={unused}
+            onSelect={onFocusNode}
+            status={(ids, stage) => {
+              if (!stage)
+                return ids.map((id) => {
+                  const state = nodeStates[id];
+                  return state ? (
+                    <span key={id}>
+                      {t(runStatusTone(state.status).labelKey)}
+                    </span>
+                  ) : null;
+                });
+              const members = new Set(ids);
+              const notices = new Set<string>();
+              const entries = (groups?.get(stage) ?? []).flatMap((g) =>
+                g.members
+                  .filter((m) => {
+                    if (!members.has(m.id)) return false;
+                    if (m.uncertain)
+                      notices.add(t("workflowRun.stage.unknown"));
+                    if (showStageStatus(g, m.status, m.uncertain)) return true;
+                    if (g.position.terminal)
+                      notices.add(
+                        t(runStatusTone(g.position.terminal).labelKey),
+                      );
+                    return false;
+                  })
+                  .map((m) => ({ m, p: g.position })),
+              );
+              const statuses = [...new Set(entries.map((e) => e.m.status))];
+              return (
+                <>
+                  {[...notices].map((label) => (
+                    <span key={label}>{label}</span>
+                  ))}
+                  {statuses.map((status) => {
+                    const tone = runStatusTone(
+                      status === "skipped" ? "inactive" : status,
+                    );
+                    const label = t(
+                      status === "skipped"
+                        ? "workflowRun.stage.skipped"
+                        : status === "idle"
+                          ? "workflowRun.stage.unstarted"
+                          : tone.labelKey,
+                    );
+                    const positions = entries.filter(
+                      (e) => e.m.status === status,
+                    );
+                    return (
+                      <details key={status} className="max-w-full">
+                        <summary
+                          className={
+                            "cursor-pointer rounded px-1 " + tone.badge
+                          }
+                        >
+                          {label} {positions.length}
+                        </summary>
+                        {positions.map(({ m, p }) => (
+                          <button
+                            type="button"
+                            key={JSON.stringify([m.id, p.owner, p.key])}
+                            className="block truncate underline"
+                            onClick={() =>
+                              onFocusNode(
+                                m.id,
+                                p.kind === "round" && p.established
+                                  ? { kind: "loop", roundId: p.key }
+                                  : p.kind === "item" && p.index !== undefined
+                                    ? { kind: "iteration", iteration: p.index }
+                                    : undefined,
+                              )
+                            }
+                          >
+                            {m.title}{" "}
+                            {p.owner
+                              ? t("workflowRun.stage." + p.kind) +
+                                " " +
+                                (p.index ?? "–")
+                              : ""}
+                          </button>
+                        ))}
+                      </details>
+                    );
+                  })}
+                </>
+              );
+            }}
+          >
+            <RunStageNavigation
+              run={progressRun ?? run}
+              onFocus={onFocusNode}
+            />
+          </StageOverview>
+        </StageProvider>
+      </div>
+    );
   return (
     <div
       ref={containerRef}
@@ -314,6 +463,7 @@ export function RunOverviewCanvas({
     >
       <ReactFlowProvider>
         <StageProvider
+          fold={overview ? fold : undefined}
           key={run.snapshotId ?? run.id}
           raw={snapshot.stageLayout}
           nodes={snapshot.nodes}
@@ -341,7 +491,8 @@ export function RunOverviewCanvas({
               minZoom={MIN_WORKFLOW_ZOOM}
               maxZoom={MAX_WORKFLOW_ZOOM}
               proOptions={{ hideAttribution: true }}
-              onMoveEnd={(event) => {
+              onMoveEnd={(event, viewport) => {
+                if (overview) fold.remember(viewport);
                 // Programmatic fitView reports a null event; user gestures do not.
                 if (event !== null) {
                   userAdjustedRef.current = true;
@@ -353,6 +504,7 @@ export function RunOverviewCanvas({
               className="h-full w-full"
             >
               <OverviewViewportController
+                memory={overview ? fold.saved : undefined}
                 containerRef={containerRef}
                 snapshotId={snapshot.id}
                 fitRequestKey={fitRequestKey}

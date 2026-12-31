@@ -10,7 +10,11 @@ import {
 } from "@ora/ui";
 import { useOptionalPlatform, usePlatform } from "../../../platform";
 import { useTranslation } from "react-i18next";
-import { joinOsAbsolutePath } from "../../../lib/workspace-path";
+import {
+  isAbsoluteWorkspacePath,
+  joinOsAbsolutePath,
+} from "../../../lib/workspace-path";
+import { parseChatHref } from "./parse";
 import { ChatExternalLink } from "../chat-external-link";
 import {
   fileNavigationLocation,
@@ -135,14 +139,27 @@ export function ChatFileLink({
   }
 
   const filesBlocked =
-    (navigation?.filesScope === "pending" ||
-      navigation?.filesScope === "unavailable") &&
-    (classified.kind === "files" ||
-      classified.kind === "directory" ||
-      classified.kind === "artifact");
+    navigation?.filesScope === "pending" ||
+    navigation?.filesScope === "unavailable";
+  const needsFiles =
+    classified.kind === "files" ||
+    classified.kind === "directory" ||
+    classified.kind === "artifact";
+  // Only an explicitly absolute citation can be revealed without a Files scope.
+  // An index hit may have a different spelling, including a relative one.
+  const parsed = filesBlocked && needsFiles ? parseChatHref(raw) : null;
+  // On a server the same spelling names another file, so nothing here may reveal it.
+  const revealPath =
+    parsed?.kind === "file" &&
+    chatLink?.onServer !== true &&
+    isAbsoluteWorkspacePath(parsed.path) &&
+    host?.locationActions.openDocument &&
+    host.locationActions.canRevealInFileManager !== false
+      ? parsed.path.replace(/^\/(?=[a-z]:[\\/])/i, "").replaceAll("\\", "/")
+      : null;
   if (
     classified.kind === "none" ||
-    filesBlocked ||
+    (filesBlocked && needsFiles && !revealPath) ||
     chatLink === null ||
     navigation === null
   ) {
@@ -158,6 +175,8 @@ export function ChatFileLink({
       raw={raw}
       className={className}
       initial={classified}
+      filesBlocked={filesBlocked}
+      revealPath={revealPath}
     >
       {children}
     </LinkedChatFile>
@@ -170,12 +189,16 @@ function LinkedChatFile({
   raw,
   className,
   initial,
+  filesBlocked,
+  revealPath,
   children,
 }: {
   source: "inline-code" | "href";
   raw: string;
   className?: string;
   initial: FileLinkClassification;
+  filesBlocked: boolean;
+  revealPath: string | null;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -231,7 +254,9 @@ function LinkedChatFile({
   // Explorer / VS Code / copy need a host path. Hide them until cwd is known
   // rather than handing a worktree-relative path to the OS.
   const osPath =
-    cwd === null ? null : joinOsAbsolutePath(classified.displayPath, cwd);
+    revealPath || cwd === null
+      ? null
+      : joinOsAbsolutePath(classified.displayPath, cwd);
   // These read and open files of this computer, where a path of a server names another file.
   const actions = useDocumentActions(onServer ? null : osPath);
   const ariaLabel = t(
@@ -244,6 +269,7 @@ function LinkedChatFile({
     .filter((part) => part !== undefined && part !== "")
     .join(" ");
   const showsDiff = classified.kind === "diff" && !onServer;
+  const showPreviewInFiles = showsDiff && !filesBlocked;
   const diffBadge = showsDiff ? (
     <span
       className={CHAT_DIFF_BADGE_CLASS}
@@ -262,9 +288,15 @@ function LinkedChatFile({
   const buttonProps = {
     type: "button" as const,
     className: linkClassName,
-    title: classified.displayPath,
-    "aria-label": ariaLabel,
+    title: revealPath ?? classified.displayPath,
+    "aria-label": revealPath
+      ? `${t("locationActions.explorer")} ${revealPath}`
+      : ariaLabel,
     onClick: () => {
+      if (revealPath) {
+        void reveal();
+        return;
+      }
       if (classified.kind === "document") {
         void actions.launch("document");
         return;
@@ -274,9 +306,10 @@ function LinkedChatFile({
   };
 
   const reveal = async () => {
-    if (!osPath || onServer || !locationActions.openDocument) return;
+    const target = revealPath ?? osPath;
+    if (!target || onServer || !locationActions.openDocument) return;
     try {
-      await locationActions.openDocument(osPath, "explorer");
+      await locationActions.openDocument(target, "explorer");
     } catch {
       toast.error(t("locationActions.documentFailed"));
     }
@@ -292,12 +325,13 @@ function LinkedChatFile({
     }
   };
 
-  const hasContextMenu = osPath !== null || showsDiff;
+  const hasContextMenu =
+    revealPath !== null || osPath !== null || showPreviewInFiles;
 
   return (
     <ContextMenu
       onOpenChange={(open) => {
-        if (open) void actions.probe();
+        if (open && !revealPath) void actions.probe();
       }}
     >
       <ContextMenuTrigger
@@ -319,11 +353,17 @@ function LinkedChatFile({
       )}
       {hasContextMenu && (
         <ContextMenuContent>
+          {revealPath && (
+            <ContextMenuItem onClick={() => void reveal()}>
+              {t("locationActions.explorer")}
+            </ContextMenuItem>
+          )}
           {osPath !== null && (
             <>
               {!onServer && (
                 <>
-                  {classified.kind !== "document" && !showsDiff && (
+                  {classified.kind !== "document" &&
+                    classified.kind !== "diff" && (
                     <ContextMenuItem
                       onClick={() => openClassified(classified, navigation)}
                     >
@@ -359,8 +399,8 @@ function LinkedChatFile({
               </ContextMenuItem>
             </>
           )}
-          {osPath !== null && showsDiff && <ContextMenuSeparator />}
-          {showsDiff && (
+          {osPath !== null && showPreviewInFiles && <ContextMenuSeparator />}
+          {showPreviewInFiles && (
             <ContextMenuItem
               onClick={() =>
                 navigation.openWorkspaceFile(

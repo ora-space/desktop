@@ -110,6 +110,8 @@ fn mcp_calls(package_root: &Path) -> Result<Vec<Value>, Box<dyn std::error::Erro
 /// Sends a human continuation through the workflow-owned session's ordinary prompt boundary.
 async fn follow_up(backend: &Backend, session_id: &str) -> TestResult {
     drain_prompt(backend.sessions().prompt(PromptSessionRequest {
+        queued: false,
+        managed_intent_id: None,
         session_id: session_id.to_string(),
         model: None,
         message_id: None,

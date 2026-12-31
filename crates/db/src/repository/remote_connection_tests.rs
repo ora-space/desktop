@@ -256,6 +256,11 @@ fn lists_credentials_that_are_out_of_use() {
         repository.leftover_credentials().expect("list"),
         vec![deleted.clone()]
     );
+    let gone = RemoteConnectionId::new("never-stored");
+    assert_eq!(
+        [&deleted, &kept, &gone].map(|id| repository.is_credential_unused(id).expect("state")),
+        [true, false, true]
+    );
     for id in [&deleted, &kept] {
         repository.credential_removed(id).expect("record");
     }

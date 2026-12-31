@@ -48,6 +48,7 @@ export function useRemoteConnectionDependents(id: string, enabled: boolean) {
 
 /**
  * Runs one operation on the connections and reads them again afterwards, whether it worked or not.
+ * It stays pending until they are read, so nothing that waits for it acts on the list as it was.
  * Several can run at once, for example a test and the answer it waits for.
  */
 export function useRemoteConnectionAction<Input, Output>(
@@ -62,6 +63,6 @@ export function useRemoteConnectionAction<Input, Output>(
     mutationFn: (input: Input) => run(client.remoteConnection, input),
     // The input can be a password, which must not stay in the cache once its dialog is gone.
     gcTime: 0,
-    onSettled: () => void invalidateRemoteConnections(queryClient),
+    onSettled: () => invalidateRemoteConnections(queryClient),
   });
 }

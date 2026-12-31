@@ -18,6 +18,7 @@ export function useAgentDiscovery(
   agentRef: string | null,
   workspaceId: string | null,
   scope: AgentDiscoveryScope = "modelsAndCommands",
+  managedDraft = false,
 ) {
   const client = useContractsClient();
   const queryClient = useQueryClient();
@@ -27,34 +28,44 @@ export function useAgentDiscovery(
   )?.status;
   const ready = runtimeStatus === "ready";
   const query = useQuery({
-    queryKey: agentRuntimeKeys.agentDiscovery(agentRef, workspaceId, scope),
+    queryKey: agentRuntimeKeys.agentDiscovery(
+      agentRef,
+      managedDraft ? "managed-draft" : workspaceId,
+      scope,
+    ),
     queryFn: () =>
-      client.agentRuntime
-        .discover({
-          agentRef: agentRef!,
-          workspaceId: workspaceId!,
-          includeCommands: scope === "modelsAndCommands",
-        })
-        .catch((error: unknown) => {
-          // Discovery resolves the workspace folder before asking the plugin. A refusal here
-          // usually means the folder vanished after the workspace list last probed it, so the
-          // list is refreshed and the composer can name the missing folder instead of showing
-          // an agent with no models.
-          if (
-            error instanceof RemoteContractError &&
-            error.code === "workspace_unavailable"
-          ) {
-            void refreshWorkspaceDirectories(queryClient);
-          }
-          throw error;
-        }),
-    enabled: agentRef !== null && workspaceId !== null && ready,
+      managedDraft
+        ? client.session.discoverManaged({
+            agentRef: agentRef!,
+            includeCommands: scope === "modelsAndCommands",
+          })
+        : client.agentRuntime
+            .discover({
+              agentRef: agentRef!,
+              workspaceId: workspaceId!,
+              includeCommands: scope === "modelsAndCommands",
+            })
+            .catch((error: unknown) => {
+              // Discovery resolves the workspace folder before asking the plugin. A refusal here
+              // usually means the folder vanished after the workspace list last probed it, so the
+              // list is refreshed and the composer can name the missing folder instead of showing
+              // an agent with no models.
+              if (
+                error instanceof RemoteContractError &&
+                error.code === "workspace_unavailable"
+              ) {
+                void refreshWorkspaceDirectories(queryClient);
+              }
+              throw error;
+            }),
+    enabled:
+      agentRef !== null && (workspaceId !== null || managedDraft) && ready,
     retry: false,
     // Discovery is a real plugin call that may start a one-shot agent process,
     // so navigating between chat surfaces must not re-run it. What makes a
     // catalog stale is an event — an agent started, a plugin installed, enabled, or
     // removed, the Skills changed — and each of those invalidates this key explicitly.
-    staleTime: 5 * 60 * 1000,
+    staleTime: managedDraft ? 0 : 5 * 60 * 1000,
   });
   return {
     ...query,
@@ -65,7 +76,7 @@ export function useAgentDiscovery(
     isLoading:
       query.isLoading ||
       (agentRef !== null &&
-        workspaceId !== null &&
+        (workspaceId !== null || managedDraft) &&
         (statuses === undefined || runtimeStatus === "starting")),
   };
 }

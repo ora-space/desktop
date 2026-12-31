@@ -1,7 +1,7 @@
 //! How the record changes. Reports may arrive late, twice or out of order, so every rule only
 //! ever moves an operation forward, and the first outcome stays.
 
-use ora_domain::{RemoteOperation, RemoteOperationPhase};
+use ora_domain::{RemoteOperation, RemoteOperationPhase, RemoteRegistration};
 use ora_remote_protocol::{
     ErrorCode, OperationOutcome, OperationReport, OperationState, ProcessEvidence, RemoteProcess,
     RemoteProcesses, UnreadableOperation, WriteReceipt,
@@ -22,8 +22,11 @@ pub(crate) enum Answer {
 pub(crate) fn observe(operation: &mut RemoteOperation, report: &OperationReport) {
     let was_finished = operation.phase == RemoteOperationPhase::Finished;
     // One that was given up as evidence does not become evidence again, see `agrees`.
-    if !was_finished || operation.registered_at.is_some() {
-        operation.registered_at = Some(millis(report.registered_at_ms));
+    if !was_finished || operation.registration.is_some() {
+        operation.registration = Some(RemoteRegistration {
+            epoch: stored_number(report.epoch.value()),
+            number: stored_number(report.registration),
+        });
     }
     let is_news = match &report.state {
         OperationState::Registered => !was_finished,
@@ -34,7 +37,7 @@ pub(crate) fn observe(operation: &mut RemoteOperation, report: &OperationReport)
             !was_finished
         }
         OperationState::Finished { at_ms, outcome } => {
-            finish(operation, &outcome.clone().into(), millis(*at_ms));
+            finish(operation, &outcome.clone().into(), stored_number(*at_ms));
             // Once nothing is left of a finished command, nothing can come back.
             !was_finished || operation.processes.is_some()
         }
@@ -69,7 +72,7 @@ pub(crate) fn settle(operation: &mut RemoteOperation, answer: &Answer, is_proof:
             }
         }
         Answer::Unreadable(found) => give_up(operation, found, now),
-        Answer::Missing if is_proof && operation.registered_at.is_none() => {
+        Answer::Missing if is_proof && operation.registration.is_none() => {
             conclude(
                 operation,
                 &Outcome::NotExecuted(NotExecuted::NeverArrived),
@@ -111,7 +114,7 @@ pub(crate) fn is_final(operation: &RemoteOperation, found: &UnreadableOperation)
 /// Whether an answer fits what the server said about the operation before. If it does not, the
 /// server's record went back to an older state.
 pub(crate) fn agrees(operation: &RemoteOperation, answer: &Answer) -> bool {
-    if operation.registered_at.is_none() {
+    if operation.registration.is_none() {
         return true;
     }
     let report = match answer {
@@ -132,8 +135,22 @@ pub(crate) fn agrees(operation: &RemoteOperation, answer: &Answer) -> bool {
         }
         (Some(_), OperationState::Registered | OperationState::Started { .. }) => false,
         (None, OperationState::Registered) => operation.phase == RemoteOperationPhase::Dispatched,
-        (None, OperationState::Started { .. } | OperationState::Finished { .. }) => true,
+        (None, OperationState::Started { .. }) => true,
+        (None, OperationState::Finished { outcome, .. }) => {
+            operation.phase != RemoteOperationPhase::Started
+                || !denies_start(outcome, report.was_started)
+        }
     }
+}
+
+/// Whether the outcome means that the operation was never even marked as started. A started one
+/// may also turn out to have had no effect, which is no contradiction.
+fn denies_start(outcome: &OperationOutcome, was_started: Option<bool>) -> bool {
+    let OperationOutcome::NotExecuted(error) = outcome else {
+        return false;
+    };
+    // A helper that does not say uses this code for both.
+    !was_started.unwrap_or(error.code != ErrorCode::Superseded)
 }
 
 /// Decides the outcome of an operation about which the server has nothing to say, so it is not
@@ -141,7 +158,7 @@ pub(crate) fn agrees(operation: &RemoteOperation, answer: &Answer) -> bool {
 pub(crate) fn conclude(operation: &mut RemoteOperation, outcome: &Outcome, now: i64) {
     finish(operation, outcome, now);
     // Nothing can be arranged with the server any more either.
-    operation.registered_at = None;
+    operation.registration = None;
     operation.processes = None;
     operation.acknowledged = true;
     if let Some(stop) = &mut operation.stop {
@@ -207,8 +224,8 @@ fn is_same(left: &Outcome, right: &Outcome) -> bool {
     without_change(left) == without_change(right)
 }
 
-fn millis(at: u64) -> i64 {
-    i64::try_from(at).unwrap_or(i64::MAX)
+fn stored_number(number: u64) -> i64 {
+    i64::try_from(number).unwrap_or(i64::MAX)
 }
 
 #[cfg(test)]

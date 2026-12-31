@@ -13,7 +13,44 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         events: &mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
         end_report: &PromptEndReport,
         attempt: &PromptAttempt,
+        named_model: bool,
     ) -> Option<SessionChannel> {
+        // Catch events that arrived after the previous operation ended but before this command
+        // was accepted. Setup updates in `pending_updates` are intentional and stay separate.
+        // Named managed first sends drained before publishing and checking setup.
+        if self.managed_version.is_none() || !named_model {
+            drain_idle_events(self, &mut channel).await;
+        }
+        if let Ok(control) = channel.controls.try_recv() {
+            match control {
+                SessionControl::QueueOverflow => {
+                    end_report.record(PromptEndCause::Unknown);
+                    let _ = end_report.send_terminal(
+                        events,
+                        Err(session_event_overflow("session event queue overflowed")),
+                    );
+                    self.isolate_channel(channel).await;
+                    // A rebuild resend continues a recorded turn, which fails on Ora's side (D2).
+                    if attempt.skip_record {
+                        let failure = crate::turn_failure::internal_failure();
+                        self.end_turn_with(StopReason::Cancelled, None, Some(failure), false);
+                    }
+                    followers.finish(StopReason::Cancelled);
+                    return None;
+                }
+                SessionControl::ConnectionLost(error) => {
+                    end_report.record(PromptEndCause::SessionCrashed);
+                    self.fail_prompt(events, end_report, error);
+                    // The Agent was lost before the rebuild resend of a recorded turn (D2).
+                    if attempt.skip_record {
+                        let failure = crate::turn_failure::agent_unavailable_failure();
+                        self.end_turn_with(StopReason::Cancelled, None, Some(failure), false);
+                    }
+                    followers.finish(StopReason::Cancelled);
+                    return None;
+                }
+            }
+        }
         while let Some(notification) = channel.pending_updates.pop_front() {
             let update = notification.update;
             // The stream already started with the current options.
@@ -71,6 +108,12 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 test
             }
         });
+        // Repeating an unattended queued request can duplicate an external side effect.
+        let windows = if record_prompt.queued {
+            &windows[..1]
+        } else {
+            windows
+        };
         PromptLiveness::for_policy(windows, inactivity_policy)
     }
 
@@ -84,6 +127,20 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         end_report: PromptEndReport,
         events: mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
     ) {
+        // Setup has already published the attached provider's real choices. Leave the
+        // replacement pending for reselection, without starting or recording a turn.
+        if self.managed_version.is_some()
+            && let Some(model) = record_prompt.managed_model.as_deref()
+            && !crate::model_config::confirms_model(&self.reported_config_options, model)
+        {
+            self.record_cleanup(operation_id, Ok(()));
+            end_report.record(PromptEndCause::Unknown);
+            let error = crate::support::agent_model_discovery_failed(std::io::Error::other(
+                "attached managed session did not confirm the requested model",
+            ));
+            let _ = end_report.send_terminal(&events, Err(error));
+            return;
+        }
         let turn_id = uuid::Uuid::new_v4().to_string();
         self.branch_handoff_in_turn = false;
         if events

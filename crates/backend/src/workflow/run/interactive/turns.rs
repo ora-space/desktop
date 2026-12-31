@@ -677,6 +677,8 @@ mod tests {
     ) -> PromptSessionRequest {
         PromptSessionRequest {
             message_id: None,
+            queued: false,
+            managed_intent_id: None,
             session_id: "session-1".to_string(),
             prompt,
             model: None,

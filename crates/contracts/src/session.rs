@@ -1,8 +1,10 @@
+mod managed;
 use crate::session_branch::{SessionForkKind, SessionForkMode, SessionSourceRange};
 use agent_client_protocol_schema::v1::{
     AvailableCommand, ContentBlock, PermissionOption, SessionConfigOption, SessionUpdate,
     StopReason, ToolCallUpdate,
 };
+pub use managed::*;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -220,6 +222,9 @@ pub struct Session {
     pub source_ranges: Vec<SessionSourceRange>,
 }
 
+mod steering;
+pub use steering::*;
+
 /// Sets one selectable configuration option on a persisted session.
 ///
 /// `value` is the chosen option's value id. Only id-valued options are
@@ -336,6 +341,15 @@ pub struct SelectedSkill {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "session.ts")]
 pub struct PromptSessionRequest {
+    /// Queued follow-ups have a durable host-side delivery record. Never retry them on silence.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub queued: bool,
+    /// Present only for the first dispatch of a managed draft. Never treat a delayed
+    /// duplicate as a follow-up, even after the original prompt has finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub managed_intent_id: Option<String>,
     pub session_id: String,
     #[ts(type = "Array<import(\"@agentclientprotocol/sdk\").ContentBlock>")]
     pub prompt: Vec<ContentBlock>,
@@ -561,6 +575,10 @@ pub enum PromptSessionEvent {
     /// uses this boundary to decide whether a pre-accept failure should clean up the new branch
     /// and restore the composer, or whether a post-accept failure should keep the branch.
     PromptAccepted {
+        /// The current adapter version passed normal, failed and cancelled turn checks.
+        #[serde(default, rename = "queueSafe")]
+        #[ts(as = "Option<bool>", optional)]
+        queue_safe: bool,
         #[serde(rename = "turnId")]
         turn_id: String,
         /// First history record `seq` of the recorded user message, when available.
@@ -768,10 +786,16 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     SwitchSessionAgentResponse::export(config)?;
     ResumeSessionHistoryRequest::export(config)?;
     ResumeSessionHistoryResponse::export(config)?;
+    SteeringTarget::export(config)?;
+    SteeringInput::export(config)?;
+    SteeringOutcome::export(config)?;
+    SteerSessionRequest::export(config)?;
+    SteerSessionResponse::export(config)?;
     SetSessionConfigRequest::export(config)?;
     SetSessionConfigResponse::export(config)?;
     GetSessionOptionsRequest::export(config)?;
     GetSessionOptionsResponse::export(config)?;
+    managed::export(config)?;
     StartSessionRequest::export(config)?;
     StartSessionResponse::export(config)?;
     GetSessionRequest::export(config)?;
@@ -832,6 +856,8 @@ mod tests {
         let metadata = Map::from_iter([("ora.dev/source".to_string(), json!("composer"))]);
         let request = PromptSessionRequest {
             message_id: None,
+            queued: false,
+            managed_intent_id: None,
             session_id: "session-1".to_string(),
             prompt: vec![ContentBlock::Text(TextContent::new("hello").meta(metadata))],
             record_prompt: None,

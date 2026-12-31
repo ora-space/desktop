@@ -56,7 +56,11 @@ Backend 启动时，遗留的 `Running` 会话行被协调为 `Stopped`，然后
 
 ### 权限
 
-Ora 目前没有用户可配置的审批策略。活跃的 actor 立即答复每个权限请求，走的是与用户选择相同的路径，优先选择 `AllowOnce`，只有 Agent 没有提供一次性选项时才用 `AllowAlways`。记住的选择由 Agent 自己持久化：Claude 会把它写进项目的 `.claude/settings.local.json`，在 Node 上这就是用户仓库的 checkout，会随 Revision 交付；在 Desktop 上则会留下一条用户从未做出的批准。不提供任何允许选项的请求会取消本轮。没有 prompt 进行时到达的请求以取消答复。
+Desktop 托管聊天默认每次询问。用户可以拒绝，或选用 Agent 提供的 `AllowOnce`。即使用户为当前版本开启自动允许，Ora 也只会选择 `AllowOnce`。如果 Agent 只提供永久允许，用户只能拒绝。自动允许只在当前运行时绑定内有效，重建绑定、切换 Agent、启动新版本或重启 Desktop 后都要重新选择。
+
+等待用户答复的时间不计入静默超时。普通授权答复后恢复完整的静默窗口。子代理授权不会重置父级计时，等待结束时至少保留等待前的剩余时间。
+
+其他会话的活跃 actor 优先选择 `AllowOnce`，没有一次性选项时才回退到 `AllowAlways`。不提供任何允许选项时取消本轮。没有 prompt 进行时到达的请求均以取消答复。
 
 ### 首个标题
 

@@ -12,8 +12,8 @@ use ora_db::{
 };
 use ora_domain::{
     AgentRef, AuditFields, RemoteConnectionId, RemoteMissedCall, RemoteOperation,
-    RemoteOperationId, RemoteOperationKind, RemoteOperationPhase, RemoteStop, RemoteStopRequester,
-    Session, SessionId, SessionMcpSelection, SessionStatus,
+    RemoteOperationId, RemoteOperationKind, RemoteOperationPhase, RemoteRegistration, RemoteStop,
+    RemoteStopRequester, Session, SessionId, SessionMcpSelection, SessionStatus,
 };
 use ora_remote::{AskpassProgram, HelperPackages, SshClient, Timing};
 use pretty_assertions::assert_eq;
@@ -76,7 +76,10 @@ impl Case {
                 })
                 .to_string(),
                 record_id: "r1".to_owned(),
-                registered_at: Some(1),
+                registration: Some(RemoteRegistration {
+                    epoch: 1,
+                    number: 1,
+                }),
                 phase: RemoteOperationPhase::Started,
                 outcome: None,
                 is_unknown: false,

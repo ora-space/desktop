@@ -134,11 +134,23 @@ export function useAppEvents(client: ContractsClient, chatStore?: ChatStore) {
           } else if (event.type === "attention_required") {
             // The fact names only its target; the reminder resolves names and the user's
             // switches before choosing how to show it.
-            void attentionReminder({ client, queryClient }, event).then(
-              (reminder) => {
-                if (reminder !== null && !disposed) reminders.present(reminder);
-              },
-            );
+            const present = () => {
+              void attentionReminder({ client, queryClient }, event).then(
+                (reminder) => {
+                  if (reminder !== null && !disposed)
+                    reminders.present(reminder);
+                },
+              );
+            };
+            if (
+              event.kind === "turn_completed" &&
+              event.target.kind === "session" &&
+              chatStore
+            ) {
+              chatStore
+                .getState()
+                .completionReminder(event.target.sessionId, event.key, present);
+            } else present();
           } else if (event.type === "scheduled_task") {
             // The event announces a persisted fact; its reminder goes through the same
             // presenter as chat and workflow reminders. Persist the dedupe baseline before

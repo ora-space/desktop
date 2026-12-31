@@ -285,18 +285,18 @@ async fn search_files(
     })
 }
 
-/// Finds lines containing the text. Upper case in it asks for an exact match, as in local projects.
+/// Finds lines containing the text.
 async fn search_contents(
     link: &impl ServerCalls,
     scope: SearchScope,
     relative: &Relative,
-    text: &str,
+    query: &RemoteSearchQuery,
     limit: u32,
 ) -> Result<RemoteSearchResults, RemoteExecutionError> {
     let request = SearchContents {
         scope,
-        pattern: SearchPattern::Literal(text.to_owned()),
-        ignore_case: !text.chars().any(char::is_uppercase),
+        pattern: SearchPattern::Literal(query.text.clone()),
+        ignore_case: query.ignores_case(),
         skip: 0,
         limit,
         time_limit_ms: SEARCH_TIME_LIMIT_MS,
@@ -467,7 +467,7 @@ impl<Links: ServerLinks> RemoteExecutor for ServerExecutor<Links> {
                     search_files(&link, scope, &relative, &query.text, limit).await
                 }
                 RemoteSearchTarget::Contents => {
-                    search_contents(&link, scope, &relative, &query.text, limit).await
+                    search_contents(&link, scope, &relative, query, limit).await
                 }
             }
         })

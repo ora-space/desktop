@@ -1,3 +1,9 @@
+import {
+  createSteering,
+  readGuidance,
+  guided,
+  type SteeringState,
+} from "./steering.ts";
 import type * as acp from "@agentclientprotocol/sdk";
 import {
   type ContractsClient,
@@ -10,6 +16,11 @@ import {
   type SessionHistoryNotice,
   type SessionPermissionRequest,
 } from "@ora/contracts";
+import {
+  createFollowUps,
+  type FollowUpState,
+  type FollowUpStorage,
+} from "./follow-ups.ts";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type {
   ChatContent,
@@ -65,6 +76,8 @@ export type {
 } from "./types.ts";
 
 export interface SendMessageRequest {
+  queued?: boolean;
+  managedIntentId?: string | undefined;
   text: string;
   images?: acp.ImageContent[];
   /**
@@ -115,7 +128,7 @@ export interface PreparedSession {
   availableCommands: acp.AvailableCommand[];
 }
 
-export interface ChatState {
+export interface ChatState extends FollowUpState, SteeringState {
   conversations: Record<string, SessionConversation>;
   /** Registers a newly created provider session as an empty, already-loaded conversation. */
   initializeSession(oraSessionId: string): void;
@@ -163,6 +176,8 @@ export interface ChatState {
   loadSession(oraSessionId: string): Promise<void>;
   /** Discards in-memory state for a session that was deleted or rolled back. */
   removeConversation(oraSessionId: string): void;
+  /** Reload an existing session without deleting its pending follow-ups. */
+  evictConversation(oraSessionId: string): void;
   /**
    * Adds the turns that were begun without this store, and stays with one that is running.
    *
@@ -194,6 +209,8 @@ export interface ChatState {
 export type SessionConfigOutcome = "made" | "noProvider";
 
 export interface ChatStoreOptions {
+  followUpStorage?: FollowUpStorage;
+  steeringStorage?: FollowUpStorage;
   createId?: () => string;
   now?: () => number;
   /**
@@ -209,7 +226,8 @@ export type ChatStore = StoreApi<ChatState>;
 export type ChatSessionClient = Pick<
   ContractsClient["session"],
   "getOptions" | "load" | "prompt" | "respondToPermission" | "setConfig"
->;
+> &
+  Partial<Pick<ContractsClient["session"], "steer">>;
 
 function withoutActiveTurnId(
   conversation: SessionConversation,
@@ -656,7 +674,7 @@ export function createChatStore(
       });
     };
 
-    /** Matches live prompt rendering by limiting text-only replay updates to one per frame. */
+    /** Coalesces replay bursts without delaying live tool or permission boundaries. */
     const schedulePendingPreview = () => {
       if (pendingPreviewTimer !== null) return;
       pendingPreviewTimer = setTimeout(() => {
@@ -699,11 +717,20 @@ export function createChatStore(
               event.toolTiming,
               event.seq,
             );
+            // Recorded tools arrive in bursts. Publishing every partial turn
+            // repeatedly mounts and indexes an unfinished tool timeline.
+            const settledReplayTool =
+              event.recordedAt != null &&
+              (event.update.sessionUpdate === "tool_call" ||
+                event.update.sessionUpdate === "tool_call_update") &&
+              (event.update.status === "completed" ||
+                event.update.status === "failed");
             batchPreview =
-              (event.update.sessionUpdate === "user_message_chunk" ||
+              settledReplayTool ||
+              ((event.update.sessionUpdate === "user_message_chunk" ||
                 event.update.sessionUpdate === "agent_message_chunk" ||
                 event.update.sessionUpdate === "agent_thought_chunk") &&
-              event.update.content.type === "text";
+                event.update.content.type === "text");
           }
         } else if (event.type === "permission_request") {
           // Replies can arrive between previews. Keep live requests out of replay snapshots.
@@ -713,7 +740,15 @@ export function createChatStore(
         } else if (event.type === "turn_ended") {
           // Preserve the final text batch while the turn is still live; ending it first would
           // make preview deliberately decline to publish a non-responding intermediate state.
-          if (pendingPreviewTimer !== null) flushPendingPreview();
+          if (pendingPreviewTimer !== null) {
+            // A recorded boundary already settles this snapshot. Do not mount
+            // a streaming timeline just to replace it with its final state.
+            if (event.recordedAt == null) flushPendingPreview();
+            else {
+              clearTimeout(pendingPreviewTimer);
+              pendingPreviewTimer = null;
+            }
+          }
           if (
             store.getState().conversations[oraSessionId]?.pendingPermissions
               .length
@@ -745,6 +780,7 @@ export function createChatStore(
         updateConversation(store.setState, oraSessionId, (conversation) =>
           appended(conversation, loaded),
         );
+        steering.reconcile(oraSessionId);
         return;
       }
       updateConversation(store.setState, oraSessionId, () => ({
@@ -758,6 +794,7 @@ export function createChatStore(
         // against the new turns and are dropped rather than misplaced.
         modelChanges: [],
       }));
+      steering.reconcile(oraSessionId);
     } catch (error) {
       if (mode === "append") {
         // What was shown before is still right, and what came since stays as far as it got.
@@ -794,7 +831,29 @@ export function createChatStore(
     }
   };
 
-  const store = createStore<ChatState>((set, get) => ({
+  const followUps = createFollowUps(
+    (): ChatState => store.getState(),
+    (update) => store.setState(update),
+    (key) => operations.has(key),
+    createId,
+    options.followUpStorage,
+  );
+  const steering = createSteering(
+    () => store.getState(),
+    (update) => store.setState(update),
+    client,
+    options.steeringStorage,
+    followUps.settle,
+  );
+  const store: ChatStore = createStore<ChatState>((set, get) => ({
+    ...followUps.state,
+    ...steering.state,
+    enqueue: (key, text, target, id) => {
+      const enqueue = () => followUps.state.enqueue(key, text, target, id);
+      return id === undefined
+        ? enqueue()
+        : steering.transfer(key, id, text, enqueue);
+    },
     conversations: {},
 
     initializeSession: (oraSessionId) => {
@@ -878,6 +937,13 @@ export function createChatStore(
     },
 
     removeConversation: (oraSessionId) => {
+      followUps.forget(oraSessionId);
+      steering.forget(oraSessionId);
+      get().evictConversation(oraSessionId);
+    },
+
+    evictConversation: (oraSessionId) => {
+      get().pauseQueue(oraSessionId);
       set((state) => {
         if (!(oraSessionId in state.conversations)) return state;
         const next = { ...state.conversations };
@@ -893,10 +959,12 @@ export function createChatStore(
     },
 
     sendMessage: async ({
+      queued,
       oraSessionId,
       text,
       images = [],
       agentText,
+      managedIntentId,
       selectedSkills = [],
       model,
       prepare,
@@ -1089,6 +1157,7 @@ export function createChatStore(
             error: message,
             errorSource: "action",
           }));
+          followUps.unstarted(key);
           operations.delete(key);
           updateConversation(set, key, (conversation) =>
             conversation.diagnostics?.provider
@@ -1127,6 +1196,7 @@ export function createChatStore(
             ...conversation,
             isResponding: false,
           }));
+          followUps.unstarted(key);
           operations.delete(key);
           updateConversation(set, key, (conversation) =>
             conversation.diagnostics?.provider
@@ -1162,14 +1232,18 @@ export function createChatStore(
       }));
 
       openOptionsStream(key);
+      let endedNormally = false;
+      let queueSafe = false;
       try {
         for await (const event of promptWithReattach(
           client,
           {
             sessionId: key,
+            ...(queued ? { queued: true } : {}),
             prompt,
             messageId,
             ...(recordPrompt === undefined ? {} : { recordPrompt }),
+            ...(managedIntentId === undefined ? {} : { managedIntentId }),
             ...(selectedSkills.length === 0 ? {} : { selectedSkills }),
             ...(model === undefined ? {} : { model }),
           },
@@ -1263,6 +1337,7 @@ export function createChatStore(
               activeTurnId: event.turnId,
             }));
           } else if (event.type === "prompt_accepted") {
+            queueSafe = event.queueSafe === true;
             onPromptAccepted?.({
               turnId: event.turnId,
               userMessageSeq: event.userMessageSeq ?? undefined,
@@ -1294,6 +1369,7 @@ export function createChatStore(
             clearPendingPermissions(set, key);
           } else {
             flushPendingTextChunk();
+            endedNormally = event.stopReason === "end_turn";
             usageCompleted = true;
             const completedAt = now();
             updateTurn(set, key, turnId, (current) =>
@@ -1333,6 +1409,7 @@ export function createChatStore(
           }
         }
       } catch (error) {
+        endedNormally = false;
         flushPendingTextChunk();
         if (isAbortError(error)) {
           updateTurn(set, key, turnId, (current) =>
@@ -1440,10 +1517,18 @@ export function createChatStore(
           isResponding: false,
           pendingPermissions: [],
         }));
+        steering.settle(
+          key,
+          endedNormally && !controller.signal.aborted,
+          queueSafe,
+        );
       }
     },
 
-    stopGeneration: (oraSessionId) => operations.get(oraSessionId)?.abort(),
+    stopGeneration: (oraSessionId) => {
+      get().pauseQueue(oraSessionId);
+      operations.get(oraSessionId)?.abort();
+    },
 
     respondToPermission: async (
       oraSessionId,
@@ -1486,10 +1571,13 @@ export function createChatStore(
     },
 
     clearAll: () => {
+      for (const id of Object.keys(get().guidance)) steering.forget(id);
+      for (const id of Object.keys(get().queues)) followUps.forget(id);
       optionsSync.clear();
-      set({ conversations: {} });
+      set({ conversations: {}, queues: {} });
     },
     dispose: () => {
+      set({ queues: {} });
       operations.forEach((controller) => controller.abort());
       operations.clear();
       optionsSync.clear();
@@ -1569,6 +1657,14 @@ class HistoryBuilder {
     seq?: number,
   ): void {
     if (update.sessionUpdate === "user_message_chunk") {
+      const guide =
+        update.content.type === "text" &&
+        readGuidance(update.messageId ?? undefined, update.content.text);
+      if (guide) {
+        const last = this.turns.at(-1);
+        if (last) this.replaceLast(guided(last, guide));
+        return;
+      }
       this.appendUserChunk(update, recordedAt, seq);
       return;
     }
@@ -2393,7 +2489,13 @@ async function* promptWithReattach(
     }
     return;
   } catch (error) {
-    if (delivered || !isSessionStoppedError(error)) throw error;
+    if (
+      request.queued ||
+      request.managedIntentId !== undefined ||
+      delivered ||
+      !isSessionStoppedError(error)
+    )
+      throw error;
   }
   await loadSessionConversation(client, request.sessionId, signal);
   yield* client.prompt(request, { signal });

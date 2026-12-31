@@ -367,6 +367,7 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
         AcpSessionId::new(actor.provider_session_id().to_string()),
         request,
         reservation,
+        actor.managed_version.as_deref(),
     )
     .await
     {

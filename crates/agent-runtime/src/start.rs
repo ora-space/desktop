@@ -30,6 +30,7 @@ use ora_domain::{SessionHostCapabilities, SessionMcpSelection};
 use ora_logging::{ora_debug, ora_info, ora_warn};
 use request::await_session_new;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::timeout;
 
@@ -65,6 +66,7 @@ pub(super) struct PendingProviderSession<H: AgentRuntimeHost> {
 /// the command future being cancelled after `session/new` already succeeded — the window in which
 /// a provider session would otherwise survive with nothing left to close it.
 pub(super) struct ProviderSessionRelease<H: AgentRuntimeHost> {
+    managed: ManagedSetup,
     connections: ConnectionSupervisors<H>,
     agent_ref: AgentRef,
     generation: u64,
@@ -76,7 +78,30 @@ pub(super) struct ProviderSessionRelease<H: AgentRuntimeHost> {
 impl<H: AgentRuntimeHost> ProviderSessionRelease<H> {
     /// Transfers cleanup responsibility to the persisted session actor.
     pub(super) fn commit(mut self) {
+        self.managed.permit = None;
         self.committed = true;
+    }
+}
+
+/// Once the cwd has crossed the process boundary, an unanswered setup (even a cancelled
+/// future) retains its permit through this exact provider generation's confirmed exit.
+/// Closing or deleting the unclaimed session below is best effort and cannot prove exit.
+struct ManagedSetup {
+    permit: Option<Arc<dyn Send + Sync>>,
+    provider: Option<ora_plugin_runtime::PluginRuntime>,
+}
+
+impl Drop for ManagedSetup {
+    fn drop(&mut self) {
+        if let (Some(permit), Some(provider)) = (self.permit.take(), self.provider.take()) {
+            tokio::spawn(async move {
+                if !provider.wait_for_confirmed_exit().await {
+                    // Loss of the exit observer is not evidence the provider stopped.
+                    std::future::pending::<()>().await;
+                }
+                drop(permit);
+            });
+        }
     }
 }
 
@@ -260,6 +285,12 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         let workspace_id = WorkspaceId::new(request.workspace_id);
         let agent_ref =
             domain_agent_ref(request.agent_ref).map_err(RuntimeError::before_provider_session)?;
+        let permit = self
+            .inner
+            .directory
+            .reserve_managed(&workspace_id)
+            .map_err(RuntimeError::before_provider_session)?
+            .map(Arc::from);
         let directory = self
             .session_directory(&workspace_id)
             .map_err(RuntimeError::before_provider_session)?;
@@ -290,8 +321,11 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 &cwd,
                 request.model.as_deref(),
                 &session_mcp,
+                permit,
             )
             .await?;
+        // A managed draft may have discovered a different catalog. Return this
+        // real session's options to the composer for reselection before prompting.
         session_mcp.mcp_loaded(&mcp_revision);
         let mut persisted = false;
 
@@ -380,6 +414,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
     }
 
     /// Creates a provider session and keeps it unpublished until the caller persists ownership.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn create_provider_session(
         &self,
         ora_session_id: &SessionId,
@@ -388,6 +423,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         cwd: &Path,
         model: Option<&str>,
         session_mcp: &H::Setup,
+        permit: Option<Arc<dyn Send + Sync>>,
     ) -> Result<PendingProviderSession<H>, RuntimeError> {
         create_provider_session(
             &self.inner.connections,
@@ -399,6 +435,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             agent_ref,
             cwd,
             model,
+            permit,
         )
         .await
     }
@@ -416,6 +453,7 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
     agent_ref: &AgentRef,
     cwd: &Path,
     model: Option<&str>,
+    permit: Option<Arc<dyn Send + Sync>>,
 ) -> Result<PendingProviderSession<H>, RuntimeError> {
     let mut supervisor = connections
         .for_agent(agent_ref)
@@ -526,6 +564,10 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
     let cleanup_ref = agent_ref.clone();
     let generation = connection.generation;
     let unclaimed = setup_registration.cleanup();
+    let managed = ManagedSetup {
+        provider: permit.as_ref().map(|_| connection.runtime.clone()),
+        permit,
+    };
     let (response, answered, mut release) = await_session_new(
         &connection.client,
         cwd,
@@ -536,6 +578,7 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
         &setup_registration,
         setup_window,
         move |agent_session_id| ProviderSessionRelease {
+            managed,
             connections: cleanup_connections,
             agent_ref: cleanup_ref,
             generation,

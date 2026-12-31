@@ -34,6 +34,11 @@ import { localizeContractError } from "../../i18n/contract-error";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
 import { useContractsClient } from "../../contracts-client-context";
 import { displayPath } from "../chat/turn-diff-files";
+import { FileMarkdownPreview } from "./file-markdown-preview";
+import {
+  markdownPreviewLimit,
+  MAX_HIGHLIGHT_BYTES,
+} from "./workspace-file-viewer-utils";
 import {
   isAbsoluteWorkspacePath,
   normalizeDiffPath,
@@ -188,8 +193,11 @@ export function WorkspaceFilesView({
   const [selectedDirectory, setSelectedDirectory] = useState<string | null>(
     null,
   );
-  const [selectedTarget, setSelectedTarget] =
-    useState<WorkspaceFileMatchTarget | null>(null);
+  // Dismissing a jump keeps the source visible so line selection still works.
+  const [selection, setSelectedTarget] = useState<
+    WorkspaceFileMatchTarget | "source" | null
+  >(null);
+  const selectedTarget = selection === "source" ? null : selection;
   const [appliedFileRequestId, setAppliedFileRequestId] = useState<
     number | null
   >(null);
@@ -456,7 +464,15 @@ export function WorkspaceFilesView({
     [fileFilterQuery.data],
   );
 
-  const openSearchResult = (result: WorkspaceSearchResult) => {
+  const openFile = (result: WorkspaceSearchResult) => {
+    // Selecting the same failed path leaves the query key unchanged.
+    if (
+      result.path === selectedPath &&
+      fileQuery.isError &&
+      !fileQuery.isFetching
+    ) {
+      void fileQuery.refetch();
+    }
     setPendingArtifact(null);
     setArtifactResolutionMessage(null);
     setSelectedDirectory(null);
@@ -599,6 +615,27 @@ export function WorkspaceFilesView({
   };
   const refresh = () => invalidateFilesScope(queryClient, scope);
 
+  const visual =
+    selectedPath === null ? null : workspaceFileVisual(selectedPath);
+  const markdown =
+    (visual?.language === "markdown" || visual?.language === "mdx") &&
+    fileQuery.data !== undefined &&
+    !fileQuery.error &&
+    fileQuery.data.sizeBytes <= MAX_HIGHLIGHT_BYTES
+      ? fileQuery.data.content
+      : undefined;
+  const limit = useMemo(
+    () => (markdown === undefined ? null : markdownPreviewLimit(markdown)),
+    [markdown],
+  );
+  // A new read must recover automatically without retrying a broken preview
+  // on every filter keystroke. React Query preserves unchanged data identity.
+  const [failedFile, setFailedFile] = useState<typeof fileQuery.data>();
+  if (failedFile && failedFile !== fileQuery.data) setFailedFile(undefined);
+  const failed = failedFile !== undefined && failedFile === fileQuery.data;
+  const canPreview = markdown !== undefined && limit === null && !failed;
+  const preview = canPreview && selection === null;
+
   const body = (
     <div className="min-h-0 flex-1">
       <ResizablePanelGroup orientation="horizontal" className="min-h-0">
@@ -623,15 +660,33 @@ export function WorkspaceFilesView({
                   {fileQuery.data && (
                     <div className="ml-auto flex shrink-0 items-center gap-2 pl-3">
                       <span className="rounded border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-[9px] font-medium tracking-wide text-muted-foreground">
-                        {workspaceFileVisual(selectedPath).label}
+                        {visual?.label}
                       </span>
                       <span className="text-[11px] text-muted-foreground">
                         {fileQuery.data.sizeBytes.toLocaleString()} B
                       </span>
+                      {canPreview && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() =>
+                            setSelectedTarget(preview ? "source" : null)
+                          }
+                        >
+                          {preview ? t("files.viewSource") : t("files.preview")}
+                        </Button>
+                      )}
                     </div>
                   )}
                 </div>
                 <div className="flex min-h-0 flex-1 flex-col">
+                  {markdown !== undefined && !canPreview && (
+                    <p className="shrink-0 border-b border-border bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground">
+                      {failed
+                        ? t("files.markdownFailed")
+                        : t("files.largeMarkdownSource")}
+                    </p>
+                  )}
                   {fileQuery.isLoading ? (
                     <ViewerMessage>{t("files.loading")}</ViewerMessage>
                   ) : fileQuery.error &&
@@ -642,13 +697,21 @@ export function WorkspaceFilesView({
                     <ViewerMessage>
                       {localizeContractError(fileQuery.error, t)}
                     </ViewerMessage>
+                  ) : preview ? (
+                    <ScrollArea key={selectedPath} className="min-h-0 flex-1">
+                      <FileMarkdownPreview
+                        content={markdown}
+                        onFailure={() => setFailedFile(fileQuery.data)}
+                      />
+                    </ScrollArea>
                   ) : (
                     <WorkspaceFileViewer
                       key={selectedPath}
+                      plainText={failed || limit === "complexity"}
                       content={fileQuery.data?.content ?? ""}
                       path={selectedPath}
                       target={selectedTarget}
-                      onDismissJump={() => setSelectedTarget(null)}
+                      onDismissJump={() => setSelectedTarget("source")}
                     />
                   )}
                 </div>
@@ -718,7 +781,7 @@ export function WorkspaceFilesView({
                       loading={fileFilterQuery.isFetching}
                       error={fileFilterQuery.error}
                       selectedPath={selectedPath}
-                      onSelect={openSearchResult}
+                      onSelect={openFile}
                     />
                   ) : (
                     <div className="flex min-h-full flex-col">
@@ -763,13 +826,9 @@ export function WorkspaceFilesView({
                             setSelectedDirectory(path);
                             toggleDirectory(path);
                           }}
-                          onSelectFile={(path) => {
-                            setPendingArtifact(null);
-                            setArtifactResolutionMessage(null);
-                            setSelectedDirectory(null);
-                            setSelectedPath(path);
-                            setSelectedTarget(null);
-                          }}
+                          onSelectFile={(path) =>
+                            openFile({ kind: "file", path })
+                          }
                         />
                         <FileTreeRootMenu>
                           <div className="min-h-8 flex-1" />
@@ -783,7 +842,7 @@ export function WorkspaceFilesView({
                     loading={searchQuery.isFetching}
                     error={searchQuery.error}
                     selectedPath={selectedPath}
-                    onSelect={openSearchResult}
+                    onSelect={openFile}
                   />
                 )}
               </div>

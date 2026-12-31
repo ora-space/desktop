@@ -61,6 +61,11 @@ enum PromptSource<'a> {
 
 /// What Ora records as the user turn of one prompt.
 pub(crate) struct RecordedTurn {
+    pub(crate) queued: bool,
+    /// First delivery token is host state only: never send it to ACP or record it in history.
+    pub(crate) managed_intent_id: Option<String>,
+    /// A named first-send choice must still be confirmed after provider attachment.
+    pub(crate) managed_model: Option<Box<str>>,
     pub(crate) workflow: bool,
     pub(crate) allow_rebuild: bool,
     /// The blocks to record when they differ from the prompt the agent receives.
@@ -217,6 +222,8 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
     ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
         let request = PromptSessionRequest {
             message_id: None,
+            queued: false,
+            managed_intent_id: None,
             session_id: session_id.to_string(),
             prompt: Vec::new(),
             record_prompt: None,
@@ -258,14 +265,22 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             _ => TurnOrigin::Message,
         };
         let record_prompt = RecordedTurn {
-            allow_rebuild: matches!(
-                source,
-                PromptSource::Ordinary
-                    | PromptSource::Host
-                    | PromptSource::WorkflowFollowUp {
-                        allow_rebuild: true
-                    }
-            ),
+            managed_model: request
+                .managed_intent_id
+                .as_ref()
+                .and(request.model.as_deref())
+                .map(Box::from),
+            managed_intent_id: request.managed_intent_id,
+            queued: request.queued,
+            allow_rebuild: !request.queued
+                && matches!(
+                    source,
+                    PromptSource::Ordinary
+                        | PromptSource::Host
+                        | PromptSource::WorkflowFollowUp {
+                            allow_rebuild: true
+                        }
+                ),
             workflow: !matches!(source, PromptSource::Ordinary | PromptSource::Host),
             blocks: request.record_prompt,
             // The sender's own number for its message, or a new one.

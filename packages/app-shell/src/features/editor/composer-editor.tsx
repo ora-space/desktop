@@ -255,14 +255,6 @@ export const ComposerEditor = forwardRef<
         return false;
       },
     },
-    onCreate: ({ editor: current }) => {
-      emitQuery(
-        current,
-        lastQueryRef,
-        onQueryChangeRef,
-        slashQueryModeRef.current,
-      );
-    },
     onUpdate: ({ editor: current }) => {
       if (suppressNotifyRef.current) {
         syncComposerTextDataset(current, lastQueryRef);
@@ -290,6 +282,18 @@ export const ComposerEditor = forwardRef<
       );
     },
   });
+
+  // TipTap schedules onCreate asynchronously. In Strict Mode a discarded
+  // editor can report a blank query after the live one restored its draft.
+  // Only initialize the query for the editor React actually committed.
+  useEffect(() => {
+    emitQuery(
+      editor,
+      lastQueryRef,
+      onQueryChangeRef,
+      slashQueryModeRef.current,
+    );
+  }, [editor]);
 
   // A catalog update does not edit the document, so explicitly ask ProseMirror
   // to re-evaluate decorations instead of leaving a stale warning in place.

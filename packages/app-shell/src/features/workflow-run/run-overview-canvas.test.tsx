@@ -1,3 +1,4 @@
+import { useStageFold } from "../workflow-editor/use-stage-fold";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fireEvent,
@@ -99,6 +100,107 @@ const run: GraphWorkflowRun = {
 };
 
 describe("run overview canvas", () => {
+  it("folds by default and switches stages without opening Theater", async () => {
+    const user = userEvent.setup();
+    const onFocusNode = vi.fn();
+    const staged = {
+      ...run,
+      definitionSnapshot: {
+        ...run.definitionSnapshot,
+        stageLayout: {
+          stages: [
+            { id: "s", name: "Review", color: "teal" },
+            { id: "t", name: "Release", color: "blue" },
+          ],
+          byNode: { "body-a": "s", "body-b": "t" },
+        },
+      },
+    };
+    const renderRun = (value: GraphWorkflowRun) => (
+      <AppI18nProvider>
+        <RunOverviewCanvas
+          run={value}
+          focusedNodeId={null}
+          onFocusNode={onFocusNode}
+        />
+      </AppI18nProvider>
+    );
+    const { rerender } = render(renderRun(staged));
+    const first = await screen.findByTitle("1 · Review");
+    first.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTitle("Agent A")).toBeInTheDocument();
+    expect(screen.getByTitle("2 · Release")).toBeInTheDocument();
+    rerender(
+      renderRun({ ...staged, nodeStates: { "body-b": { status: "running" } } }),
+    );
+    expect(screen.getByTitle("Agent A")).toBeInTheDocument();
+    await user.click(screen.getByTitle("Review"));
+    expect(await screen.findByTitle("1 · Review")).toHaveFocus();
+    expect(onFocusNode).not.toHaveBeenCalled();
+    await user.click(screen.getByTitle("1 · Review"));
+    screen.getByTitle("Release").focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTitle("Release")).toHaveFocus();
+    await user.keyboard(" ");
+    expect(await screen.findByTitle("2 · Release")).toHaveFocus();
+    await user.click(screen.getByTitle("2 · Release"));
+    await user.click(screen.getByTitle("Agent B"));
+    expect(onFocusNode).toHaveBeenCalledWith("body-b");
+  });
+  it("restores a non-default camera and the open stage after the overview unmounts", async () => {
+    const staged = {
+      ...run,
+      definitionSnapshot: {
+        ...run.definitionSnapshot,
+        stageLayout: {
+          stages: [
+            { id: "s", name: "Review", color: "teal" },
+            { id: "t", name: "Release", color: "blue" },
+          ],
+          byNode: { "body-a": "s", "body-b": "t" },
+        },
+      },
+    };
+    function Workspace({ away }: { away: boolean }) {
+      const stageFold = useStageFold("run/snapshot", true);
+      return (
+        <AppI18nProvider>
+          {!away && (
+            <>
+              <button
+                type="button"
+                onClick={() => stageFold.remember({ x: 45, y: 78, zoom: 0.55 })}
+              >
+                Set saved camera
+              </button>
+              <RunOverviewCanvas
+                stageFold={stageFold}
+                run={staged}
+                focusedNodeId={null}
+                onFocusNode={vi.fn()}
+              />
+            </>
+          )}
+        </AppI18nProvider>
+      );
+    }
+    const { rerender } = render(<Workspace away={false} />);
+    fireEvent.click(await screen.findByTitle("2 · Release"));
+    expect(await screen.findByTitle("Agent B")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Set saved camera"));
+    rerender(<Workspace away />);
+    rerender(<Workspace away={false} />);
+    expect(await screen.findByTitle("1 · Review")).toBeInTheDocument();
+    expect(screen.getByTitle("Agent B")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        document.querySelector<HTMLElement>(
+          "[data-stage-overview] .react-flow__viewport",
+        )?.style.transform,
+      ).toContain("translate(45px,78px) scale(0.55)"),
+    );
+  });
   it("tints grouped nodes and containers but excludes inactive and dimmed nodes", async () => {
     const user = userEvent.setup();
     const staged: GraphWorkflowRun = {
@@ -127,6 +229,7 @@ describe("run overview canvas", () => {
         />
       </AppI18nProvider>,
     );
+    await user.click(await screen.findByRole("button", { name: "Expand all" }));
     expect(
       await screen.findByLabelText("Iteration: Succeeded"),
     ).toHaveAttribute("data-workflow-stage-surface", "container");
@@ -180,6 +283,27 @@ describe("run overview canvas", () => {
         />
       </AppI18nProvider>,
     );
+    const summary = await screen.findByTitle("1 · Review");
+    const card = within(summary.parentElement!);
+    for (const [status, index] of [
+      ["failed", 1],
+      ["awaiting_input", 3],
+    ] as const) {
+      const section = card.getByText(
+        appI18n.t("workflowRun.status." + status) + " 1",
+        { selector: "summary" },
+      );
+      await user.click(section);
+      await user.click(
+        within(section.parentElement!).getByRole("button", { name: /Agent A/ }),
+      );
+      expect(onFocusNode).toHaveBeenLastCalledWith("body-a", {
+        kind: "iteration",
+        iteration: index,
+      });
+    }
+    onFocusNode.mockClear();
+    await user.click(await screen.findByRole("button", { name: "Expand all" }));
     const nav = await screen.findByRole("navigation", {
       name: "Stage navigation",
     });
@@ -199,7 +323,9 @@ describe("run overview canvas", () => {
         }),
       ).toBeVisible();
     }
-    await user.click(review);
+    await user.click(
+      within(nav).getByRole("button", { name: "Stage details · Review" }),
+    );
     const popover = await screen.findByRole("dialog");
     await user.click(
       within(popover).getAllByRole("button", { name: /Agent A/ })[0],
@@ -374,6 +500,7 @@ describe("run overview canvas", () => {
         </WorkflowMembershipProvider>
       </AppI18nProvider>,
     );
+    await user.click(await screen.findByRole("button", { name: "Expand all" }));
     const button = await screen.findByTitle("Mixed");
     expect(button).toHaveTextContent("1/1");
     expect(
@@ -385,6 +512,9 @@ describe("run overview canvas", () => {
       expect(fits).toHaveBeenCalledWith(
         expect.objectContaining({ nodes: [{ id: "iter" }] }),
       ),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Stage details · Mixed" }),
     );
     const dialog = await screen.findByRole("dialog", { name: "Mixed" });
     expect(within(dialog).queryByText("Spare")).toBeNull();
@@ -427,6 +557,7 @@ describe("run overview canvas", () => {
         </WorkflowMembershipProvider>
       </AppI18nProvider>,
     );
+    fireEvent.click(await screen.findByRole("button", { name: "Expand all" }));
     await screen.findByTitle("Review");
     expect(document.querySelector("[data-workflow-stage-surface]")).toBeNull();
     await waitFor(() =>
@@ -506,6 +637,64 @@ describe("run overview canvas", () => {
 });
 
 describe("stage details before dispatch", () => {
+  it.each(["idle", "succeeded"] as const)(
+    "isolates pending routes across segments when the first node is %s",
+    async (first) => {
+      const staged: GraphWorkflowRun = {
+        ...run,
+        status: "running",
+        definitionSnapshot: {
+          ...run.definitionSnapshot,
+          nodes: ["first", "gate", "last"].map((id, i) => ({
+            id,
+            type: "workflow" as const,
+            position: { x: i * 300, y: 0 },
+            data: {
+              title: id,
+              description: "",
+              kind: i === 1 ? ("condition" as const) : ("agent" as const),
+            },
+          })),
+          edges: [
+            { id: "a", source: "first", target: "gate" },
+            { id: "b", source: "gate", target: "last", sourceHandle: "yes" },
+          ],
+          stageLayout: {
+            stages: [{ id: "s", name: "Build", color: "blue" }],
+            byNode: { first: "s", last: "s" },
+          },
+        },
+        nodeStates: {
+          first: { status: first },
+          gate: { status: first === "idle" ? "idle" : "running" },
+        },
+      };
+      render(
+        <AppI18nProvider>
+          <div style={{ width: 1200, height: 800 }}>
+            <RunOverviewCanvas
+              run={staged}
+              focusedNodeId={null}
+              onFocusNode={vi.fn()}
+            />
+          </div>
+        </AppI18nProvider>,
+      );
+      const cards = await screen.findAllByTitle(/^1 · Build · /);
+      expect(cards).toHaveLength(2);
+      const before = cards[0].parentElement!;
+      const after = cards[1].parentElement!;
+      expect(before).not.toHaveTextContent("Undetermined");
+      expect(before).toHaveTextContent(
+        first === "idle"
+          ? "Not started 1"
+          : appI18n.t("workflowRun.status.succeeded") + " 1",
+      );
+      expect(after).toHaveTextContent("Undetermined");
+      expect(after).not.toHaveTextContent("Not started");
+    },
+  );
+
   it.each(["cancelled", "failed", "running", "resolved"] as const)(
     "shows only the applicable state for %s",
     async (scenario) => {
@@ -553,10 +742,20 @@ describe("stage details before dispatch", () => {
           </div>
         </AppI18nProvider>,
       );
+      const card = (await screen.findByTitle("1 · Build")).parentElement!;
+      if (selected) expect(card).toHaveTextContent("Not started 1");
+      else expect(card).not.toHaveTextContent("Not started");
+      if (scenario === "running")
+        expect(card).toHaveTextContent("Undetermined");
+      else expect(card).not.toHaveTextContent("Undetermined");
+      if (status === "cancelled" || status === "failed")
+        expect(card).toHaveTextContent(
+          appI18n.t("workflowRun.status." + status),
+        );
       await user.click(
         within(
           await screen.findByRole("navigation", { name: "Stage navigation" }),
-        ).getByTitle("Build"),
+        ).getByRole("button", { name: "Stage details · Build" }),
       );
       const dialog = await screen.findByRole("dialog");
       expect(dialog).toHaveTextContent(selected ? "0/1" : "0/2");

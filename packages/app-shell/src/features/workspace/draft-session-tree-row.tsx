@@ -23,7 +23,7 @@ interface DraftSessionTreeRowProps {
 type DraftRowSnapshot = {
   id: string;
   text: string;
-  projectId: string;
+  projectId: string | null;
   taskId: string | null;
   pendingSessionId: string | null;
   sendInFlight: boolean;
@@ -101,7 +101,8 @@ export const DraftSessionTreeRow = memo(function DraftSessionTreeRow({
     useWorkspaceSelectionStore
       .getState()
       .selectDraft(current.id, current.taskId, current.projectId);
-    useUiStore.getState().expandProject(current.projectId);
+    if (current.projectId !== null)
+      useUiStore.getState().expandProject(current.projectId);
     if (current.taskId !== null) {
       useUiStore.getState().expandTask(current.taskId);
     }

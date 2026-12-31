@@ -7,7 +7,10 @@ import {
   parseChatHref,
   parsePathCandidate,
 } from "./parse";
-import { isAbsoluteWorkspacePath } from "../../../lib/workspace-path";
+import {
+  comparablePath,
+  isAbsoluteWorkspacePath,
+} from "../../../lib/workspace-path";
 import {
   powerShellEntryReader,
   powerShellModeEntry,
@@ -49,26 +52,48 @@ export function stripListMarker(line: string): string {
 }
 
 /** Collects concrete file paths from one newline-oriented glob/search dump. */
-export function extractArtifactPathsFromText(text: string): string[] {
-  const paths: string[] = [];
-  const directoryKeys = new Set(
-    extractArtifactDirectoriesFromText(text).map(normalizedPathKey),
-  );
+export function extractArtifactPathsFromText(
+  text: string,
+  matchCase = false,
+): string[] {
+  return extractDumpPaths(text, matchCase).files;
+}
+
+/** A directory may follow a file with the same spelling. Keep the complete
+ * directory evidence, but tokenize and inspect each raw output line once. */
+function extractDumpPaths(text: string, matchCase: boolean) {
+  const directories: string[] = [];
+  const candidates: { path: string; key?: string }[] = [];
   const lines = text.split(/\r?\n/).map(stripAnsi);
   const typedEntry = powerShellEntryReader(lines);
   for (const rawLine of lines) {
     const modeEntry = typedEntry(rawLine);
     if (modeEntry !== null) {
-      if (modeEntry.kind === "file") paths.push(modeEntry.path);
-      continue;
+      if (modeEntry.kind === "directory") {
+        directories.push(modeEntry.path);
+        continue;
+      }
+      candidates.push({ path: modeEntry.path });
     }
     const token = pathTokenFromOutputLine(rawLine);
     if (token === null) continue;
-    const parsed = parsePathCandidate(token).path;
-    if (directoryKeys.has(normalizedPathKey(parsed))) continue;
-    pushIndexablePath(token, paths);
+    const directory = directoryPathFromToken(token);
+    if (directory !== null) directories.push(directory);
+    if (modeEntry !== null) continue;
+    const file = indexablePathFromToken(token);
+    if (file !== null)
+      candidates.push({
+        path: file,
+        key: normalizedPathKey(parsePathCandidate(token).path, matchCase),
+      });
   }
-  return paths;
+  const directoryKeys = new Set(
+    directories.map((path) => normalizedPathKey(path, matchCase)),
+  );
+  const files = candidates
+    .filter(({ key }) => key === undefined || !directoryKeys.has(key))
+    .map(({ path }) => path);
+  return { files, directories };
 }
 
 /** Collects explicit directory paths from newline-oriented tool output. */
@@ -165,17 +190,23 @@ export function collectToolOutputDirectories(tool: ChatToolCall): string[] {
   return uniquePaths(directories);
 }
 
-/** Parses one tool output once and keeps ambiguous listing entries unresolved. */
+/**
+ * Parses one tool output once and keeps ambiguous listing entries unresolved.
+ *
+ * `matchCase` is for output of a server, where paths that differ in case are different files.
+ */
 export function collectToolOutputArtifacts(
   tool: ChatToolCall,
+  matchCase = false,
 ): ToolOutputArtifacts {
+  const keyOf = (path: string) => normalizedPathKey(path, matchCase);
   const files: string[] = [];
   const directories: string[] = [];
   const unknown: string[] = [];
   const typedFiles: string[] = [];
   const typedDirectories: string[] = [];
   const listing = isDirectoryListingTool(tool);
-  const listingRoot = listing ? directoryListingRoot(tool) : null;
+  const listingRoot = listing ? directoryListingRoot(tool, matchCase) : null;
   /** Kind the visible listing established for one entry, by both of its forms. */
   const listedKind = new Map<string, "file" | "directory" | "unknown">();
   const listed = (
@@ -186,18 +217,17 @@ export function collectToolOutputArtifacts(
     // The verdict is recorded under both forms so a bare `rawOutput` guess for
     // the same entry can be recognized, even though only the qualified form is
     // indexed.
-    listedKind.set(normalizedPathKey(path), kind);
-    listedKind.set(normalizedPathKey(qualified), kind);
+    listedKind.set(keyOf(path), kind);
+    listedKind.set(keyOf(qualified), kind);
     return qualified;
   };
   for (const content of tool.content) {
     if (content.type !== "content" || content.content.type !== "text") continue;
     const parsed = parseToolOutputText(content.content.text, listing);
-    files.push(...parsed.files.map((path) => listed(path, "file")));
-    directories.push(
-      ...parsed.directories.map((path) => listed(path, "directory")),
-    );
-    unknown.push(...parsed.unknown.map((path) => listed(path, "unknown")));
+    for (const path of parsed.files) files.push(listed(path, "file"));
+    for (const path of parsed.directories)
+      directories.push(listed(path, "directory"));
+    for (const path of parsed.unknown) unknown.push(listed(path, "unknown"));
   }
   if (tool.rawOutput !== undefined) {
     collectRawOutputArtifacts(
@@ -207,15 +237,16 @@ export function collectToolOutputArtifacts(
       typedFiles,
       typedDirectories,
       0,
+      matchCase,
     );
   }
-  files.push(...typedFiles);
-  directories.push(...typedDirectories);
-  const typedFileKeys = new Set(typedFiles.map(normalizedPathKey));
-  const typedDirectoryKeys = new Set(typedDirectories.map(normalizedPathKey));
+  for (const path of typedFiles) files.push(path);
+  for (const path of typedDirectories) directories.push(path);
+  const typedFileKeys = new Set(typedFiles.map(keyOf));
+  const typedDirectoryKeys = new Set(typedDirectories.map(keyOf));
   const explicitKeys = new Set([...typedFileKeys, ...typedDirectoryKeys]);
-  const uniqueUnknown = uniquePaths(unknown).filter(
-    (path) => !explicitKeys.has(normalizedPathKey(path)),
+  const uniqueUnknown = uniquePaths(unknown, matchCase).filter(
+    (path) => !explicitKeys.has(keyOf(path)),
   );
   /**
    * `rawOutput` repeats the same listing text, and its file heuristics guess:
@@ -226,7 +257,7 @@ export function collectToolOutputArtifacts(
     path: string,
     kind: "file" | "directory",
   ): boolean => {
-    const key = normalizedPathKey(path);
+    const key = keyOf(path);
     // Structured provider kinds are evidence, not a guess, and outrank the
     // visible listing.
     if (explicitKeys.has(key)) return false;
@@ -234,14 +265,14 @@ export function collectToolOutputArtifacts(
     return verdict !== undefined && verdict !== kind;
   };
   return {
-    files: uniquePaths(files).filter(
+    files: uniquePaths(files, matchCase).filter(
       (path) =>
-        !typedDirectoryKeys.has(normalizedPathKey(path)) &&
+        !typedDirectoryKeys.has(keyOf(path)) &&
         !contradictsListing(path, "file"),
     ),
-    directories: uniquePaths(directories).filter(
+    directories: uniquePaths(directories, matchCase).filter(
       (path) =>
-        !typedFileKeys.has(normalizedPathKey(path)) &&
+        !typedFileKeys.has(keyOf(path)) &&
         !contradictsListing(path, "directory"),
     ),
     unknown: uniqueUnknown,
@@ -249,7 +280,10 @@ export function collectToolOutputArtifacts(
 }
 
 /** Finds the directory whose child names a listing command returned. */
-function directoryListingRoot(tool: ChatToolCall): string | null {
+function directoryListingRoot(
+  tool: ChatToolCall,
+  matchCase: boolean,
+): string | null {
   const input = isRecord(tool.rawInput) ? tool.rawInput : null;
   const explicitPath =
     input === null
@@ -276,7 +310,10 @@ function directoryListingRoot(tool: ChatToolCall): string | null {
   if (isAbsoluteWorkspacePath(requested) || base === null) return requested;
   const root = base.replaceAll("\\", "/").replace(/\/+$/, "");
   const relative = requested.replaceAll("\\", "/").replace(/^\.\//, "");
-  if (root.toLowerCase().endsWith(`/${relative.toLowerCase()}`)) return root;
+  const isRequested = comparablePath(root, matchCase).endsWith(
+    `/${comparablePath(relative, matchCase)}`,
+  );
+  if (isRequested) return root;
   return `${root}/${relative}`;
 }
 
@@ -309,6 +346,7 @@ function collectRawOutputArtifacts(
   typedFiles: string[],
   typedDirectories: string[],
   depth: number,
+  matchCase: boolean,
 ): void {
   if (depth > 4) return;
   if (typeof value === "string") {
@@ -322,6 +360,7 @@ function collectRawOutputArtifacts(
           typedFiles,
           typedDirectories,
           depth + 1,
+          matchCase,
         );
         return;
       } catch {
@@ -329,8 +368,9 @@ function collectRawOutputArtifacts(
       }
     }
     if (trimmed.includes("\n")) {
-      files.push(...extractArtifactPathsFromText(trimmed));
-      directories.push(...extractArtifactDirectoriesFromText(trimmed));
+      const dump = extractDumpPaths(trimmed, matchCase);
+      for (const path of dump.files) files.push(path);
+      for (const path of dump.directories) directories.push(path);
     } else if (/[\\/]$/.test(trimmed)) {
       directories.push(trimmed.replace(/[\\/]+$/, ""));
     } else {
@@ -347,6 +387,7 @@ function collectRawOutputArtifacts(
         typedFiles,
         typedDirectories,
         depth + 1,
+        matchCase,
       );
     }
     return;
@@ -382,6 +423,7 @@ function collectRawOutputArtifacts(
       typedFiles,
       typedDirectories,
       depth + 1,
+      matchCase,
     );
   }
 }
@@ -429,6 +471,22 @@ function parseToolOutputText(
         unknown.push(...columns);
         continue;
       }
+    }
+    // Search results often repeat the same file across thousands of lines.
+    // Only skip an exact, already validated path with a numeric location.
+    // The artifact set has no line numbers. Listing rows and directory
+    // evidence above still need their own classification.
+    const previous = files.at(-1);
+    if (
+      !listing &&
+      previous &&
+      line.startsWith(previous) &&
+      /^:[1-9]\d*:/.test(line.slice(previous.length)) &&
+      !previous.includes(":")
+    ) {
+      // Match the full parser: a later line-and-column pair takes precedence.
+      const withColumn = /:[1-9]\d*:[1-9]\d*:/.exec(line);
+      if (!withColumn || withColumn.index === previous.length) continue;
     }
     const token = pathTokenFromOutputLine(line);
     if (token === null) continue;
@@ -558,11 +616,11 @@ function collectPathsFromUnknown(
 }
 
 /** Dedupes extracted paths while keeping first-seen provider casing. */
-function uniquePaths(paths: string[]): string[] {
+function uniquePaths(paths: string[], matchCase = false): string[] {
   const seen = new Set<string>();
   const unique: string[] = [];
   for (const path of paths) {
-    const key = path.replaceAll("\\", "/").toLowerCase();
+    const key = comparablePath(path.replaceAll("\\", "/"), matchCase);
     if (seen.has(key)) continue;
     seen.add(key);
     unique.push(path);
@@ -571,6 +629,9 @@ function uniquePaths(paths: string[]): string[] {
 }
 
 /** Normalizes one extracted artifact for cross-style file/directory exclusion. */
-function normalizedPathKey(path: string): string {
-  return path.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+function normalizedPathKey(path: string, matchCase: boolean): string {
+  return comparablePath(
+    path.replaceAll("\\", "/").replace(/\/+$/, ""),
+    matchCase,
+  );
 }

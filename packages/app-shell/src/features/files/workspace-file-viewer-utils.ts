@@ -1,3 +1,66 @@
+export const MAX_HIGHLIGHT_BYTES = 512 * 1024;
+
+// Unlike the source viewer, GFM mounts the entire document, including every
+// table row and code block. Bound both long paragraphs and dense line lists.
+export function markdownPreviewLimit(
+  content: string,
+): "size" | "complexity" | null {
+  if (content.length > 100_000) return "size";
+  const lines = content.split(/\r\n|\r|\n/, 1501);
+  if (lines.length > 1500) return "size";
+
+  // Literal fenced code does not create Markdown containers or emphasis nodes.
+  let fence = "";
+  for (const line of lines) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (marker && marker[1].startsWith(fence) && !marker[2].trim())
+        fence = "";
+      continue;
+    }
+    if (marker && (marker[1][0] === "~" || !marker[2].includes("`"))) {
+      fence = marker[1];
+      continue;
+    }
+    // Reject expensive single lines before either Markdown or Shiki parses them.
+    if (
+      line.length > 16_384 ||
+      /^(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])[ \t])){100}/.test(line) ||
+      (line.match(/[*_~<>]/g)?.length ?? 0) > 1024
+    )
+      return "complexity";
+  }
+  return null;
+}
+
+// This is a display heuristic, not YAML deserialization. Require a block of
+// fields, not a single key-like line somewhere between horizontal rules.
+export function markdownMetadata(content: string): string {
+  const header =
+    /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(content);
+  if (!header) return "";
+  let fields = 0;
+  let firstKey = "";
+  for (const line of header[1].split(/\r?\n/)) {
+    if (!line.trim() || line.startsWith("#")) continue;
+    if (fields && /^(?:[ \t]|-\s)/.test(line)) continue;
+    const field = /^([\w.-]+)[ \t]*:(?:[ \t]|$)/.exec(line);
+    if (!field) return "";
+    if (fields === 0) firstKey = field[1];
+    fields++;
+  }
+  // A lone "Note: ..." is indistinguishable from prose. Prefer Markdown
+  // unless it uses a conventional document or skill metadata key.
+  return fields > 1 ||
+    // Specs decisions use lowercase status alone. "Status: **ready**" is prose.
+    firstKey === "status" ||
+    /^(?:name|description|title|date|author|authors|tags|layout|draft|slug|summary|categories|version|metadata|license)$/i.test(
+      firstKey,
+    )
+    ? header[0]
+    : "";
+}
+
 /** Browser default tab advance inside `<pre>` (CSS `tab-size: 8`). */
 const TAB_COLUMNS = 8;
 

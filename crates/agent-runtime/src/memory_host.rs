@@ -24,6 +24,24 @@ pub struct MissingSession(String);
 #[derive(Clone, Default)]
 pub struct MemorySessionStore {
     rows: Arc<Mutex<Vec<Session>>>,
+    #[cfg(test)]
+    pub(crate) managed: Arc<Mutex<Vec<WorkspaceId>>>,
+    #[cfg(test)]
+    pub(crate) unresolved: Arc<Mutex<Vec<SessionId>>>,
+    #[cfg(test)]
+    pub(crate) stale_bindings: Arc<Mutex<Vec<SessionId>>>,
+    #[cfg(test)]
+    pub(crate) receipts: Arc<Mutex<TestReceipts>>,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct TestReceipts {
+    pub(crate) claims: usize,
+    pub(crate) attempts: usize,
+    pub(crate) failures: usize,
+    pub(crate) accepted: Vec<SessionId>,
+    pub(crate) released: Vec<(SessionId, String)>,
 }
 
 impl MemorySessionStore {
@@ -45,6 +63,50 @@ impl MemorySessionStore {
 
 impl SessionStore for MemorySessionStore {
     type Error = MissingSession;
+
+    #[cfg(test)]
+    fn is_managed_chat(&self, workspace_id: &WorkspaceId) -> Result<bool, Self::Error> {
+        Ok(self.managed.lock().unwrap().contains(workspace_id))
+    }
+
+    #[cfg(test)]
+    fn claim_managed_delivery(
+        &self,
+        session_id: &SessionId,
+        _intent: Option<&str>,
+    ) -> Result<(), Self::Error> {
+        self.receipts.lock().unwrap().claims += 1;
+        if self.unresolved.lock().unwrap().contains(session_id) {
+            return Err(MissingSession(session_id.to_string()));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn release_managed_delivery(&self, id: &SessionId, intent: &str) -> Result<(), Self::Error> {
+        self.receipts
+            .lock()
+            .unwrap()
+            .released
+            .push((id.clone(), intent.into()));
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn mark_managed_accepted(&self, id: &SessionId) -> Result<(), Self::Error> {
+        let mut receipts = self.receipts.lock().unwrap();
+        receipts.attempts += 1;
+        if receipts.attempts <= receipts.failures {
+            return Err(MissingSession(id.to_string()));
+        }
+        receipts.accepted.push(id.clone());
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn managed_binding_stale(&self, id: &SessionId) -> Result<bool, Self::Error> {
+        Ok(self.stale_bindings.lock().unwrap().contains(id))
+    }
 
     fn accept_version(
         &self,

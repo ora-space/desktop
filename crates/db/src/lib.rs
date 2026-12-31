@@ -12,6 +12,8 @@ mod durability_tests;
 #[cfg(test)]
 mod git_cleanup_tests;
 #[cfg(test)]
+mod managed_chat_tests;
+#[cfg(test)]
 mod repository_tests;
 #[cfg(test)]
 mod settings_upgrade_tests;
@@ -33,13 +35,14 @@ pub use migration::{
     AppliedMigration, DatabaseOrigin, Migration, MigrationCatalog, default_migration_catalog,
 };
 pub use repository::{
-    CascadeDeleteOutcome, DeleteRemoteConnection, PackInstallationMemberRecord,
+    CascadeDeleteOutcome, DeleteRemoteConnection, ManagedChat, PackInstallationMemberRecord,
     PackInstallationRecord, PackMemberOwnership, PluginMarketplaceSourceRecord,
-    PluginSkillProjection, PluginSourceNamespaceBinding, RepositoryPool, RewriteAndPublishResult,
-    SnapshotResumeBasis, SqliteAgentDefinitionRepository, SqliteCascadeRepository,
-    SqliteGitCleanupJobRepository, SqlitePackInstallationRepository,
-    SqlitePluginMarketplaceSourceRepository, SqlitePluginSourceNamespaceRepository,
-    SqliteProjectRepository, SqliteRemoteConnectionRepository, SqliteRemoteMissedCallRepository,
+    PluginSkillProjection, PluginSourceNamespaceBinding, RemoteOperationFindings,
+    RemoteRecordSetback, RepositoryPool, RewriteAndPublishResult, SnapshotResumeBasis,
+    SqliteAgentDefinitionRepository, SqliteCascadeRepository, SqliteGitCleanupJobRepository,
+    SqlitePackInstallationRepository, SqlitePluginMarketplaceSourceRepository,
+    SqlitePluginSourceNamespaceRepository, SqliteProjectRepository,
+    SqliteRemoteConnectionRepository, SqliteRemoteMissedCallRepository,
     SqliteRemoteOperationRepository, SqliteScheduledRunRepository, SqliteScheduledTaskRepository,
     SqliteSessionRepository, SqliteSkillRepository, SqliteTaskRepository,
     SqliteTaskWorkspaceRepository, SqliteUserConfigRepository,

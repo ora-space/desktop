@@ -379,7 +379,9 @@ pub(super) async fn drive_agent_node(
         // is already visible to cancellation. A chat load cannot overtake the owning actor
         // command because it is still being processed.
         let request = PromptSessionRequest {
-message_id: None,
+                message_id: None,
+                queued: false,
+                managed_intent_id: None,
                 session_id: session_id.to_string(),
                 prompt,
                 record_prompt: None,
@@ -788,13 +790,14 @@ pub(crate) fn resolve_required_skills(
     let mut required = Vec::new();
     let mut delivered_catalog_ids = HashSet::new();
     for skill in skills.iter().filter(|skill| skill.enabled) {
+        let missing = || NodeExecutionError::MissingRequiredSkill {
+            node_id: node_id.to_string(),
+            skill_id: skill.skill_id.clone(),
+        };
         let binding = bindings
             .iter()
             .find(|binding| binding.skill_id == skill.skill_id)
-            .ok_or_else(|| NodeExecutionError::MissingRequiredSkill {
-                node_id: node_id.to_string(),
-                skill_id: skill.skill_id.clone(),
-            })?;
+            .ok_or_else(missing)?;
         let resolved = super::super::prerequisites::resolve_binding_skill_entry(
             skills_root,
             &skill_repository,
@@ -802,15 +805,9 @@ pub(crate) fn resolve_required_skills(
         )
         .map_err(|error| match error {
             StartPrerequisitesError::Repository(source) => NodeExecutionError::Repository(source),
-            _ => NodeExecutionError::MissingRequiredSkill {
-                node_id: node_id.to_string(),
-                skill_id: binding.skill_id.clone(),
-            },
+            _ => missing(),
         })?
-        .ok_or_else(|| NodeExecutionError::MissingRequiredSkill {
-            node_id: node_id.to_string(),
-            skill_id: binding.skill_id.clone(),
-        })?;
+        .ok_or_else(missing)?;
         if !delivered_catalog_ids.insert(resolved.catalog_skill_id) {
             continue;
         }

@@ -31,6 +31,35 @@ impl GitTaskWorktreeProvisioner {
         }
     }
 
+    /// Reads linked branch checkouts once, excluding the main checkout and detached trees.
+    pub fn linked_checkout_paths(
+        &self,
+    ) -> Result<std::collections::HashMap<String, PathBuf>, TaskWorktreeProvisionerError> {
+        self.git
+            .list_worktrees(gitlancer::git::repository::ListWorktreesRequest {
+                repository: &self.repository,
+            })
+            .map(|response| {
+                response
+                    .worktrees
+                    .into_iter()
+                    .filter(|tree| matches!(tree.kind(), gitlancer::WorktreeKind::Linked { .. }))
+                    .filter_map(|tree| {
+                        Some((
+                            tree.branch_name()?.as_str().to_owned(),
+                            tree.worktree_root().as_path().to_owned(),
+                        ))
+                    })
+                    .collect()
+            })
+            .map_err(|source| {
+                TaskWorktreeProvisionerError::operation_failed(
+                    "failed to list registered checkouts",
+                    source,
+                )
+            })
+    }
+
     /// Resolves the repository's current HEAD branch, or `None` when HEAD is detached. The result is
     /// a plain branch name so callers that fall back to a runtime probe never have to parse git output.
     pub fn resolve_default_branch(&self) -> Result<Option<String>, TaskWorktreeProvisionerError> {

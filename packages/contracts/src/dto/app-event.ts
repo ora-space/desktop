@@ -47,6 +47,7 @@ export type AttentionFact = {
  * The outcome behind an attention fact; it selects the reminder text, never a model output.
  */
 export type AttentionKind =
+  | "managed_permission"
   | "turn_completed"
   | "turn_truncated"
   | "turn_refused"

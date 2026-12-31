@@ -11,6 +11,14 @@ const client = createContractsClient(createTauriTransport());
 // Contract failures reach the transcript as a translated sentence instead of the transport's
 // "Remote Ora request failed with <code>" diagnostic.
 const chatStore = createChatStore(client.session, {
+  steeringStorage: {
+    read: () => localStorage.getItem("ora.chat-steering.v1"),
+    write: (data) => localStorage.setItem("ora.chat-steering.v1", data),
+  },
+  followUpStorage: {
+    read: () => localStorage.getItem("ora.chat-follow-ups.v1"),
+    write: (data) => localStorage.setItem("ora.chat-follow-ups.v1", data),
+  },
   describeError: (error) => describeChatError(error, appI18n.t),
 });
 const platform = createTauriPlatformAdapter();

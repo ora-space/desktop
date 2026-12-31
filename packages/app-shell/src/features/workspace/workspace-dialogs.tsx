@@ -1,7 +1,14 @@
+import { useStore } from "zustand";
+import { useChatStore } from "../../chat-store-context";
+import { usePlatform } from "../../platform";
+import { useManagedPermissions } from "../../state/hooks/use-managed-chats";
+import { useManagedChats } from "../../state/hooks/use-managed-chats";
+import { useSessions } from "../../state/hooks/use-sessions";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { RemoteContractError, type ProjectBranch } from "@ora/contracts";
 import {
+  toast,
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
@@ -10,7 +17,6 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-  toast,
 } from "@ora/ui";
 import { IconTrash } from "@tabler/icons-react";
 import { EntityDialog, type EntityField } from "./entity-dialog";
@@ -39,7 +45,6 @@ import {
   useRemoteWorkspace,
 } from "../../state/hooks/use-remote-workspace";
 import { useRunningOnServer } from "../../state/hooks/use-remote-operations";
-import { useSessions } from "../../state/hooks/use-sessions";
 import { RunningOnServer } from "../remote-connection/running-on-server";
 import { useWorkspaceGitAvailability } from "../../state/hooks/use-workspace-git";
 import { projectNameFromPath } from "../../lib/project-name";
@@ -119,9 +124,32 @@ function DeleteEntityDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const queuedCount = useStore(useChatStore(), (state) => {
+    const ids =
+      !target || target.kind === "workflowRun"
+        ? []
+        : target.kind === "session"
+          ? (target.versions?.map(([id]) => id) ?? [target.id])
+          : target.sessionIds;
+    return ids.reduce(
+      (total, id) => total + (state.queues[id]?.items.length ?? 0),
+      0,
+    );
+  });
   const [needsConfirmation, setNeedsConfirmation] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const managed = useManagedChats();
+  const { locationActions } = usePlatform();
+  const sessions = useSessions();
+  const info =
+    target?.kind === "session"
+      ? managed.data?.chats.find(
+          (c) =>
+            c.workspaceId ===
+            sessions.data?.find((s) => s.id === target.id)?.workspaceId,
+        )
+      : undefined;
   const deleteProject = useDeleteProject();
   const deleteTask = useDeleteTask();
   const deleteSession = useDeleteSession();
@@ -130,10 +158,9 @@ function DeleteEntityDialog({
     target?.kind === "project" ? target.id : null,
   );
 
-  const { data: sessions } = useSessions();
   const sessionId = target?.kind === "session" ? target.id : null;
   const sessionRemote = useRemoteWorkspace(
-    sessions?.find((session) => session.id === sessionId)?.workspaceId,
+    sessions.data?.find((session) => session.id === sessionId)?.workspaceId,
   );
   const affected =
     target?.kind === "project" && remote !== null
@@ -183,11 +210,36 @@ function DeleteEntityDialog({
         }
         await deleteTask.mutateAsync({ taskId: target.id });
       }
-      if (target.kind === "session")
+      if (target.kind === "session") {
         await deleteSession.mutateAsync({
           sessionId: target.id,
           expectedVersions: target.versions,
         });
+        if (info) {
+          for (const [id] of target.versions ?? [])
+            useManagedPermissions.getState().set(id, false);
+          void managed.refetch();
+          toast.success(t("managed.retained"), {
+            action:
+              info.state === "available" && info.path
+                ? {
+                    label: t("surface.openDirectory"),
+                    onClick: async () => {
+                      try {
+                        const path = await locationActions.resolveWorkspaceCwd(
+                          info.workspaceId,
+                        );
+                        if (!path || path !== info.path) throw new Error();
+                        await locationActions.open("explorer", path);
+                      } catch {
+                        toast.error(t("managed.unavailable"));
+                      }
+                    },
+                  }
+                : undefined,
+          });
+        }
+      }
       if (target.kind === "workflowRun") {
         await deleteWorkflowRun.mutateAsync({
           runId: target.id,
@@ -236,6 +288,13 @@ function DeleteEntityDialog({
                 : target.kind === "project" && remote !== null
                   ? t("delete.remoteProjectDescription", { path: remote.path })
                   : t(`delete.${target.kind}Description`)}
+            {queuedCount > 0 && t("delete.queued", { total: queuedCount })}
+            {info && (
+              <>
+                {" "}
+                {t("managed.keep")} {info.path ?? info.relativePath}
+              </>
+            )}
           </AlertDialogDescription>
           <RunningOnServer running={running} />
           {deleteError && (

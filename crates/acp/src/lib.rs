@@ -12,6 +12,8 @@ mod frame;
 mod peer;
 mod pending;
 pub use pending::{AbandonedResponses, ResponseObservation};
+mod steering;
+pub use steering::{PendingSteering, SteeringReply};
 mod trace;
 mod transport;
 
