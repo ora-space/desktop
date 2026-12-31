@@ -114,7 +114,8 @@ export function matchIndexPath(
     // One listing reaches the index twice: qualified with its listing root from
     // the visible output, and bare from `rawOutput`. Both name the same entry,
     // so the workspace-root form wins instead of the pair cancelling out.
-    return uniqueShallowestHit(hits);
+    // /repo and repo have equal depth but distinct checkout targets.
+    return uniqueShallowestHit(hits) ?? exactHit(candidate, entries) ?? null;
   }
 
   const exact = exactHit(candidate, entries, cwd);
