@@ -172,7 +172,7 @@ describe("what Ora told the agent", () => {
     const full =
       "[Ora] Result of the write /etc/operation-1\nChanged /etc/operation-1. It is outside the project directory.";
     const brief =
-      "[Ora] Operation operation-2: done, outside the project directory. Get the rest with remote_wait.";
+      "[Ora] Operation operation-2: written, outside the project directory. Get the rest with remote_wait.";
     show([
       { text: full, metadata: newsMetadata(written("operation-1", true)) },
       { text: brief, metadata: newsMetadata(written("operation-2", true)) },
