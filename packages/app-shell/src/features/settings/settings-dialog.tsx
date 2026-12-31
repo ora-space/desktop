@@ -1,3 +1,4 @@
+import { ManagedStorage } from "./managed-storage";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { localizeContractError } from "../../i18n/contract-error";
@@ -546,6 +547,7 @@ function PrivacySettings() {
   return (
     <div className="space-y-7">
       <SettingsHeading title={t("settings.privacy.title")} />
+      <ManagedStorage />
       <SettingsRow
         icon={IconFolder}
         title={t("settings.privacy.worktreeRoot")}

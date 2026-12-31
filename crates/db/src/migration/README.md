@@ -74,7 +74,7 @@ This module owns Ora's linear, reversible SQLite schema history. Application boo
   nothing ever promotes a local checkout. Remote locations and deleted rows are untouched. Its
   downgrade is intentionally empty because older builds admit an active local Workspace the same
   way.
-- Migration `0042` adds `remote_connections`, the saved SSH logins. It never holds a secret:
+- Migration `0043` adds `remote_connections`, the saved SSH logins. It never holds a secret:
   `credential_state` only says whether the secure store entry may be used. `host_confirmed` stays 1
   when the key itself is missing, so a lost key is told apart from a server nobody confirmed.
 - Migration `0025` adds nullable `package_root` onto `skills`, backfills plugin Skill roots from

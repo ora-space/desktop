@@ -9,7 +9,11 @@ import { useTranslation } from "react-i18next";
 import type { GraphWorkflowRun, NodeRunRound } from "@ora/workflow-runtime";
 import { StageNavigation } from "../workflow-editor/workflow-stage-navigation";
 import { runStatusTone } from "./run-status-style";
-import { stageProgress, type ProgressGroup } from "./stage-progress";
+import {
+  showStageStatus,
+  stageProgress,
+  type ProgressGroup,
+} from "./stage-progress";
 
 const signals = [
   ["awaiting_input", IconClockPause],
@@ -115,10 +119,7 @@ export function RunStageNavigation({
                 </span>
               )}
               {[...counts]
-                .filter(
-                  ([status]) =>
-                    status !== "idle" || (!p.terminal && !g.uncertain),
-                )
+                .filter(([status]) => showStageStatus(g, status))
                 .map(([status, members]) => {
                   const tone = runStatusTone(
                     status === "skipped" ? "inactive" : status,

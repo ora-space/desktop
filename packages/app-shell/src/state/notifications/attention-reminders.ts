@@ -66,6 +66,7 @@ function allowed(
   if (switches === null) return true;
   if (!switches.chatAndWorkflow) return false;
   switch (kind) {
+    case "managed_permission":
     case "turn_completed":
     case "turn_truncated":
     case "turn_refused":
@@ -200,6 +201,20 @@ async function sessionReminder(
 ): Promise<Reminder> {
   const t = appI18n.t.bind(appI18n);
   const placement = await sessionPlacement(deps, sessionId);
+  if (!placement) {
+    const [sessions, managed] = await Promise.all([
+      deps.client.session.list({}),
+      deps.client.session.listManaged({}),
+    ]).catch(() => [null, null] as const);
+    if (
+      managed?.chats.some((c) =>
+        sessions?.sessions.some(
+          (s) => s.id === sessionId && c.workspaceId === s.workspaceId,
+        ),
+      )
+    )
+      return managedReminder(deps, fact, sessionId, t(TURN_BODY[kind]));
+  }
   const projects =
     placement === null
       ? []
@@ -548,6 +563,15 @@ export async function attentionReminder(
   if (!allowed(fact.kind, await preferences(deps))) return null;
   const { target, kind } = fact;
   switch (kind) {
+    case "managed_permission":
+      return target.kind === "session"
+        ? managedReminder(
+            deps,
+            fact,
+            target.sessionId,
+            appI18n.t("chat.permissionRequired"),
+          )
+        : null;
     case "turn_completed":
     case "turn_truncated":
     case "turn_refused":
@@ -574,4 +598,56 @@ export async function attentionReminder(
         ? runEndReminder(deps, fact, target.runId, target.failed, kind)
         : null;
   }
+}
+
+function managedReminder(
+  deps: AttentionDeps,
+  fact: AttentionFact,
+  sessionId: string,
+  body: string,
+): Reminder {
+  const read = async () => {
+    const data = await deps.client.session.listManaged({}).catch(() => null);
+    if (!data) return null;
+    if (fact.kind === "managed_permission")
+      return data.permissions.some(
+        (p) =>
+          p.sessionId === sessionId &&
+          "managed-permission:" + p.request.permissionRequestId === fact.key,
+      )
+        ? sessionId
+        : null;
+    const list = await deps.client.session.list({}).catch(() => null);
+    return list?.sessions.some(
+      (s) =>
+        s.id === sessionId &&
+        data.chats.some((c) => c.workspaceId === s.workspaceId),
+    )
+      ? sessionId
+      : null;
+  };
+  return {
+    key: fact.key,
+    target:
+      fact.kind === "managed_permission" ? fact.key : "session:" + sessionId,
+    title: "Ora · 聊天",
+    body,
+    group: "chat",
+    tone: fact.kind === "turn_failed" ? "error" : "success",
+    viewing: "silence_while_viewing",
+    isViewing: () =>
+      workspaceInView() &&
+      useWorkspaceSelectionStore.getState().selection.sessionId === sessionId,
+    open: async (latest) => {
+      if (!(await leaveForTarget(read, latest)) || !(await read()) || !latest())
+        return false;
+      const ui = useUiStore.getState();
+      ui.setScheduledTasksOpen(false);
+      ui.setNativeSessionsOpen(false);
+      useWorkspaceSelectionStore
+        .getState()
+        .selectSessionBeforeTask(sessionId, null);
+      return true;
+    },
+  };
 }

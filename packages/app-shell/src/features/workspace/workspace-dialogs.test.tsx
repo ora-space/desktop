@@ -609,6 +609,107 @@ describe("WorkspaceDialogs project deletion", () => {
   });
 });
 
+it.each([true, false])(
+  "keeps managed files and independent branches on entry deletion (stop fails=%s)",
+  async (stopFails) => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    const root: Session = {
+      id: "managed-root",
+      workspaceId: "managed",
+      title: "Root",
+      agentRef: AGENT_REF.opencode,
+      status: "running",
+      historyState: { type: "writable" },
+      mcpSelection: { mode: "automatic" },
+    };
+    state.sessions = [
+      root,
+      {
+        ...root,
+        id: "branch",
+        parentSessionId: root.id,
+        forkKind: "after_turn",
+      },
+    ];
+    const base = createTestClient(createFixtureHandlers(state));
+    const seen: string[] = [];
+    const client = createTestClient({
+      ...createFixtureHandlers(state),
+      listManaged: async () => ({
+        autoAllowSessionIds: [],
+        chats: [
+          {
+            workspaceId: root.workspaceId,
+            intentId: "intent",
+            relativePath: "opaque",
+            sessionId: root.id,
+            delivery: "accepted",
+            createdAt: 1,
+            updatedAt: 1,
+            path: "/chats/opaque",
+            state: "available",
+            identity: "inode",
+            size: null,
+          },
+        ],
+        permissions: [],
+      }),
+      deleteSession: async (req) => {
+        seen.push(req.sessionId);
+        if (stopFails)
+          throw new RemoteContractError(
+            {
+              code: "resource_in_use",
+              params: {},
+              requestId: "550e8400-e29b-41d4-a716-446655440000",
+            },
+            null,
+          );
+        return base.session.delete(req);
+      },
+    });
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+    );
+    useUiStore.getState().setDeleteTarget({
+      kind: "session",
+      id: root.id,
+      name: "Root",
+      versions: [[root.id, false]],
+      pending: 0,
+    });
+    render(
+      <Wrapper>
+        <AppI18nProvider>
+          <PlatformProvider adapter={createStubPlatform()}>
+            <TooltipProvider>
+              <WorkspaceDialogs />
+            </TooltipProvider>
+          </PlatformProvider>
+        </AppI18nProvider>
+      </Wrapper>,
+    );
+    expect(
+      await screen.findByText(
+        /独立分支和文件将保留|Independent branches and files will be kept/,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    await user.click(screen.getByRole("button", { name: /^删除$|^Delete$/ }));
+    if (stopFails) expect(await screen.findByRole("alert")).toBeInTheDocument();
+    else
+      await waitFor(() =>
+        expect(useUiStore.getState().deleteTarget).toBeNull(),
+      );
+    expect(seen).toEqual([root.id]);
+    expect(state.sessions.map((s) => s.id)).toEqual(
+      stopFails ? [root.id, "branch"] : ["branch"],
+    );
+  },
+);
 it("sends the confirmed entry membership when deleting a session", async () => {
   const user = userEvent.setup();
   const state = createFixtureState();

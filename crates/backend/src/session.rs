@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 pub(crate) mod bindings;
 mod export_context;
+mod managed;
 mod selected_skills;
 pub use export_context::{SessionExportContext, SessionPromptInactivity};
 #[cfg(test)]
@@ -24,6 +25,7 @@ mod tests;
 /// Lists exclude unpublished workflow sessions, title edits commit before actor adoption and
 /// notification, and prompt streams retain the workflow-owned cleanup hook when dropped.
 pub struct Sessions {
+    managed: crate::managed_chat::ManagedDirectories,
     pool: RepositoryPool,
     repository: SqliteSessionRepository,
     sessions_root: std::path::PathBuf,
@@ -45,11 +47,13 @@ impl Sessions {
         sessions_root: std::path::PathBuf,
         agent_runtime: Arc<AgentRuntimeManager>,
         workflow_turns: WorkflowSessionTurns,
+        managed: crate::managed_chat::ManagedDirectories,
         app_events: AppEventPublisher,
     ) -> Self {
         let repository = SqliteSessionRepository::new(pool.clone());
         let skill_repository = SqliteSkillRepository::new(pool.clone());
         Self {
+            managed,
             pool,
             repository: repository.clone(),
             sessions_root,
@@ -98,6 +102,14 @@ impl Sessions {
         &self,
         request: StartSessionRequest,
     ) -> Result<StartSessionResponse, BackendError> {
+        if self
+            .managed_repo()
+            .find_managed(&request.workspace_id)
+            .map_err(crate::managed_chat::db)?
+            .is_some()
+        {
+            return Err(crate::task::workspace_unavailable());
+        }
         Ok(self.agent_runtime.start_session(request).await?)
     }
 
@@ -169,6 +181,35 @@ impl Sessions {
         &self,
         request: PromptSessionRequest,
     ) -> Result<SessionEventStream<PromptSessionEvent>, BackendError> {
+        // Reject stale first sends before writing a local transcript. The runtime repeats
+        // the check atomically at the provider boundary to cover overlapping requests.
+        if let Some(intent) = request.managed_intent_id.as_deref() {
+            let chat = self
+                .managed_repo()
+                .managed_for_intent(intent)
+                .map_err(crate::managed_chat::db)?
+                .ok_or_else(crate::task::workspace_unavailable)?;
+            if chat.delivery != "created"
+                || chat.session_id.as_deref() != Some(request.session_id.as_str())
+            {
+                return Err(crate::task::workspace_unavailable());
+            }
+        } else {
+            let session = self
+                .get(GetSessionRequest {
+                    session_id: request.session_id.clone(),
+                })?
+                .session;
+            if let Some(chat) = self
+                .managed_repo()
+                .find_managed(&session.workspace_id)
+                .map_err(crate::managed_chat::db)?
+                && chat.session_id.as_deref() == Some(request.session_id.as_str())
+                && !matches!(chat.delivery.as_str(), "accepted" | "acknowledged")
+            {
+                return Err(crate::task::workspace_unavailable());
+            }
+        }
         let request = selected_skills::point_at_selected_skills(
             request,
             &self.skills_root,
@@ -224,11 +265,33 @@ impl Sessions {
         Ok(self.agent_runtime.resume_history(request).await?)
     }
 
+    /// A previous Desktop process may still have a writer even when no local actor exists.
+    fn ensure_managed_removal_safe(&self, session_id: &str) -> Result<(), BackendError> {
+        let session = self
+            .get(GetSessionRequest {
+                session_id: session_id.to_owned(),
+            })?
+            .session;
+        if self
+            .managed_repo()
+            .find_managed(&session.workspace_id)
+            .map_err(crate::managed_chat::db)?
+            .is_some()
+        {
+            self.managed
+                .admission
+                .ensure_previous_generations_stopped()
+                .map_err(BackendError::from)?;
+        }
+        Ok(())
+    }
+
     /// Stops one session before removing its Ora-owned record and recorded history.
     pub async fn delete(
         &self,
         request: DeleteSessionRequest,
     ) -> Result<DeleteSessionResponse, BackendError> {
+        self.ensure_managed_removal_safe(&request.session_id)?;
         if let Some(expected) = request.expected_versions {
             return Ok(self
                 .agent_runtime
@@ -293,6 +356,7 @@ impl Sessions {
         &self,
         request: DiscardUnacceptedBranchRequest,
     ) -> Result<DiscardUnacceptedBranchResponse, BackendError> {
+        self.ensure_managed_removal_safe(&request.session_id)?;
         Ok(self
             .agent_runtime
             .discard_unaccepted_branch(request)

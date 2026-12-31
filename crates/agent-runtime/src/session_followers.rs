@@ -245,12 +245,19 @@ impl SessionFollowers {
         if self.followers.is_empty() {
             return;
         }
-        let event = Arc::new(LoadSessionEvent::SessionUpdate {
+        self.send_event(LoadSessionEvent::SessionUpdate {
             update: update.clone(),
             recorded_at: None,
             tool_timing: timing,
             seq: None,
         });
+    }
+
+    pub(super) fn send_event(&mut self, event: LoadSessionEvent) {
+        if self.followers.is_empty() {
+            return;
+        }
+        let event = Arc::new(event);
         let mut size = UpdateSize(
             std::mem::size_of::<PendingUpdate>() + std::mem::size_of::<LoadSessionEvent>(),
         );

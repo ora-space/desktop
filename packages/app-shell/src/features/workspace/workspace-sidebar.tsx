@@ -1,3 +1,4 @@
+import { ManagedChatTree, ManagedPendingButton } from "./managed-chat-tree";
 import { sidebarSessionTitle } from "./sidebar-session-title";
 import { entryRows } from "../chat/entry-versions";
 import {
@@ -62,7 +63,6 @@ import {
 import {
   selectBoundDraftSession,
   startSessionDraft,
-  resolveNewChatScope,
 } from "../../state/session-drafts";
 import { OraMark } from "../../components/ora-mark";
 import { DragRegion } from "../../components/drag-region";
@@ -95,7 +95,7 @@ function workspaceIdOfSession(session: Session): string {
   return session.workspaceId;
 }
 function projectIdOfDraft(draft: DraftPlacement): string {
-  return draft.projectId;
+  return draft.projectId ?? "";
 }
 function taskIdOfDraft(draft: DraftPlacement): string {
   return draft.taskId!;
@@ -291,7 +291,10 @@ export function WorkspaceSidebar({
   );
 
   const directDraftSource = useMemo(
-    () => visiblePlacements.filter((draft) => draft.taskId === null),
+    () =>
+      visiblePlacements.filter(
+        (draft) => draft.taskId === null && draft.projectId !== null,
+      ),
     [visiblePlacements],
   );
   const worktreeDraftSource = useMemo(
@@ -456,20 +459,10 @@ export function WorkspaceSidebar({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- ids captured in expandTreeKey
   }, [treeReady, uiHydrated, expandTreeKey]);
 
-  /** Starts a blank chat under create focus, selection, or the first project. */
   const startNewChat = useCallback(() => {
-    const scope = resolveNewChatScope(
-      useWorkspaceSelectionStore.getState().createFocus,
-      useWorkspaceSelectionStore.getState().selection,
-      projects[0]?.id ?? null,
-      { projects, tasks },
-    );
-    if (scope === null) {
-      setDialog({ kind: "project" });
-      return;
-    }
-    startSessionDraft(scope);
-  }, [projects, setDialog, tasks]);
+    setQuery("");
+    startSessionDraft({ projectId: null, taskId: null });
+  }, []);
 
   // Match desktop IDE conventions while preventing the browser's new-window shortcut.
   // Editor mode overlays the current chat without changing selection; creating a
@@ -477,6 +470,14 @@ export function WorkspaceSidebar({
   useEffect(() => {
     const handleNewChatShortcut = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n") {
+        if (
+          event.defaultPrevented ||
+          event.isComposing ||
+          event.shiftKey ||
+          event.altKey ||
+          document.querySelector('[role="dialog"],[role="alertdialog"]')
+        )
+          return;
         event.preventDefault();
         if (
           useUiStore.getState().workflowEditorOpen ||
@@ -638,6 +639,13 @@ export function WorkspaceSidebar({
               className="min-h-0 flex-1 overflow-y-auto px-2 pb-3"
               aria-label={t("sidebar.navigation")}
             >
+              <ManagedPendingButton />
+              <ManagedChatTree
+                sessions={sessions}
+                drafts={visiblePlacements}
+                mixed={projects.length > 0}
+                needle={needle}
+              />
               <div className="flex h-8 items-center pl-2 pr-1 text-xs font-medium text-muted-foreground">
                 <span>{t("sidebar.projects")}</span>
                 <Tooltip>
