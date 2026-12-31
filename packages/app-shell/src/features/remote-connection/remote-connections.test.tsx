@@ -99,6 +99,9 @@ function createHost(initial: RemoteConnection[]) {
     calls: [] as string[],
     removesCredentials: true,
     answers: [] as AnswerRemotePromptRequest[],
+    /** How many answers still get lost on the way, and those that did. */
+    losesAnswers: 0,
+    lostAnswers: [] as AnswerRemotePromptRequest[],
     /** What a test asks the person before it goes on. */
     asks: null as ((id: string) => Promise<void>) | null,
   };
@@ -147,6 +150,11 @@ function createHost(initial: RemoteConnection[]) {
     connectRemote: record("connect"),
     disconnectRemote: record("disconnect"),
     answerRemotePrompt: async (request) => {
+      if (host.losesAnswers > 0) {
+        host.losesAnswers -= 1;
+        host.lostAnswers.push(request);
+        throw new Error("lost");
+      }
       host.answers.push(request);
       host.connections = host.connections.map((connection) =>
         connection.id === request.connectionId
@@ -375,9 +383,7 @@ it("asks for the password when the one from the form could not be handed over", 
   const { host, client } = createHost([
     connectionOf({ state: { kind: "awaitingInput" }, prompt: PASSWORD_PROMPT }),
   ]);
-  const answerPrompt = vi
-    .spyOn(client.remoteConnection, "answerPrompt")
-    .mockRejectedValueOnce(new Error("lost"));
+  host.losesAnswers = 1;
   const withdraw = offerPassword("c1", { value: "secret", remember: false });
   render(
     <StrictMode>
@@ -392,7 +398,9 @@ it("asks for the password when the one from the form could not be handed over", 
   );
 
   expect(await screen.findByRole("dialog", { name: /登录/ })).toBeVisible();
-  expect(answerPrompt).toHaveBeenCalledOnce();
+  expect(host.lostAnswers.map(({ answer }) => answer)).toEqual([
+    { kind: "text", value: "secret", remember: false },
+  ]);
   expect(host.answers).toEqual([]);
   withdraw();
 });
