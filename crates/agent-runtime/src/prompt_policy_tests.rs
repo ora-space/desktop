@@ -4,6 +4,8 @@
 mod discovery_tests;
 #[path = "prompt_policy_tests/load_follower_pause.rs"]
 mod load_follower_pause;
+#[path = "prompt_policy_tests/managed_permissions.rs"]
+mod managed_permissions;
 #[path = "prompt_policy_tests/pending_tool_liveness.rs"]
 mod pending_tool_liveness;
 #[path = "plugin_replacement_tests.rs"]
@@ -694,6 +696,7 @@ async fn opened(
 /// Builds the same public request ordinary chat and workflow execution admit.
 fn prompt(id: &str) -> PromptSessionRequest {
     PromptSessionRequest {
+        managed_intent_id: None,
         session_id: id.to_string(),
         prompt: vec![ContentBlock::Text(TextContent::new(
             "delegate to an internal agent",

@@ -1,3 +1,4 @@
+import { DraftTargetDialog } from "./composer-context-bar";
 import { stripTaskCwdPrefix } from "../../lib/workspace-path";
 import { type NativeChatDrop, useOptionalPlatform } from "../../platform";
 import { usePdfDelivery } from "./use-pdf-delivery";
@@ -97,6 +98,7 @@ import {
 const EMPTY_PLUGIN_IDS: string[] = [];
 
 interface ComposerProps {
+  managed?: boolean;
   allowDocuments?: boolean;
   taskId?: string;
   /** Project checkout used for @ mentions when no task is selected yet. */
@@ -175,6 +177,7 @@ const SEND_HINT_PINNED_MS = 2_400;
  */
 export function Composer({
   allowDocuments = false,
+  managed,
   taskId,
   projectId,
   workspaceId,
@@ -199,6 +202,7 @@ export function Composer({
   const [query, setQuery] = useState<ComposerQueryState>(EMPTY_COMPOSER_QUERY);
   const [selectedActionIndex, setSelectedActionIndex] = useState(0);
   const actionHighlightSourceRef = useRef<"keyboard" | "pointer">("keyboard");
+  const [choosing, setChoosing] = useState(false);
   const [menuDismissed, setMenuDismissed] = useState(false);
   const [plusQuery, setPlusQuery] = useState<string | null>(null);
   const plusMenuOpen = plusQuery !== null;
@@ -218,7 +222,7 @@ export function Composer({
   const conversationKey = useWorkspaceSelectionStore((state) =>
     conversationKeyFor(state.selection),
   );
-  const expired = useComposerInputStore(
+  const parkedDocumentsExpired = useComposerInputStore(
     (state) =>
       allowDocuments && state.byKey[conversationKey]?.documentsExpired === true,
   );
@@ -231,6 +235,29 @@ export function Composer({
   const selectedSessionId = useWorkspaceSelectionStore(
     (state) => state.selection.sessionId,
   );
+  // During model review the session owns the picker, while the original
+  // unaccepted draft still owns the input and attachment markers.
+  const reviewDraftId = useDraftSessionsStore((state) =>
+    selectedSessionId === null
+      ? undefined
+      : state.drafts.find((d) => d.modelReviewSessionId === selectedSessionId)
+          ?.id,
+  );
+  const contentDraftId = draftId ?? reviewDraftId;
+  // The composer park is cleared on submit. A crash before acceptance still
+  // leaves the durable intent, including its document marker.
+  const missingDraftDocuments = useDraftSessionsStore(
+    (state) =>
+      contentDraftId !== undefined &&
+      documents.length === 0 &&
+      state.drafts.some(
+        (draft) =>
+          draft.id === contentDraftId &&
+          !draft.sendInFlight &&
+          draft.retainedDocuments,
+      ),
+  );
+  const expired = parkedDocumentsExpired || missingDraftDocuments;
   const selectedPluginIds = useComposerPluginSelectionStore(
     (state) =>
       state.selectedIdsByConversation[conversationKey] ?? EMPTY_PLUGIN_IDS,
@@ -314,13 +341,13 @@ export function Composer({
         images,
         ...(parkedDoc !== undefined ? { doc: parkedDoc } : {}),
       });
-      if (draftId === null || selectedSessionId !== null) return;
-      useDraftSessionsStore.getState().updateContent(draftId, {
+      if (contentDraftId === undefined) return;
+      useDraftSessionsStore.getState().updateContent(contentDraftId, {
         text,
         ...(nextImages === undefined ? {} : { images: nextImages }),
       });
     },
-    [conversationKey, draftId, selectedSessionId],
+    [conversationKey, contentDraftId],
   );
 
   // TipTap's replaceText/clear emit onTextChange; skipping park writes there keeps
@@ -358,10 +385,10 @@ export function Composer({
     syncedSurfaceRef.current = conversationKey;
     const parked = useComposerInputStore.getState().byKey[conversationKey];
     const draft =
-      draftId !== null && selectedSessionId === null
+      contentDraftId !== undefined
         ? useDraftSessionsStore
             .getState()
-            .drafts.find((candidate) => candidate.id === draftId)
+            .drafts.find((candidate) => candidate.id === contentDraftId)
         : undefined;
     const text = parked !== undefined ? parked.text : (draft?.text ?? "");
     const images = parked !== undefined ? parked.images : (draft?.images ?? []);
@@ -423,10 +450,10 @@ export function Composer({
     const key = conversationKey;
     const parked = useComposerInputStore.getState().byKey[key];
     const draft =
-      draftId !== null && selectedSessionId === null
+      contentDraftId !== undefined
         ? useDraftSessionsStore
             .getState()
-            .drafts.find((candidate) => candidate.id === draftId)
+            .drafts.find((candidate) => candidate.id === contentDraftId)
         : undefined;
     const text =
       parked !== undefined
@@ -469,7 +496,7 @@ export function Composer({
         }
       }
     });
-  }, [applyComposerContent, conversationKey, draftId, selectedSessionId]);
+  }, [applyComposerContent, conversationKey, contentDraftId]);
 
   // Quotes insert here directly. A pending store that the composer re-read on
   // session switch / Strict Mode replayed chips the user had already deleted.
@@ -535,7 +562,21 @@ export function Composer({
     [allowDocuments, shownCommands, composerPlugins, roles, skills, t],
   );
   const filteredActions = useMemo(() => {
-    if (plusQuery !== null) return searchQuickActions(allActions, plusQuery);
+    if (plusQuery !== null)
+      return searchQuickActions(
+        draftId !== null && selectedSessionId === null
+          ? [
+              ...allActions,
+              {
+                group: "actions",
+                id: "action:choose-target",
+                label: t("chat.managed.chooseTarget"),
+                description: "",
+              },
+            ]
+          : allActions,
+        plusQuery,
+      );
     if (atQuery !== null) {
       // Loading/error/debounce clears paths so the menu never offers stale hits.
       return buildComposerFileActions(fileMentions.entries);
@@ -545,7 +586,16 @@ export function Composer({
       allActions.filter((action) => action.group !== "plugins"),
       slashQuery ?? "",
     );
-  }, [allActions, atQuery, fileMentions.entries, plusQuery, slashQuery]);
+  }, [
+    allActions,
+    atQuery,
+    fileMentions.entries,
+    plusQuery,
+    slashQuery,
+    draftId,
+    selectedSessionId,
+    t,
+  ]);
   const visibleActions = useMemo(
     () => visibleComposerActions(filteredActions, expandedGroups),
     [expandedGroups, filteredActions],
@@ -751,6 +801,21 @@ export function Composer({
       } catch (error: unknown) {
         const failedKey = failedSendSession(error) ?? sendConversationKey;
         const existing = useComposerInputStore.getState().byKey[failedKey];
+        // A background handshake can create a real version but require a
+        // different model. Restore only to that version, never the active chat.
+        if (
+          managed &&
+          failedKey !== sendConversationKey &&
+          !existing &&
+          useWorkspaceSelectionStore.getState().selection.sessionId !==
+            failedKey
+        ) {
+          useComposerInputStore.getState().setInput(failedKey, {
+            text,
+            images: sentAttachments,
+            ...(sentDoc === undefined ? {} : { doc: sentDoc }),
+          });
+        }
         // Check for newer input before restoring documents creates a fresh array.
         if (
           isSelectedSkillRefusal(error) &&
@@ -898,6 +963,11 @@ export function Composer({
         applyPlugin(action.plugin);
         return;
       case "actions":
+        if (action.id === "action:choose-target") {
+          closeActionMenu();
+          setChoosing(true);
+          return;
+        }
         // Only a bare slash is a trigger. A typed command belongs to the draft.
         pickerTrigger.current = {
           key: conversationKey,
@@ -1297,6 +1367,18 @@ export function Composer({
           {banner}
         </div>
       )}
+      {choosing && draftId && (
+        <DraftTargetDialog
+          key={draftId}
+          draftId={draftId}
+          onClose={() => {
+            setChoosing(false);
+            requestAnimationFrame(() =>
+              editorRef.current?.focus({ at: "keep" }),
+            );
+          }}
+        />
+      )}
       {showActionMenu && (
         <ComposerActionMenu
           id={actionMenuId}
@@ -1552,7 +1634,10 @@ export function Composer({
                 aria-hidden="true"
               />
             )}
-            <PermissionSelector disabled={disabled} />
+            <PermissionSelector
+              managed={managed}
+              disabled={disabled || isResponding}
+            />
             {selectedPlugins.length > 0 && (
               <SelectedPluginsButton
                 selected={selectedPlugins}

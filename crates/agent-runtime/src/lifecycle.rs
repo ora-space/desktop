@@ -3,6 +3,38 @@
 use super::*;
 
 impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
+    /// Call under the host's exclusive managed workspace permit. Retire every
+    /// version before changing its directory so neither cwd nor grants can survive.
+    pub async fn retire_managed_sessions(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Result<(), RuntimeError> {
+        let _guard = self.inner.lifecycle.lock().await;
+        if !self
+            .inner
+            .store
+            .is_managed_chat(workspace_id)
+            .map_err(|e| RuntimeError::internal("check managed workspace", e))?
+        {
+            return Err(session_busy());
+        }
+        let members = self
+            .inner
+            .store
+            .list_sessions()
+            .map_err(|e| RuntimeError::internal("list managed sessions", e))?;
+        for member in members
+            .into_iter()
+            .filter(|s| &s.workspace_id == workspace_id)
+        {
+            if let Some(actor) = self.lookup_actor(&member.id)? {
+                self.stop_actor(actor).await?;
+                self.actors_write()?.remove(&member.id);
+            }
+        }
+        Ok(())
+    }
+
     /// Stops one logical session without terminating its shared CLI process.
     pub async fn stop_session(
         &self,
@@ -132,6 +164,10 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         // Lifecycle serializes this with both sides of a parked admission.
         // Once enqueued, Stop runs even if its caller drops the response.
         handle.admission_epoch.fetch_add(1, Ordering::AcqRel);
-        response.await.map_err(runtime_unavailable_with)?
+        let stopped = response.await.map_err(runtime_unavailable_with)??;
+        if let Some(version) = &handle.managed_version {
+            version.wait_stopped().await?;
+        }
+        Ok(stopped)
     }
 }

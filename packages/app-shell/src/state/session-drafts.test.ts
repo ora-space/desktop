@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   dismissSessionDraft,
   reparkDraftComposerContent,
-  resolveNewChatScope,
   selectBoundDraftSession,
   startSessionDraft,
 } from "./session-drafts";
@@ -24,126 +23,35 @@ beforeEach(() => {
   });
 });
 
-describe("resolveNewChatScope", () => {
-  const emptySelection = {
-    projectId: null,
-    taskId: null,
-    sessionId: null,
-    workflowRunId: null,
-    draftId: null,
-  };
-
-  it("prefers createFocus over live selection", () => {
-    expect(
-      resolveNewChatScope(
-        { projectId: "p2", taskId: null },
-        {
-          ...emptySelection,
-          projectId: "p1",
-          taskId: "t1",
-          sessionId: "s1",
-        },
-        "p-first",
-      ),
-    ).toEqual({ projectId: "p2", taskId: null });
-  });
-
-  it("uses the selection task when createFocus is absent", () => {
-    expect(
-      resolveNewChatScope(
-        null,
-        {
-          ...emptySelection,
-          projectId: "p1",
-          taskId: "t1",
-          sessionId: "s1",
-        },
-        "p-first",
-      ),
-    ).toEqual({ projectId: "p1", taskId: "t1" });
-  });
-
-  it("falls back to the first project, then null", () => {
-    expect(resolveNewChatScope(null, emptySelection, "p-first")).toEqual({
-      projectId: "p-first",
+describe("managed drafts", () => {
+  it("reuses the blank managed draft without overwriting project drafts or restoring a project scope", () => {
+    const project = startSessionDraft({ projectId: "p", taskId: "t" });
+    useDraftSessionsStore
+      .getState()
+      .updateContent(project, { text: "project question" });
+    const draft = startSessionDraft({ projectId: null, taskId: null });
+    expect(startSessionDraft({ projectId: null, taskId: null })).toBe(draft);
+    expect(useWorkspaceSelectionStore.getState().selection).toMatchObject({
+      projectId: null,
       taskId: null,
+      draftId: draft,
     });
-    expect(resolveNewChatScope(null, emptySelection, null)).toBeNull();
-  });
-
-  it("ignores createFocus whose project is missing from the tree", () => {
     expect(
-      resolveNewChatScope(
-        { projectId: "gone", taskId: null },
-        emptySelection,
-        "p-first",
-        { projects: [{ id: "p1" }], tasks: [] },
-      ),
-    ).toEqual({ projectId: "p-first", taskId: null });
+      useDraftSessionsStore.getState().drafts.find((d) => d.id === project)
+        ?.text,
+    ).toBe("project question");
   });
-
-  it("demotes createFocus to a project-level draft when its task is missing", () => {
-    expect(
-      resolveNewChatScope(
-        { projectId: "p1", taskId: "gone" },
-        emptySelection,
-        "p-first",
-        {
-          projects: [{ id: "p1" }],
-          tasks: [{ id: "t1", projectId: "p1" }],
-        },
-      ),
-    ).toEqual({ projectId: "p1", taskId: null });
-  });
-
-  it("keeps a createFocus whose project and worktree task both still exist", () => {
-    expect(
-      resolveNewChatScope(
-        { projectId: "p1", taskId: "t1" },
-        emptySelection,
-        "p-first",
-        {
-          projects: [{ id: "p1" }],
-          tasks: [{ id: "t1", projectId: "p1" }],
-        },
-      ),
-    ).toEqual({ projectId: "p1", taskId: "t1" });
-  });
-
-  it("keeps the selection's worktree task when createFocus is absent and the task is in the tree", () => {
-    expect(
-      resolveNewChatScope(
-        null,
-        { ...emptySelection, projectId: "p1", taskId: "t1" },
-        "p-first",
-        {
-          projects: [{ id: "p1" }],
-          tasks: [{ id: "t1", projectId: "p1" }],
-        },
-      ),
-    ).toEqual({ projectId: "p1", taskId: "t1" });
-  });
-
-  it("falls back to the first project when the selection's project is gone from the tree", () => {
-    expect(
-      resolveNewChatScope(
-        null,
-        {
-          ...emptySelection,
-          projectId: "gone",
-          taskId: "t1",
-          sessionId: "s1",
-        },
-        "p-first",
-        {
-          projects: [{ id: "p1" }],
-          tasks: [{ id: "t1", projectId: "p1" }],
-        },
-      ),
-    ).toEqual({ projectId: "p-first", taskId: null });
+  it("restores the managed version on dismissal of a project draft", () => {
+    useWorkspaceSelectionStore.getState().selectSessionBeforeTask("v2", null);
+    const draft = startSessionDraft({ projectId: "p", taskId: null });
+    dismissSessionDraft(draft);
+    expect(useWorkspaceSelectionStore.getState().selection).toMatchObject({
+      projectId: null,
+      taskId: null,
+      sessionId: "v2",
+    });
   });
 });
-
 describe("startSessionDraft", () => {
   it("selects a new empty draft and expands its ancestors", () => {
     const id = startSessionDraft({ projectId: "p1", taskId: "t1" });

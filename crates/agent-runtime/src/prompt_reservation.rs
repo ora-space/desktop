@@ -8,6 +8,61 @@ use agent_client_protocol_schema::v1::{
 use ora_acp::{AcpError, PendingSessionRequest, ResponseObservation};
 use std::sync::Arc;
 
+/// The grant and outstanding writes belong to one version of a managed conversation.
+/// A sibling on the same workspace must neither inherit this grant nor block deletion
+/// of a different entry. The wire observer survives cancellation and channel teardown.
+pub(super) struct ManagedVersion {
+    pub(super) directory: Arc<dyn crate::WorkspaceDirectory>,
+    pub(super) auto_allow: std::sync::atomic::AtomicBool,
+    outstanding: tokio::sync::watch::Sender<usize>,
+}
+
+impl ManagedVersion {
+    pub(super) fn new(directory: Arc<dyn crate::WorkspaceDirectory>) -> Self {
+        Self {
+            directory,
+            auto_allow: Default::default(),
+            outstanding: tokio::sync::watch::channel(0).0,
+        }
+    }
+
+    pub(super) async fn wait_stopped(&self) -> Result<(), crate::RuntimeError> {
+        let mut remaining = self.outstanding.subscribe();
+        if !matches!(
+            tokio::time::timeout(
+                crate::limits::CANCELLATION_GRACE,
+                remaining.wait_for(|count| *count == 0)
+            )
+            .await,
+            Ok(Ok(_))
+        ) {
+            return Err(crate::support::agent_not_stopped(
+                "managed session stop unconfirmed",
+            ));
+        }
+        Ok(())
+    }
+}
+
+struct ManagedObservation {
+    outstanding: tokio::sync::watch::Sender<usize>,
+    reservation: Option<Arc<dyn PromptReservation>>,
+}
+
+impl PromptReservation for ManagedObservation {
+    fn mark_stop_unconfirmed(&self) {
+        if let Some(reservation) = &self.reservation {
+            reservation.mark_stop_unconfirmed();
+        }
+    }
+}
+
+impl Drop for ManagedObservation {
+    fn drop(&mut self) {
+        self.outstanding.send_modify(|count| *count -= 1);
+    }
+}
+
 /// Registers the evidence observer before the write, so even a fast provider response cannot race
 /// the reservation. Dropping the ordered request handle no longer loses the ability to observe it.
 pub(super) async fn send_prompt_request(
@@ -15,6 +70,7 @@ pub(super) async fn send_prompt_request(
     session_id: SessionId,
     request: &PromptRequest,
     reservation: Option<&Arc<dyn PromptReservation>>,
+    managed: Option<&ManagedVersion>,
 ) -> Result<PendingSessionRequest<PromptResponse>, AcpError> {
     let (pending, write) = connection
         .client
@@ -23,15 +79,35 @@ pub(super) async fn send_prompt_request(
             AGENT_METHOD_NAMES.session_prompt,
             request,
         );
+    let reservation: Option<Arc<dyn PromptReservation>> = if let Some(version) = managed {
+        version.outstanding.send_modify(|count| *count += 1);
+        Some(Arc::new(ManagedObservation {
+            outstanding: version.outstanding.clone(),
+            reservation: reservation.cloned(),
+        }))
+    } else {
+        reservation.cloned()
+    };
+    let mut observer = None;
     if let Some(reservation) = reservation {
         let evidence = pending.observe_terminal_response();
         let provider = connection.runtime.clone();
-        let reservation = reservation.clone();
-        tokio::spawn(async move {
+        observer = Some(tokio::spawn(async move {
             wait_for_stopped(evidence, provider.wait_for_confirmed_exit(), reservation).await;
-        });
+        }));
     }
-    write.await?;
+    if let Err(error) = write.await {
+        // No terminal response is possible if the writer explicitly refused the frame.
+        // Otherwise dropping the observer handle keeps its independent evidence task alive.
+        if managed.is_some()
+            && crate::plugin_agent::PluginAcpTransport::not_queued(&error)
+            && let Some(observer) = observer
+        {
+            observer.abort();
+            let _ = observer.await;
+        }
+        return Err(error);
+    }
     Ok(pending)
 }
 

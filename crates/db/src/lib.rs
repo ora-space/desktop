@@ -12,6 +12,8 @@ mod durability_tests;
 #[cfg(test)]
 mod git_cleanup_tests;
 #[cfg(test)]
+mod managed_chat_tests;
+#[cfg(test)]
 mod repository_tests;
 #[cfg(test)]
 mod settings_upgrade_tests;
@@ -33,7 +35,7 @@ pub use migration::{
     AppliedMigration, DatabaseOrigin, Migration, MigrationCatalog, default_migration_catalog,
 };
 pub use repository::{
-    CascadeDeleteOutcome, PackInstallationMemberRecord, PackInstallationRecord,
+    CascadeDeleteOutcome, ManagedChat, PackInstallationMemberRecord, PackInstallationRecord,
     PackMemberOwnership, PluginMarketplaceSourceRecord, PluginSkillProjection,
     PluginSourceNamespaceBinding, RepositoryPool, RewriteAndPublishResult, SnapshotResumeBasis,
     SqliteAgentDefinitionRepository, SqliteCascadeRepository, SqliteGitCleanupJobRepository,
