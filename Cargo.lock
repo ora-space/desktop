@@ -4021,6 +4021,7 @@ dependencies = [
 name = "ora-fs"
 version = "0.0.0"
 dependencies = [
+ "encoding_rs",
  "notify",
  "ora-process",
  "ora-utils",
