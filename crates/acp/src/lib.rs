@@ -13,7 +13,7 @@ mod peer;
 mod pending;
 pub use pending::{AbandonedResponses, ResponseObservation};
 mod steering;
-pub use steering::SteeringReply;
+pub use steering::{PendingSteering, SteeringReply};
 mod trace;
 mod transport;
 
