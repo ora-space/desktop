@@ -1089,7 +1089,7 @@ describe("WorkspaceView", () => {
       expect(prompts).toHaveLength(0);
     },
   );
-  it.each(["accepted", "unknown"])(
+  it.each(["accepted", "unknown", "refused", "missing"])(
     "guards managed queue delivery after first dispatch: %s",
     async (delivery) => {
       const user = userEvent.setup();
@@ -1110,6 +1110,12 @@ describe("WorkspaceView", () => {
           permissions: [],
         }),
         setManagedAutoAllow: grants,
+        recoverManaged: async () => {
+          const chat = chats[0]!;
+          chat.state = "available";
+          chat.identity = "replacement";
+          return { ...chat };
+        },
         startManaged: async ({ intentId, agentRef, model }) => {
           const response = await start.session.start({
             workspaceId: "managed",
@@ -1133,6 +1139,17 @@ describe("WorkspaceView", () => {
         },
         promptSession: async function* (request) {
           prompts.push(request);
+          if (delivery === "refused") {
+            await gate;
+            throw new RemoteContractError(
+              {
+                code: "prompt_too_large",
+                params: {},
+                requestId: "00000000-0000-4000-8000-000000000000",
+              },
+              null,
+            );
+          }
           chats[0]!.delivery = "accepted";
           yield {
             type: "prompt_accepted",
@@ -1159,9 +1176,34 @@ describe("WorkspaceView", () => {
         </Wrapper>,
       );
       const input = await screen.findByRole("textbox");
+      if (delivery === "refused") {
+        fireEvent.paste(input, {
+          clipboardData: {
+            files: [new File(["attached"], "first.txt")],
+            getData: () => "",
+          },
+        });
+        await screen.findByText("1: attached");
+      }
       await user.type(input, "first{Enter}");
       await waitFor(() => expect(prompts).toHaveLength(1));
       expect(prompts[0]?.managedIntentId).toBe(chats[0]?.intentId);
+      if (delivery === "refused") {
+        await user.type(await screen.findByRole("textbox"), "newer");
+        await act(async () => {
+          release();
+          await new Promise((r) => setTimeout(r, 0));
+        });
+        await waitFor(() => {
+          const inputs = useComposerInputStore.getState().byKey;
+          expect(inputs.s1?.text).toBe("newer");
+          expect(
+            inputs["draft:" + chats[0]?.intentId]?.documents?.[0]?.name,
+          ).toBe("first.txt");
+        });
+        expect(prompts).toHaveLength(1);
+        return;
+      }
       await act(async () => {
         await query.invalidateQueries({ queryKey: managedChatKey });
       });
@@ -1171,7 +1213,11 @@ describe("WorkspaceView", () => {
         expect(store.getState().queues.s1?.items).toHaveLength(1),
       );
       expect(prompts).toHaveLength(1);
-      chats[0]!.delivery = delivery;
+      const original = store.getState().queues.s1!;
+      if (delivery === "missing") {
+        chats[0]!.state = "missing";
+        chats[0]!.identity = null;
+      } else chats[0]!.delivery = delivery;
       await act(async () => {
         await query.invalidateQueries({ queryKey: managedChatKey });
         release();
@@ -1187,6 +1233,29 @@ describe("WorkspaceView", () => {
       } else {
         expect(prompts).toHaveLength(1);
         expect(store.getState().queues.s1?.paused).toBe(true);
+        if (delivery === "missing") {
+          const name = /新建空目录|Create empty folder/;
+          await user.click(await screen.findByRole("button", { name }));
+          await user.click(
+            within(await screen.findByRole("dialog")).getByRole("button", {
+              name,
+            }),
+          );
+          await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+          expect(store.getState().queues.s1).toMatchObject({
+            identity: original.identity,
+            items: original.items,
+            paused: true,
+          });
+          expect(prompts).toHaveLength(1);
+          await user.click(
+            await screen.findByRole("button", {
+              name: /确认新目标并继续|Confirm target and resume/,
+            }),
+          );
+          await waitFor(() => expect(prompts).toHaveLength(2));
+          expect(prompts[1]?.managedIntentId).toBeUndefined();
+        }
       }
       expect(grants).not.toHaveBeenCalled();
     },

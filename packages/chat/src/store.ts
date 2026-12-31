@@ -167,6 +167,8 @@ export interface ChatState extends FollowUpState {
   loadSession(oraSessionId: string): Promise<void>;
   /** Discards in-memory state for a session that was deleted or rolled back. */
   removeConversation(oraSessionId: string): void;
+  /** Reload an existing session without deleting its pending follow-ups. */
+  evictConversation(oraSessionId: string): void;
   /**
    * Hears that a session's options may have changed, or that it has no provider now.
    *
@@ -817,6 +819,11 @@ export function createChatStore(
 
     removeConversation: (oraSessionId) => {
       followUps.forget(oraSessionId);
+      get().evictConversation(oraSessionId);
+    },
+
+    evictConversation: (oraSessionId) => {
+      get().pauseQueue(oraSessionId);
       set((state) => {
         if (!(oraSessionId in state.conversations)) return state;
         const next = { ...state.conversations };

@@ -849,11 +849,22 @@ export function Composer({
         const failedKey = failedSendSession(error) ?? sendConversationKey;
         const existing = useComposerInputStore.getState().byKey[failedKey];
         const scope = firstSendRecoveryScope(error);
+        // A refused managed intent already owns a draft. Reuse its id so a retry
+        // cannot mint another workspace or bypass the original delivery check.
+        const managedDraft =
+          scope?.projectId === null &&
+          sendDraftId &&
+          useDraftSessionsStore
+            .getState()
+            .drafts.some((d) => d.id === sendDraftId && !d.modelReviewSessionId)
+            ? sendDraftId
+            : undefined;
         const recoveryId =
           error instanceof DraftSendAbandonedError
             ? error.recoveredDraftId
             : scope && existing && composerInputHasContent(existing)
-              ? useDraftSessionsStore.getState().ensureEmptyDraft(scope)
+              ? (managedDraft ??
+                useDraftSessionsStore.getState().ensureEmptyDraft(scope))
               : undefined;
         if (recoveryId) {
           const key = "draft:" + recoveryId;

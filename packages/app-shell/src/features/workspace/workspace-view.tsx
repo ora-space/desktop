@@ -947,7 +947,9 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       noteFailedSendSession(
         error,
         sessionId,
-        accepted || managedDraft ? undefined : { projectId, taskId },
+        accepted || (managedDraft && !refused)
+          ? undefined
+          : { projectId, taskId },
       );
       // `start` already persisted the session before this block began, so a
       // failure in the local setup under it cannot be answered by restoring the
