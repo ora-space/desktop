@@ -167,6 +167,7 @@ const FOCUS_MODE_TOTAL_CHANGES = 2000;
 /** Renders a task worktree patch. */
 export function TaskDiffView({
   workspaceId,
+  onFileLocated,
   hasBaseline,
   viewType,
   fileTreeOpen,
@@ -174,7 +175,6 @@ export function TaskDiffView({
   toolbar,
   onFileTreeOpenChange,
   onFileNotFound,
-  onFileLocated,
   onPreviewPathChange,
 }: TaskDiffViewProps) {
   const { i18n, t } = useTranslation();
