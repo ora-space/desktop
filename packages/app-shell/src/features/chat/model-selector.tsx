@@ -1,3 +1,4 @@
+import { useManagedPermissions } from "../../state/hooks/use-managed-chats";
 import { visionTarget, type VisionTarget } from "./pdf-vision";
 import { useLayoutEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -154,6 +155,7 @@ export function ModelSelector({
   const { data: tasks = [] } = useTasks();
   const { data: workspaces = [] } = useWorkspaces();
   const workspaceId =
+    boundSession?.workspaceId ??
     tasks.find((task) => task.id === modelSelection.taskId)?.workspaceId ??
     workspaces.find(
       (workspace) =>
@@ -214,6 +216,9 @@ export function ModelSelector({
     usesSessionOptions || directoryMissing ? null : agentCli,
     usesSessionOptions || directoryMissing ? null : workspaceId,
     discoveryScope,
+    modelSelection.projectId === null &&
+      modelSelection.sessionId === null &&
+      modelSelection.draftId !== null,
   );
   const activeSessionId = usesSessionOptions ? optionsSessionId : null;
   // A session can retain the last options reported before its plugin stopped.
@@ -356,6 +361,10 @@ export function ModelSelector({
    */
   const selectAgent = (candidate: string) => {
     if (candidate === agentCli) return;
+    if (modelSelection.projectId === null && modelSelection.draftId)
+      useManagedPermissions
+        .getState()
+        .set("draft:" + modelSelection.draftId, false);
     updateSettings({ agentCli: candidate });
     if (boundSession !== undefined) {
       if (candidate === boundSession.agentRef) {

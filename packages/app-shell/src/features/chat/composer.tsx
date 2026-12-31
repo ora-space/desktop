@@ -1,3 +1,4 @@
+import { DraftTargetDialog } from "./composer-context-bar";
 import { stripTaskCwdPrefix } from "../../lib/workspace-path";
 import { type NativeChatDrop, useOptionalPlatform } from "../../platform";
 import { usePdfDelivery } from "./use-pdf-delivery";
@@ -97,6 +98,7 @@ import {
 const EMPTY_PLUGIN_IDS: string[] = [];
 
 interface ComposerProps {
+  managed?: boolean;
   allowDocuments?: boolean;
   taskId?: string;
   /** Project checkout used for @ mentions when no task is selected yet. */
@@ -175,6 +177,7 @@ const SEND_HINT_PINNED_MS = 2_400;
  */
 export function Composer({
   allowDocuments = false,
+  managed,
   taskId,
   projectId,
   workspaceId,
@@ -199,6 +202,7 @@ export function Composer({
   const [query, setQuery] = useState<ComposerQueryState>(EMPTY_COMPOSER_QUERY);
   const [selectedActionIndex, setSelectedActionIndex] = useState(0);
   const actionHighlightSourceRef = useRef<"keyboard" | "pointer">("keyboard");
+  const [choosing, setChoosing] = useState(false);
   const [menuDismissed, setMenuDismissed] = useState(false);
   const [plusQuery, setPlusQuery] = useState<string | null>(null);
   const plusMenuOpen = plusQuery !== null;
@@ -535,7 +539,21 @@ export function Composer({
     [allowDocuments, shownCommands, composerPlugins, roles, skills, t],
   );
   const filteredActions = useMemo(() => {
-    if (plusQuery !== null) return searchQuickActions(allActions, plusQuery);
+    if (plusQuery !== null)
+      return searchQuickActions(
+        draftId !== null && selectedSessionId === null
+          ? [
+              ...allActions,
+              {
+                group: "actions",
+                id: "action:choose-target",
+                label: t("chat.managed.chooseTarget"),
+                description: "",
+              },
+            ]
+          : allActions,
+        plusQuery,
+      );
     if (atQuery !== null) {
       // Loading/error/debounce clears paths so the menu never offers stale hits.
       return buildComposerFileActions(fileMentions.entries);
@@ -545,7 +563,16 @@ export function Composer({
       allActions.filter((action) => action.group !== "plugins"),
       slashQuery ?? "",
     );
-  }, [allActions, atQuery, fileMentions.entries, plusQuery, slashQuery]);
+  }, [
+    allActions,
+    atQuery,
+    fileMentions.entries,
+    plusQuery,
+    slashQuery,
+    draftId,
+    selectedSessionId,
+    t,
+  ]);
   const visibleActions = useMemo(
     () => visibleComposerActions(filteredActions, expandedGroups),
     [expandedGroups, filteredActions],
@@ -751,6 +778,21 @@ export function Composer({
       } catch (error: unknown) {
         const failedKey = failedSendSession(error) ?? sendConversationKey;
         const existing = useComposerInputStore.getState().byKey[failedKey];
+        // A background handshake can create a real version but require a
+        // different model. Restore only to that version, never the active chat.
+        if (
+          managed &&
+          failedKey !== sendConversationKey &&
+          !existing &&
+          useWorkspaceSelectionStore.getState().selection.sessionId !==
+            failedKey
+        ) {
+          useComposerInputStore.getState().setInput(failedKey, {
+            text,
+            images: sentAttachments,
+            ...(sentDoc === undefined ? {} : { doc: sentDoc }),
+          });
+        }
         // Check for newer input before restoring documents creates a fresh array.
         if (
           isSelectedSkillRefusal(error) &&
@@ -898,6 +940,11 @@ export function Composer({
         applyPlugin(action.plugin);
         return;
       case "actions":
+        if (action.id === "action:choose-target") {
+          closeActionMenu();
+          setChoosing(true);
+          return;
+        }
         // Only a bare slash is a trigger. A typed command belongs to the draft.
         pickerTrigger.current = {
           key: conversationKey,
@@ -1297,6 +1344,18 @@ export function Composer({
           {banner}
         </div>
       )}
+      {choosing && draftId && (
+        <DraftTargetDialog
+          key={draftId}
+          draftId={draftId}
+          onClose={() => {
+            setChoosing(false);
+            requestAnimationFrame(() =>
+              editorRef.current?.focus({ at: "keep" }),
+            );
+          }}
+        />
+      )}
       {showActionMenu && (
         <ComposerActionMenu
           id={actionMenuId}
@@ -1552,7 +1611,10 @@ export function Composer({
                 aria-hidden="true"
               />
             )}
-            <PermissionSelector disabled={disabled} />
+            <PermissionSelector
+              managed={managed}
+              disabled={disabled || isResponding}
+            />
             {selectedPlugins.length > 0 && (
               <SelectedPluginsButton
                 selected={selectedPlugins}
