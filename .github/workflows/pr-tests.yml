@@ -76,6 +76,7 @@ jobs:
               - '.gitmodules'
               - 'third_party/cloud'
               - 'apps/ora-reaper/**'
+              - 'apps/ora-remote-helper/**'
               - 'apps/ora-node/**'
               - 'apps/ora-controller/**'
               - 'xtask/**'

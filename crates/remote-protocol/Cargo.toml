@@ -1,0 +1,31 @@
+[package]
+name = "ora-remote-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "ora_remote_protocol"
+path = "src/lib.rs"
+
+[lints]
+workspace = true
+
+[features]
+# Async framing for the Ora side. The remote helper reads and writes with plain threads, so it
+# builds without a runtime.
+tokio = ["dep:tokio"]
+
+[dependencies]
+base64 = { workspace = true }
+ora-utils = { path = "../utils", default-features = false, features = ["hash"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util"], optional = true }
+
+[dev-dependencies]
+# Tests always cover both framings, whichever features the build selects.
+ora-remote-protocol = { path = ".", features = ["tokio"] }
+pretty_assertions = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "rt"] }

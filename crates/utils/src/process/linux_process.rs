@@ -10,9 +10,9 @@ pub struct LinuxProcessStat {
     pub session: u32,
     pub start_ticks: u64,
     /// The parent at observation time; init or a subreaper once the original parent exited.
-    pub(super) parent: u32,
+    pub parent: u32,
     /// The one-letter `stat` state, where `Z` and `X` mean the process has already exited.
-    pub(super) state: u8,
+    pub state: u8,
     pub(super) directory: File,
 }
 
