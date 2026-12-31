@@ -1,6 +1,7 @@
 import { displayPath } from "../turn-diff-files";
 import {
   isAbsoluteWorkspacePath,
+  joinOsAbsolutePath,
   normalizeDiffPath,
   pathsMatchForWorkspace,
   stripTaskCwdPrefix,
@@ -51,6 +52,15 @@ function basename(path: string): string {
   return normalizeDiffPath(path).split("/").at(-1) ?? "";
 }
 
+/** Keep rooted and relative paths distinct even when their segments match. */
+function exactKey(path: string): string {
+  return displayPath(path)
+    .replaceAll("\\", "/")
+    .replace(/^\.\//, "")
+    .replace(/\/+$/, "")
+    .toLowerCase();
+}
+
 /** Builds exact and basename indexes once for each immutable artifact array. */
 function pathCollectionLookup(entries: string[]): PathCollectionLookup {
   const cached = pathCollectionCache.get(entries);
@@ -58,10 +68,7 @@ function pathCollectionLookup(entries: string[]): PathCollectionLookup {
   const exact = new Map<string, string>();
   const basenames = new Map<string, string[]>();
   for (const entry of entries) {
-    const normalized = normalizeDiffPath(displayPath(entry))
-      .replace(/\/+$/, "")
-      .toLowerCase();
-    exact.set(normalized, entry);
+    exact.set(exactKey(entry), entry);
     const name = basename(entry).toLowerCase();
     const hits = basenames.get(name) ?? [];
     hits.push(entry);
@@ -72,6 +79,21 @@ function pathCollectionLookup(entries: string[]): PathCollectionLookup {
   return lookup;
 }
 
+/** Match either spelling of the same checkout file before trying suffixes. */
+function exactHit(
+  path: string,
+  entries: string[],
+  cwd?: string | null,
+): string | undefined {
+  const { exact } = pathCollectionLookup(entries);
+  const direct = exact.get(exactKey(path));
+  if (direct !== undefined || !cwd) return direct;
+  const alternate = isAbsoluteWorkspacePath(path)
+    ? toNavigationPath(path, cwd)
+    : joinOsAbsolutePath(path, cwd);
+  return alternate ? exact.get(exactKey(alternate)) : undefined;
+}
+
 /**
  * Resolves a typed path against one index collection. Bare filenames skip exact
  * equality so a root `README.md` cannot hide another `…/README.md`.
@@ -79,6 +101,7 @@ function pathCollectionLookup(entries: string[]): PathCollectionLookup {
 export function matchIndexPath(
   candidate: string,
   entries: string[],
+  cwd?: string | null,
 ): string | null {
   const normalized = normalizeDiffPath(displayPath(candidate)).replace(
     /\/+$/,
@@ -94,14 +117,22 @@ export function matchIndexPath(
     return uniqueShallowestHit(hits);
   }
 
-  const exact = pathCollectionLookup(entries).exact.get(
-    normalized.toLowerCase(),
-  );
+  const exact = exactHit(candidate, entries, cwd);
   if (exact !== undefined) return exact;
 
-  const suffixHits = entries.filter((entry) =>
-    pathsMatchForWorkspace(entry, normalized),
-  );
+  // An absolute candidate already identifies a specific file. A suffix
+  // could point at a different file nested below the checkout.
+  if (cwd && isAbsoluteWorkspacePath(candidate)) return null;
+  const suffixHits = entries.filter((entry) => {
+    // A relative token must not match across the checkout boundary. For
+    // instance, repo/src/x under /repo is not the tool path /repo/src/x.
+    if (cwd && isAbsoluteWorkspacePath(entry)) {
+      const relative = toNavigationPath(entry, cwd);
+      if (relative !== null)
+        return relative.toLowerCase().endsWith("/" + normalized.toLowerCase());
+    }
+    return pathsMatchForWorkspace(entry, normalized);
+  });
   return suffixHits.length === 1 ? suffixHits[0]! : null;
 }
 
@@ -175,31 +206,16 @@ export function toNavigationPath(
 ): string | null {
   const normalized = normalizeDiffPath(displayPath(storedPath));
   if (normalized.split("/").includes("..")) return null;
-  if (cwd !== null && cwd !== undefined && cwd !== "") {
-    const stripped =
-      stripTaskCwdPrefix(storedPath, cwd) ??
-      stripTaskCwdPrefix(normalized, cwd);
-    if (
-      stripped !== null &&
-      stripped !== "" &&
-      !isAbsoluteWorkspacePath(stripped)
-    ) {
-      return stripped;
-    }
-    if (
-      isAbsoluteWorkspacePath(storedPath) ||
-      isAbsoluteWorkspacePath(normalized)
-    ) {
-      return null;
-    }
-  }
+  // Relative hits can start with a directory named after the checkout.
   if (
     !isAbsoluteWorkspacePath(storedPath) &&
     !isAbsoluteWorkspacePath(normalized)
-  ) {
+  )
     return normalized;
-  }
-  return null;
+  if (!cwd) return null;
+  const stripped =
+    stripTaskCwdPrefix(storedPath, cwd) ?? stripTaskCwdPrefix(normalized, cwd);
+  return stripped && !isAbsoluteWorkspacePath(stripped) ? stripped : null;
 }
 
 /** Classifies one inline-code token or Markdown href against the session artifact index. */
@@ -292,13 +308,13 @@ function classifyFileCandidate(
   }
   const normalized = normalizeDiffPath(displayPath(path));
   const fileHit = normalized.includes("/")
-    ? (matchIndexPath(path, input.index.edited) ??
-      matchIndexPath(path, input.index.referenced))
+    ? (exactHit(path, input.index.edited, input.cwd) ??
+      exactHit(path, input.index.referenced, input.cwd) ??
+      matchIndexPath(path, input.index.edited, input.cwd) ??
+      matchIndexPath(path, input.index.referenced, input.cwd))
     : uniqueBasenameHit(path, input.index, input.cwd);
   if (fileHit !== null) {
-    const fileKey = normalizeDiffPath(displayPath(fileHit))
-      .replace(/\/+$/, "")
-      .toLowerCase();
+    const fileKey = exactKey(fileHit);
     const kind = pathCollectionLookup(input.index.edited).exact.has(fileKey)
       ? "diff"
       : "files";
@@ -312,7 +328,11 @@ function classifyFileCandidate(
     );
   }
 
-  const directoryHit = matchIndexPath(path, input.index.directories ?? []);
+  const directoryHit = matchIndexPath(
+    path,
+    input.index.directories ?? [],
+    input.cwd,
+  );
   if (directoryHit !== null) {
     return navigationClassification(
       "directory",
@@ -324,7 +344,7 @@ function classifyFileCandidate(
     );
   }
 
-  const unknownHit = matchIndexPath(path, input.index.unknown ?? []);
+  const unknownHit = matchIndexPath(path, input.index.unknown ?? [], input.cwd);
   if (unknownHit !== null) {
     return navigationClassification(
       "artifact",
@@ -403,6 +423,7 @@ function navigationClassification(
 ): ChatLinkClassification {
   const rootDirectory =
     kind === "directory" &&
+    isAbsoluteWorkspacePath(storedPath) &&
     input.cwd !== null &&
     input.cwd !== undefined &&
     stripTaskCwdPrefix(storedPath, input.cwd) === "";
