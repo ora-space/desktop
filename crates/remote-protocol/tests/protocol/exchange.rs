@@ -63,6 +63,7 @@ fn report(state: OperationState) -> TestResult<OperationReport> {
         epoch: Epoch::new(7),
         registered_at_ms: 1,
         state,
+        was_started: Some(true),
         processes: RemoteProcesses::None,
         acknowledged: false,
     })
@@ -259,7 +260,7 @@ fn the_wire_shape_is_stable() -> TestResult {
                     }},
                     "epoch": 7, "registered_at_ms": 1,
                     "state": {"finished": {"at_ms": 2, "outcome": {"exited": {"code": 1}}}},
-                    "processes": "none", "acknowledged": false
+                    "was_started": true, "processes": "none", "acknowledged": false
                 },
                 "stdout": {"kept": {
                     "start": 12, "data": "/wo=", "lost": 0, "next": 14, "total": 14
@@ -268,6 +269,17 @@ fn the_wire_shape_is_stable() -> TestResult {
             }
         ])
     );
+    Ok(())
+}
+
+/// A helper of an earlier version does not send what was added since.
+#[test]
+fn additions_may_be_missing() -> TestResult {
+    let mut sent = serde_json::to_value(report(OperationState::Registered)?)?;
+    let fields = sent.as_object_mut().ok_or("not an object")?;
+    fields.remove("was_started");
+    let read: OperationReport = serde_json::from_value(sent)?;
+    assert_eq!(read.was_started, None);
     Ok(())
 }
 

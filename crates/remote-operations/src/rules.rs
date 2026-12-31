@@ -132,8 +132,22 @@ pub(crate) fn agrees(operation: &RemoteOperation, answer: &Answer) -> bool {
         }
         (Some(_), OperationState::Registered | OperationState::Started { .. }) => false,
         (None, OperationState::Registered) => operation.phase == RemoteOperationPhase::Dispatched,
-        (None, OperationState::Started { .. } | OperationState::Finished { .. }) => true,
+        (None, OperationState::Started { .. }) => true,
+        (None, OperationState::Finished { outcome, .. }) => {
+            operation.phase != RemoteOperationPhase::Started
+                || !denies_start(outcome, report.was_started)
+        }
     }
+}
+
+/// Whether the outcome means that the operation was never even marked as started. A started one
+/// may also turn out to have had no effect, which is no contradiction.
+fn denies_start(outcome: &OperationOutcome, was_started: Option<bool>) -> bool {
+    let OperationOutcome::NotExecuted(error) = outcome else {
+        return false;
+    };
+    // A helper that does not say uses this code for both.
+    !was_started.unwrap_or(error.code != ErrorCode::Superseded)
 }
 
 /// Decides the outcome of an operation about which the server has nothing to say, so it is not

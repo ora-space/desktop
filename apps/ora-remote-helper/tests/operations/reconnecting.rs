@@ -32,6 +32,16 @@ fn copy(from: &Path, to: &Path) -> TestResult {
     }
 }
 
+/// Waits until a file exists.
+async fn appears(file: &Path) -> TestResult {
+    let exists = async {
+        while !file.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    Ok(tokio::time::timeout(PATIENCE, exists).await?)
+}
+
 /// Puts an earlier copy in the place of the server's record.
 fn put_back(world: &World, copy_of_record: &Path) -> TestResult {
     std::fs::remove_dir_all(world.server_record()?)?;
@@ -194,13 +204,7 @@ async fn acknowledges_again() -> TestResult {
     std::fs::remove_file(&acknowledged)?;
     world.connect().await?;
     assert_eq!(world.get(&command.id).await?.outcome(), Some(&outcome));
-    let is_noted = async {
-        while !acknowledged.exists() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
-    tokio::time::timeout(PATIENCE, is_noted).await?;
-    Ok(())
+    appears(&acknowledged).await
 }
 
 /// An unreadable record means that nobody can know, and holds up nothing else.
@@ -443,6 +447,33 @@ async fn notices_a_record_from_an_earlier_login() -> TestResult {
     Ok(())
 }
 
+/// The copy was made between the registration of a command and its start, so the next helper takes
+/// it for one that never began. Ora knows better.
+#[tokio::test(flavor = "multi_thread")]
+async fn notices_a_record_that_denies_a_start() -> TestResult {
+    let mut world = World::new()?;
+    let registered = world.home()?.join("registered");
+    let fault = format!("command-registered:pause:{}", registered.display());
+    world.log_in(&[("ORA_REMOTE_HELPER_FAULT", &fault)]).await?;
+    world.ready().await?;
+    let command = world
+        .run("until [ -e go ]; do sleep 0.05; done", FOREGROUND)
+        .await?;
+    appears(&registered).await?;
+    let backup = world.home()?.join("backup");
+    copy(&world.server_record()?, &backup)?;
+    std::fs::remove_file(&registered)?;
+    world
+        .until(&command.id, |now| now.state == OperationState::Started)
+        .await?;
+    world.lose_connection().await?;
+    put_back(&world, &backup)?;
+    world.connect().await?;
+    std::fs::write(world.project()?.join("go"), "")?;
+    assert_eq!(world.get(&command.id).await?.outcome(), Some(&RECORDS_LOST));
+    Ok(())
+}
+
 /// The same within one login, where the epoch says nothing. Afterwards the record counts again.
 #[tokio::test(flavor = "multi_thread")]
 async fn notices_a_record_from_earlier_in_the_same_login() -> TestResult {
@@ -513,13 +544,7 @@ async fn counts_on_a_record_again_after_it_went_back() -> TestResult {
     let noted = world
         .server_operation(&command.id)?
         .join("acknowledged.json");
-    let is_noted = async {
-        while !noted.exists() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
-    tokio::time::timeout(PATIENCE, is_noted).await?;
-    Ok(())
+    appears(&noted).await
 }
 
 /// During the check nothing new begins, and what was refused is not done later either.

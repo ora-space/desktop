@@ -38,6 +38,7 @@ impl Operations {
                 break processes;
             }
         };
+        let was_started = Some(started.is_some());
         let state = match (finished, started) {
             (Some(finished), _) => OperationState::Finished {
                 at_ms: finished.at_ms,
@@ -57,6 +58,7 @@ impl Operations {
             epoch: specification.epoch,
             registered_at_ms: specification.registered_at_ms,
             state,
+            was_started,
             processes,
             acknowledged: false,
         };

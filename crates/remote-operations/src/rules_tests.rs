@@ -51,6 +51,7 @@ fn report(
         epoch: Epoch::new(1),
         registered_at_ms: 1,
         state,
+        was_started: None,
         processes,
         acknowledged: false,
     })
@@ -185,6 +186,35 @@ fn an_older_record_cannot_deny_an_operation() -> Result<(), InvalidIdentity> {
         assert_eq!(operation.outcome, Some(encode(&expected)));
         // The server still waits to hear that its record is not needed any more.
         assert!(!operation.acknowledged);
+    }
+    Ok(())
+}
+
+/// A command that is known to have started cannot have been given up before its start. A started
+/// change that turned out not to be made fits.
+#[test]
+fn denying_a_known_start_disagrees() -> Result<(), InvalidIdentity> {
+    let refused = |code| OperationState::Finished {
+        at_ms: 5,
+        outcome: OperationOutcome::NotExecuted(RemoteError::new(code, "")),
+    };
+    let mut started = sent();
+    observe(&mut started, &report(STARTED, RemoteProcesses::None)?);
+    let mut registered = sent();
+    let state = OperationState::Registered;
+    observe(&mut registered, &report(state, RemoteProcesses::None)?);
+    for (code, was_started, fits) in [
+        (ErrorCode::Superseded, Some(false), false),
+        (ErrorCode::Superseded, Some(true), true),
+        (ErrorCode::Superseded, None, false),
+        (ErrorCode::Io, None, true),
+    ] {
+        let answer = Answer::Found(Box::new(OperationReport {
+            was_started,
+            ..report(refused(code), RemoteProcesses::None)?
+        }));
+        assert_eq!(agrees(&started, &answer), fits, "{answer:?}");
+        assert!(agrees(&registered, &answer));
     }
     Ok(())
 }

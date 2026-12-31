@@ -265,6 +265,7 @@ impl Operations {
             epoch: specification.epoch,
             registered_at_ms: specification.registered_at_ms,
             state: OperationState::Registered,
+            was_started: None,
             processes: RemoteProcesses::None,
             acknowledged: false,
         })
