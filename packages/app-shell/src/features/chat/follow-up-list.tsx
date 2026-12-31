@@ -28,6 +28,7 @@ export function FollowUpList({
 }) {
   const store = useChatStore();
   const queue = useStore(store, (state) => state.queues[sessionId]);
+  const issue = useStore(store, (state) => state.queueRecoveryIssue(sessionId));
   const current = useStore(
     store,
     (state) =>
@@ -42,7 +43,12 @@ export function FollowUpList({
     store.getState().draftQueued(sessionId, draft);
   const [invalid, setInvalid] = useState(false);
   const { t } = useTranslation();
-  if (!queue) return null;
+  if (issue === "unreadable")
+    return <p role="alert">{t("chat.queueUnreadable")}</p>;
+  if (!queue)
+    return issue === "limit" ? (
+      <p role="alert">{t("chat.queueOverLimit")}</p>
+    ) : null;
   const { pauseQueue, resumeQueue, removeQueued, editQueued } =
     store.getState();
   const unknown = queue.items.some((item) => item.delivery === "unknown");
@@ -68,7 +74,8 @@ export function FollowUpList({
           type="button"
           className={action}
           disabled={
-            queue.paused && (!!edit || blocked || unavailable || unknown)
+            queue.paused &&
+            (!!issue || !!edit || blocked || unavailable || unknown)
           }
           onClick={() =>
             queue.paused
@@ -84,9 +91,11 @@ export function FollowUpList({
         </button>
       </div>
       {queue.manualOnly && <p>{t("chat.queueManual")}</p>}
+      {issue === "limit" && <p role="alert">{t("chat.queueOverLimit")}</p>}
+      {issue === "damaged" && <p role="alert">{t("chat.queueDamaged")}</p>}
       {queue.writeFailed && <p role="alert">{t("chat.queueStorage")}</p>}
       {unavailable && <p role="alert">{t("chat.queueChanged")}</p>}
-      {changed && (
+      {changed && !queue.unreadable && (
         <p className="break-all" role="alert">
           {t("chat.queueTarget")} {describeTarget(queue.identity)} ·{" "}
           {queue.model ?? "—"} → {describeTarget(target.identity)} ·{" "}
@@ -138,12 +147,12 @@ export function FollowUpList({
             ) : (
               <>
                 <span title={item.text} className="min-w-0 flex-1 truncate">
-                  {item.text}
+                  {item.quarantined ? t("chat.queueDamagedItem") : item.text}
                 </span>
                 <button
                   type="button"
                   className={action}
-                  disabled={!!edit}
+                  disabled={!!edit || !!item.quarantined}
                   onClick={() => {
                     pauseQueue(sessionId);
                     setInvalid(false);

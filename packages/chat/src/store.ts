@@ -1454,10 +1454,10 @@ export function createChatStore(
     clearAll: () => {
       for (const id of Object.keys(get().queues)) followUps.forget(id);
       optionsSync.clear();
-      set({ conversations: {}, queues: {} });
+      set({ conversations: {}, queues: {}, queueOverBudget: false });
     },
     dispose: () => {
-      set({ queues: {} });
+      set({ queues: {}, queueOverBudget: false });
       operations.forEach((controller) => controller.abort());
       operations.clear();
       optionsSync.clear();

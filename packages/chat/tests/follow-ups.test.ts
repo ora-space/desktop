@@ -123,6 +123,152 @@ test("a queued stream failure after acceptance never advances the next item", as
   assert.equal(state().queues.s?.paused, true);
 });
 
+function journal(initial: unknown) {
+  let data = JSON.stringify(initial);
+  return {
+    read: () => data,
+    write: (next: string) => {
+      data = next;
+    },
+  };
+}
+
+const target = { identity: "original", ready: () => true };
+
+test("bad entries survive unrelated writes without hiding their valid neighbors", async () => {
+  const damaged = { id: "bad", text: 42 };
+  const storage = journal({
+    s: {
+      identity: "original",
+      items: [
+        { id: "b", text: "B" },
+        damaged,
+        { id: "c", text: "C", delivery: "sending" },
+      ],
+      edit: { id: "b", text: "draft" },
+    },
+    other: { identity: "elsewhere", items: [{ id: "x", text: "X" }] },
+  });
+  const { state, release, done, sent, client } = fixture("end_turn", storage);
+  assert.equal(state().queues.s?.edit?.text, "draft");
+  state().removeQueued("other", "x");
+  assert.deepEqual(JSON.parse(storage.read()).s.items[1], damaged);
+  const restored = createChatStore(client, {
+    followUpStorage: storage,
+  }).getState;
+  const items = restored().queues.s!.items;
+  assert.deepEqual(
+    items.map((item) => item.text),
+    ["B", "", "C"],
+  );
+  assert.equal(items[2]?.delivery, "unknown");
+  restored().draftQueued("s");
+  restored().removeQueued("s", "c");
+  assert.equal(restored().editQueued("s", items[1]!.id, "replace"), false);
+  restored().resumeQueue("s", target, true);
+  assert.equal(restored().queues.s?.paused, true);
+  restored().removeQueued("s", items[1]!.id);
+  assert.deepEqual(JSON.parse(storage.read()).s.items, [
+    { id: "b", text: "B" },
+  ]);
+  release();
+  await done;
+  assert.deepEqual(sent, ["s:A"]);
+});
+
+test("duplicate IDs cannot silently become sendable after removal and reload", async () => {
+  const storage = journal({
+    s: {
+      identity: "original",
+      items: [
+        { id: "same", text: "B" },
+        { id: "same", text: "C" },
+      ],
+    },
+    broken: null,
+    future: {
+      identity: "another",
+      items: [
+        { id: "file", text: "do not send alone", attachments: ["asset"] },
+      ],
+    },
+  });
+  const { state, release, done, client, sent } = fixture("end_turn", storage);
+  for (const key of ["s", "broken", "future"])
+    assert.equal(state().queueRecoveryIssue(key), "damaged");
+  state().removeQueued("s", state().queues.s!.items[0]!.id);
+  const saved = JSON.parse(storage.read());
+  assert.equal(saved.broken, null);
+  assert.deepEqual(saved.future.items[0].attachments, ["asset"]);
+  const recovered = createChatStore(client, {
+    followUpStorage: storage,
+  }).getState;
+  assert.equal(recovered().queues.s?.items[0]?.delivery, "unknown");
+  recovered().resumeQueue("s", target, true);
+  assert.equal(recovered().queues.s?.paused, true);
+  release();
+  await done;
+  assert.deepEqual(sent, ["s:A"]);
+});
+
+test("unreadable journals are never overwritten by a new enqueue", async () => {
+  for (const read of [
+    () => "{",
+    () => "[]",
+    () => {
+      throw new Error("denied");
+    },
+  ]) {
+    let writes = 0;
+    const { enqueue, release, done, sent } = fixture("end_turn", {
+      read,
+      write: () => {
+        writes++;
+      },
+    });
+    assert.equal(enqueue("B"), false);
+    release();
+    await done;
+    assert.equal(writes, 0);
+    assert.deepEqual(sent, ["s:A"]);
+  }
+});
+
+test("recovery preserves excess items and permits incremental cleanup", async () => {
+  const items = Array.from({ length: 22 }, (_, i) => ({
+    id: String(i),
+    text: "界".repeat(32000),
+  }));
+  const storage = journal({ s: { identity: "original", items } });
+  const { state, enqueue, release, done, sent } = fixture("end_turn", storage);
+  assert.equal(state().queues.s?.items.length, 22);
+  assert.equal(state().queueRecoveryIssue("s"), "limit");
+  state().resumeQueue("s", target);
+  assert.equal(state().queues.s?.paused, true);
+  for (let i = 0; i < 12; i++) state().removeQueued("s", String(i));
+  assert.equal(JSON.parse(storage.read()).s.items.length, 10);
+  assert.equal(state().queueRecoveryIssue("s"), undefined);
+  assert.equal(enqueue("界".repeat(32000)), false);
+  assert.equal(enqueue("ok"), true);
+  release();
+  await done;
+  assert.deepEqual(sent, ["s:A"]);
+});
+
+test("enqueue enforces UTF-16, UTF-8 and per-session count boundaries without truncation", async () => {
+  const { enqueue, state, done, release } = fixture();
+  assert.equal(enqueue("😀".repeat(16000) + "a"), false);
+  for (let i = 0; i < 16; i++) assert.ok(enqueue("😀".repeat(16000)));
+  assert.ok(enqueue("a".repeat(24576)));
+  assert.equal(enqueue("a"), false);
+  state().removeQueued("s", state().queues.s!.items[0]!.id);
+  for (let i = 0; i < 4; i++) assert.ok(enqueue("extra"));
+  assert.equal(enqueue("21"), false);
+  state().pauseQueue("s");
+  release();
+  await done;
+});
+
 test("a live session drains one follow-up at a time with edits and removal", async () => {
   const { sent, release, state, done, enqueue } = fixture();
   assert.equal(enqueue("B"), true);
