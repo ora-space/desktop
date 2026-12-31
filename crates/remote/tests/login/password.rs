@@ -310,6 +310,65 @@ fn unanswered_program_does_not_let_ssh_go_on() {
     assert_eq!(ended, None);
 }
 
+/// A server may word a question exactly like the argument of Ora's own check of the program.
+/// Answering that with nothing would send the server an empty answer nobody gave.
+#[cfg(unix)]
+#[test]
+fn question_worded_like_the_self_test_is_still_asked() {
+    use std::io::{Read as _, Write as _};
+
+    use ora_remote::askpass_wire::{
+        ADDRESS_VARIABLE, Request, SELF_TEST_ARGUMENT, TOKEN_VARIABLE, decode_request, frame,
+    };
+
+    let base = private_base();
+    let address = base.path().join("s");
+    let listener = std::os::unix::net::UnixListener::bind(&address).expect("listen");
+    listener.set_nonblocking(true).expect("poll the listener");
+    let mut program = std::process::Command::new(env!("CARGO_BIN_EXE_ora-askpass"))
+        .arg(SELF_TEST_ARGUMENT)
+        .env(ADDRESS_VARIABLE, &address)
+        .env(TOKEN_VARIABLE, "token")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("start the program");
+    let mut channel = loop {
+        if let Ok((channel, _)) = listener.accept() {
+            break channel;
+        }
+        let ended = program.try_wait().expect("look at the program");
+        assert_eq!(ended, None, "the program ended without asking");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    channel
+        .set_nonblocking(false)
+        .expect("wait for the question");
+    let mut length = [0; 4];
+    channel.read_exact(&mut length).expect("length");
+    let mut question = vec![0; u32::from_be_bytes(length) as usize];
+    channel.read_exact(&mut question).expect("question");
+    channel
+        .write_all(&frame(b"\x01typed"))
+        .expect("answer the question");
+    let output = program.wait_with_output().expect("the program ended");
+
+    assert_eq!(
+        (
+            decode_request(&question),
+            output.status.success(),
+            output.stdout
+        ),
+        (
+            Some(Request {
+                token: "token".to_owned(),
+                prompt: SELF_TEST_ARGUMENT.to_owned(),
+            }),
+            true,
+            b"typed\n".to_vec(),
+        )
+    );
+}
+
 /// Problems with the server's offer or the network leave the saved password alone.
 #[tokio::test]
 async fn other_failures_do_not_blame_the_password() {

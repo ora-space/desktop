@@ -62,7 +62,13 @@ fn ask(prompt: &str) -> Result<Option<Zeroizing<Vec<u8>>>> {
 
 fn main() {
     let prompt = std::env::args_os().nth(1).unwrap_or_default();
-    if prompt == SELF_TEST_ARGUMENT {
+    // `ssh` always passes on where to ask, and Ora's own check of the program never does. A server
+    // may word a question exactly like that check's argument; it is asked like any other, because
+    // exiting here would answer it with an empty line.
+    let comes_from_ssh = [ADDRESS_VARIABLE, TOKEN_VARIABLE]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some());
+    if prompt == SELF_TEST_ARGUMENT && !comes_from_ssh {
         return;
     }
     let printed = ask(&prompt.to_string_lossy()).and_then(|answer| match answer {
