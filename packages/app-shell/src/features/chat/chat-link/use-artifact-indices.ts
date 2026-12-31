@@ -27,7 +27,7 @@ function isLarge(tool: ChatToolCall) {
   return size >= 32 * 1024;
 }
 
-// Single-turn workflow cards have no prior turns to invalidate their index.
+// Single-turn conversations have no prior turns to invalidate their index.
 // Keep only the final index, never a cumulative chain or a session identifier.
 const singleTurnIndices = new WeakMap<ChatTurn, SessionArtifactIndex[]>();
 
@@ -42,11 +42,11 @@ export function useArtifactIndices(
   const [finished, setFinished] = useState<symbol>();
   const [, refresh] = useReducer((value: number) => value + 1, 0);
   const batch = useMemo(() => {
-    if (!enabled || !embedded) return null;
+    if (!enabled) return null;
     const tools = pendingToolOutputs(turns);
     // Keep small incremental updates synchronous to avoid flickering links.
     const large = tools.filter(isLarge);
-    return tools.length >= 8 || large.length
+    return (embedded && tools.length >= 8) || large.length
       ? { tools, large, token: Symbol() }
       : null;
   }, [turns, enabled, embedded]);
@@ -107,7 +107,7 @@ export function useArtifactIndices(
   return useMemo(() => {
     if (!ready) return undefined;
     const only =
-      embedded && turns.length === 1 && turns[0]?.status === "completed"
+      turns.length === 1 && turns[0]?.status === "completed"
         ? turns[0]
         : undefined;
     const existing = only && singleTurnIndices.get(only);
@@ -115,5 +115,5 @@ export function useArtifactIndices(
     const indices = collectCumulativeArtifactIndices(turns, cache);
     if (only) singleTurnIndices.set(only, indices);
     return indices;
-  }, [ready, turns, cache, embedded]);
+  }, [ready, turns, cache]);
 }

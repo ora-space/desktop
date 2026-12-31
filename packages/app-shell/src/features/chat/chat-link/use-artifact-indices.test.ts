@@ -68,7 +68,7 @@ it("slices embedded history, cancels stale work and reuses only unchanged tool o
   expect(reopened.result.current?.[0].referenced).toEqual(["src/b.ts"]);
 });
 
-it("skips unbound workspaces and keeps ordinary chat links synchronous", () => {
+it("skips unbound workspaces and keeps small ordinary chat links synchronous", () => {
   const turns = history("src/c.ts");
   const { result, rerender } = renderHook(
     (enabled: boolean) => useArtifactIndices(turns, enabled, false),
@@ -140,4 +140,16 @@ it("preserves file links if the webview cannot create workers", () => {
   const { result } = renderHook(() => useArtifactIndices(turns, true, true));
   act(() => vi.runAllTimers());
   expect(result.current?.[0].referenced).toContain("src/large.ts");
+});
+
+it("also defers a single oversized output in the desktop history view", () => {
+  vi.useFakeTimers();
+  OutputWorker.started = [];
+  vi.stubGlobal("Worker", OutputWorker);
+  const turns = largeHistory();
+  const { result } = renderHook(() => useArtifactIndices(turns, true, false));
+  expect(result.current).toBeUndefined();
+  act(() => OutputWorker.started[0]!.complete("src/desktop.ts"));
+  act(() => vi.runAllTimers());
+  expect(result.current?.[0].referenced).toEqual(["src/desktop.ts"]);
 });
