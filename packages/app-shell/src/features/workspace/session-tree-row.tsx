@@ -34,7 +34,7 @@ import { useInlineTreeRename } from "./use-inline-tree-rename";
 interface SessionTreeRowProps {
   sessionId: string;
   taskId: string | null;
-  projectId: string;
+  projectId: string | null;
   title: string;
   depth: number;
   nested: boolean;
@@ -119,7 +119,7 @@ export const SessionTreeRow = memo(function SessionTreeRow({
         .selectSessionBeforeTask(sessionId, projectId);
       return;
     }
-    selectSession(sessionId, taskId, projectId);
+    if (projectId !== null) selectSession(sessionId, taskId, projectId);
   }
 
   /** Opens the existing delete confirmation, using the visible session title. */

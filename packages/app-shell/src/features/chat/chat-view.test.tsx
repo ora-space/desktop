@@ -3819,6 +3819,103 @@ describe("Structured ACP content", () => {
 });
 
 describe("ChatView", () => {
+  it.each([true, false])(
+    "exposes full managed command and path, never a remembered permission (once=%s)",
+    async (once) => {
+      const user = userEvent.setup();
+      const answer = vi.fn();
+      const command = "build --input " + "deep/".repeat(80) + "source.txt";
+      const path = "folder/".repeat(90) + "destination.txt";
+      renderWithI18n(
+        <ChatView
+          managed
+          managedTitle="Alpha"
+          sessionId="version-2"
+          turns={[]}
+          userName="Eric"
+          isResponding
+          onStop={vi.fn()}
+          error={null}
+          onSend={vi.fn()}
+          onRespondToPermission={answer}
+          pendingPermissions={[
+            {
+              permissionRequestId: "opaque",
+              toolCall: {
+                toolCallId: "t",
+                title: "Edit",
+                rawInput: { command, path },
+              },
+              options: [
+                {
+                  optionId: "forever",
+                  kind: "allow_always",
+                  name: "Never expose this",
+                },
+                ...(once
+                  ? [
+                      {
+                        optionId: "one",
+                        kind: "allow_once" as const,
+                        name: "Once",
+                      },
+                    ]
+                  : []),
+              ],
+            },
+          ]}
+        />,
+      );
+      expect(
+        screen.getByRole("button", { name: /停止|Stop generating/ }),
+      ).toBeEnabled();
+      expect(screen.getByText(/Alpha .*version-2/)).toBeInTheDocument();
+      await user.click(screen.getByText(/完整操作范围|Full operation details/));
+      const details = document.querySelector("details[open] pre");
+      expect(details?.textContent).toContain(command);
+      expect(details?.textContent).toContain(path);
+      expect(screen.queryByText("Never expose this")).toBeNull();
+      const allow = screen.queryByRole("button", {
+        name: /仅允许这次|Allow once/,
+      });
+      if (once) {
+        expect(allow).toBeInTheDocument();
+        await user.click(allow!);
+      } else {
+        expect(allow).toBeNull();
+        await user.click(screen.getByRole("button", { name: /拒绝|Deny/ }));
+      }
+      expect(answer).toHaveBeenCalledWith("opaque", once ? "one" : "");
+    },
+  );
+
+  it("shows loaded node replies immediately and keeps ordinary chat's entrance", () => {
+    const props = {
+      turns: [
+        turn("t1", "prompt", 1, [assistantItem("a1", "Loaded reply", 2)]),
+      ],
+      userName: "Eric",
+      isResponding: false,
+      error: null,
+      onSend: vi.fn(),
+    };
+    const view = renderWithI18n(
+      <ChatView
+        {...props}
+        hideInitialUserMessage
+        conversationNavigation={{ placement: "container" }}
+      />,
+    );
+    const list = screen.getByTestId("message-list");
+    expect(list).toHaveTextContent("Loaded reply");
+    expect(list).not.toHaveClass("fade-in");
+    view.rerender(<ChatView {...props} />);
+    expect(screen.getByTestId("message-list")).toHaveClass(
+      "animate-in",
+      "fade-in",
+    );
+  });
+
   it("fits a multiline node editor beside a wrapping step bar and resets for ordinary chat", async () => {
     const callbacks = new Map<Element, () => void>();
     vi.stubGlobal(

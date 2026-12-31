@@ -348,6 +348,48 @@ describe("attention reminders", () => {
     await appI18n.changeLanguage(previousLanguage);
   });
 
+  it("keeps managed approvals private and never opens a replacement request", async () => {
+    let current = "first";
+    const reminder = await remind(
+      { ...chatFact("managed_permission"), key: "managed-permission:first" },
+      {
+        ...handlers(),
+        listManaged: async () => ({
+          autoAllowSessionIds: [],
+          chats: [],
+          permissions: [
+            {
+              sessionId: "session-1",
+              request: {
+                permissionRequestId: current,
+                toolCall: {
+                  toolCallId: "secret",
+                  title: "private command /file",
+                },
+                options: [],
+              },
+            },
+          ],
+        }),
+      },
+    );
+    expect(reminder?.title).toBe("Ora · 聊天");
+    expect(reminder?.body).not.toContain("private");
+    expect(await reminder?.open(() => true)).toBe(true);
+    expect(useWorkspaceSelectionStore.getState().selection).toMatchObject({
+      projectId: null,
+      sessionId: "session-1",
+    });
+    useWorkspaceSelectionStore
+      .getState()
+      .selectSessionBeforeTask("other", null);
+    current = "next";
+    expect(await reminder?.open(() => true)).toBe(false);
+    expect(useWorkspaceSelectionStore.getState().selection.sessionId).toBe(
+      "other",
+    );
+  });
+
   it("titles a chat reminder by its project, never by the session title", async () => {
     expect(
       await Promise.all([
@@ -1312,9 +1354,7 @@ describe("attention reminders", () => {
       },
     };
     const validReminder = (await remind(validFact, iterationHandlers()))!;
-    expect(validReminder.target).toBe(
-      "node:run-1:fix:node-run-fix-0",
-    );
+    expect(validReminder.target).toBe("node:run-1:fix:node-run-fix-0");
     await validReminder.open(onlyClick);
     expect(useRunNodeFocusStore.getState().request).toEqual({
       runId: "run-1",

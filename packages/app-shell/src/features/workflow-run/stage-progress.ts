@@ -154,6 +154,11 @@ function routes(definition: WorkflowDefinition, position: Position) {
   return { skipped, uncertain };
 }
 
+/** Idle is meaningful only while dispatch remains possible and the route is known. */
+export function showStageStatus(g: ProgressGroup, status: Member["status"]) {
+  return status !== "idle" || (!g.position.terminal && !g.uncertain);
+}
+
 /** Count the frozen definition once per effective execution position, never per retry. */
 export function stageProgress(run: GraphWorkflowRun) {
   const definition = run.definitionSnapshot;

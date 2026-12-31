@@ -239,7 +239,7 @@ impl Backend {
                 admission: admission.clone(),
                 plugin_host: plugin.clone(),
                 pool: pool.clone(),
-                home_directory: paths.home_directory,
+                home_directory: paths.home_directory.clone(),
                 skills_root: skills_root.clone(),
                 skill_revision: skill_revision.clone(),
                 relative_path_base: relative_path_base.clone(),
@@ -350,12 +350,18 @@ impl Backend {
             run_admissions,
         }));
 
+        let managed = crate::managed_chat::ManagedDirectories {
+            root: paths.home_directory.join("chats"),
+            admission: admission.clone(),
+            base: relative_path_base.clone(),
+        };
         let session = Arc::new(Sessions::new(
             pool.clone(),
             skills_root.clone(),
             sessions_root.clone(),
             agent_runtime.clone(),
             workflow_run.session_turns(),
+            managed,
             app_events.publisher(),
         ));
 
@@ -397,6 +403,7 @@ impl Backend {
             )),
             task,
             workspace: WorkspaceApi::new(
+                paths.home_directory.join("chats"),
                 pool.clone(),
                 git_cleanup,
                 relative_path_base,

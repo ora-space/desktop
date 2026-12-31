@@ -62,6 +62,6 @@ pub use workflow_rewrite::RewriteAndPublishResult;
 pub use workflow_run::SqliteWorkflowRunRepository;
 pub use workflow_run_engine::{SnapshotResumeBasis, SqliteWorkflowRunEngineRepository};
 pub use workflow_script_confirmation::SqliteWorkflowScriptConfirmationRepository;
-pub use workspace::SqliteWorkspaceRepository;
+pub use workspace::{ManagedChat, SqliteWorkspaceRepository};
 pub use worktree::SqliteWorktreeRepository;
 pub use worktree_provisioning_lease::SqliteWorktreeProvisioningLeaseRepository;

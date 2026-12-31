@@ -1,5 +1,31 @@
 import { expect, it, vi } from "vitest";
 import { addDocument, current, setDocuments } from "./attachment-queue";
+import {
+  useDraftSessionsStore,
+  persistManagedIntent,
+} from "../../state/stores/draft-sessions-store";
+
+it("keeps a document-only managed intent until the attachment is removed", () => {
+  const drafts = useDraftSessionsStore.getState();
+  const id = drafts.ensureEmptyDraft({ projectId: null, taskId: null });
+  const key = "draft:" + id;
+  try {
+    setDocuments(key, [
+      { id: "pdf", name: "only.pdf", extension: "pdf", size: 24 },
+    ]);
+    drafts.discardIfEmpty(id);
+    drafts.beginSend(id);
+    expect(persistManagedIntent(id)).toBe(true);
+    drafts.endSend(id);
+    setDocuments(key, []);
+    drafts.discardIfEmpty(id);
+    expect(
+      useDraftSessionsStore.getState().drafts.some((d) => d.id === id),
+    ).toBe(false);
+  } finally {
+    drafts.remove(id);
+  }
+});
 
 function source(name: string, read: () => Promise<ArrayBuffer>) {
   const file = new File(["ok"], name);
