@@ -46,6 +46,7 @@ async function renderFileLink(
   raw: string,
   options?: {
     platform?: PlatformAdapter;
+    filesScope?: "pending" | "unavailable";
     openDiff?: (path: string, location?: FileNavigationLocation) => void;
     openWorkspaceFile?: (
       path: string,
@@ -60,6 +61,7 @@ async function renderFileLink(
     <PlatformProvider adapter={options?.platform ?? createStubPlatform()}>
       <AppI18nProvider>
         <TaskChangesNavigationProvider
+          filesScope={options?.filesScope}
           onOpenDiff={openDiff}
           onOpenWorkspaceFile={openWorkspaceFile}
         >
@@ -86,6 +88,13 @@ async function renderFileLink(
 }
 
 describe("ChatFileLink", () => {
+  it.each(["pending", "unavailable"] as const)(
+    "renders file paths as plain code when Files is %s",
+    async (filesScope) => {
+      await renderFileLink("src/lib.rs", { filesScope });
+      expect(screen.getByText("src/lib.rs").tagName).toBe("CODE");
+    },
+  );
   it("only requests clipboard text after the menu action", async () => {
     const platform = desktopPlatform();
     const documentAction = vi.fn(async (_path: string, action: string) =>

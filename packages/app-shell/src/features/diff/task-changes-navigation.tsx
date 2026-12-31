@@ -2,11 +2,14 @@ import { type ReactNode } from "react";
 import {
   TaskChangesNavigationContext,
   type FileNavigationLocation,
+  type TaskChangesNavigation,
 } from "./task-changes-navigation-context";
 
-interface TaskChangesNavigationProviderProps {
+interface TaskChangesNavigationProviderProps extends Pick<
+  TaskChangesNavigation,
+  "workspaceCwd" | "workspaceId" | "workspaceCwdPending" | "filesScope"
+> {
   children: ReactNode;
-  workspaceCwd?: string;
   onOpenDiff: (path: string, location?: FileNavigationLocation) => void;
   onOpenWorkspaceFile: (
     path: string,
@@ -24,6 +27,9 @@ interface TaskChangesNavigationProviderProps {
 export function TaskChangesNavigationProvider({
   children,
   workspaceCwd,
+  workspaceId,
+  workspaceCwdPending,
+  filesScope,
   onOpenDiff,
   onOpenWorkspaceFile,
   onOpenWorkspaceDirectory,
@@ -33,6 +39,9 @@ export function TaskChangesNavigationProvider({
     <TaskChangesNavigationContext.Provider
       value={{
         workspaceCwd,
+        workspaceId,
+        workspaceCwdPending,
+        filesScope,
         openDiff: onOpenDiff,
         openWorkspaceFile: onOpenWorkspaceFile,
         openWorkspaceDirectory: onOpenWorkspaceDirectory,
