@@ -671,6 +671,9 @@ describe("WorkspaceView", () => {
 
   it.each([
     "matching",
+    "retry",
+    "retry after restart",
+    "retry then unknown",
     "mismatch",
     "restart",
     "stopped",
@@ -699,7 +702,8 @@ describe("WorkspaceView", () => {
           ],
         },
       ];
-      const initial = scenario === "matching" ? "B" : "A";
+      const retry = scenario.startsWith("retry");
+      const initial = scenario === "matching" || retry ? "B" : "A";
       const noModels = ["default", "mode only", "load failed"].includes(
         scenario,
       );
@@ -736,6 +740,10 @@ describe("WorkspaceView", () => {
       const client = createTestClient({
         ...base,
         setSessionConfig: setConfig,
+        acknowledgeManaged: async () => {
+          chats[0] = { ...chats[0]!, delivery: "acknowledged" };
+          return {};
+        },
         listManaged: async () => ({
           chats: [...chats],
           permissions: [],
@@ -784,6 +792,12 @@ describe("WorkspaceView", () => {
         },
         promptSession: async function* (request) {
           prompts.push(request);
+          if (retry && prompts.length === 1)
+            throw new Error("Agent disconnected before delivery");
+          if (scenario === "retry then unknown" && prompts.length === 2) {
+            chats[0] = { ...chats[0]!, delivery: "unknown" };
+            throw new Error("Disconnected during delivery");
+          }
           if (scenario === "reconnect" && prompts.length === 1) {
             state.configOptions = [
               {
@@ -840,7 +854,40 @@ describe("WorkspaceView", () => {
       const id = useWorkspaceSelectionStore.getState().selection.draftId;
       await user.click(send());
       await waitFor(() => expect(starts).toEqual([initial]));
-      if (scenario !== "matching") {
+      if (retry) {
+        await waitFor(() => expect(prompts).toHaveLength(1));
+        expect(prompts[0]).toMatchObject({ model: "B", managedIntentId: id });
+        await waitFor(() =>
+          expect(composerText(screen.getByRole("textbox"))).toBe(
+            "keep this draft",
+          ),
+        );
+        if (scenario === "retry after restart") {
+          view.unmount();
+          useWorkspaceSelectionStore.getState().clearSelection();
+          usePendingAgentStore.setState({ models: {} });
+          useComposerInputStore.getState().reset();
+          await useDraftSessionsStore.persist.rehydrate();
+          mount();
+          await waitFor(() =>
+            expect(
+              useWorkspaceSelectionStore.getState().selection.sessionId,
+            ).toBe("s1"),
+          );
+          await user.type(await screen.findByRole("textbox"), "{Enter}");
+          expect(prompts).toHaveLength(1);
+          await user.click(
+            await screen.findByRole("button", {
+              name: /选择模型|Select model/,
+            }),
+          );
+          await user.click(
+            await screen.findByRole("menuitem", { name: "Real model B" }),
+          );
+        }
+        await waitFor(() => expect(send()).toBeEnabled());
+        await user.click(send());
+      } else if (scenario !== "matching") {
         const verifyGate = async () => {
           await waitFor(() =>
             expect(
@@ -947,7 +994,7 @@ describe("WorkspaceView", () => {
         }
       }
       await waitFor(() =>
-        expect(prompts).toHaveLength(scenario === "reconnect" ? 2 : 1),
+        expect(prompts).toHaveLength(retry || scenario === "reconnect" ? 2 : 1),
       );
       expect(prompts.at(-1)).toMatchObject({
         sessionId: "s1",
@@ -963,6 +1010,24 @@ describe("WorkspaceView", () => {
         scenario === "config pending" ? 1 : 0,
       );
       expect(starts).toEqual([initial]);
+      if (scenario === "retry then unknown") {
+        await user.click(
+          await screen.findByRole("button", {
+            name: /已核对，继续聊天|I've checked, continue chatting/,
+          }),
+        );
+        await waitFor(() =>
+          expect(composerText(screen.getByRole("textbox"))).toBe(""),
+        );
+        await user.type(screen.getByRole("textbox"), "new question{Enter}");
+        await waitFor(() => expect(prompts).toHaveLength(3));
+        expect(prompts[2]?.managedIntentId).toBeUndefined();
+        expect(prompts[2]?.model).toBeUndefined();
+        expect(JSON.stringify(prompts[2]?.prompt)).not.toContain(
+          "keep this draft",
+        );
+        return;
+      }
       await waitFor(() =>
         expect(useDraftSessionsStore.getState().drafts).toHaveLength(0),
       );

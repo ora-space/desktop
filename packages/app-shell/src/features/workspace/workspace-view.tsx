@@ -811,10 +811,13 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
           (!actual ||
             actual.currentValue !== model ||
             !selectableValues(actual).some((v) => v.value === model));
-        if (modelUnconfirmed) {
+        // Persist the review target before delivery. A restart loses the
+        // in-memory pick, so the user must confirm against the real session.
+        if (model !== null)
           useDraftSessionsStore
             .getState()
             .requireModelChoice(draftIdAtSend, started.session.id);
+        if (modelUnconfirmed) {
           usePendingAgentStore
             .getState()
             .clearPendingModel(
@@ -912,6 +915,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
     const projectId = project?.id ?? null;
     const taskId = selection.taskId;
     let accepted = false;
+    let retryModel: string | undefined;
     try {
       queryClient.setQueryData<Session[]>(sessionKeys.sessions, (current) =>
         upsertById(current, started.session),
@@ -997,13 +1001,15 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       setPendingSend(null);
       await sent;
     } catch (error) {
-      if (
-        managedDraft &&
-        draftId &&
-        error instanceof RemoteContractError &&
-        error.code === "agent_model_discovery_failed"
-      ) {
-        useDraftSessionsStore.getState().requireModelChoice(draftId, sessionId);
+      if (managedDraft && draftId && !accepted && !modelUnconfirmed) {
+        if (
+          error instanceof RemoteContractError &&
+          error.code === "agent_model_discovery_failed"
+        )
+          useDraftSessionsStore
+            .getState()
+            .requireModelChoice(draftId, sessionId);
+        else retryModel = requestedModel;
       }
       // The composer puts the message back on this session, wherever the user is by now.
       const refused = isPromptRefusal(error, accepted);
@@ -1036,13 +1042,25 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       endDraftSend();
       if (managedDraft) {
         const fresh = await managed.refetch();
-        if (
-          draftId &&
-          fresh.data?.chats.some(
-            (c) => c.intentId === draftId && c.delivery === "accepted",
-          )
-        )
+        const chat = fresh.data?.chats.find((c) => c.intentId === draftId);
+        if (draftId && chat?.delivery === "accepted")
           useDraftSessionsStore.getState().remove(draftId);
+        // Never carry a first-send choice into an acknowledged conversation.
+        if (
+          fresh.isSuccess &&
+          chat?.delivery === "created" &&
+          chat.sessionId === sessionId &&
+          retryModel !== undefined
+        )
+          usePendingAgentStore
+            .getState()
+            .setPendingModel(
+              pendingModelKey(
+                { ...selection, sessionId },
+                started.session.agentRef,
+              ),
+              retryModel,
+            );
       }
       await Promise.all([
         sessionsQuery.refetch(),
@@ -1099,7 +1117,16 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         const delivery = fresh.data?.chats.find(
           (chat) => chat.intentId === intentId,
         )?.delivery;
-        if (delivery === "unknown" || delivery === "acknowledged") return;
+        if (delivery === "unknown" || delivery === "acknowledged") {
+          // Acknowledgement unlocks a new message, never a retry of this pick.
+          if (session && modelReview && pickedModel) {
+            const key = pendingModelKey(selection, session.agentRef);
+            const pending = usePendingAgentStore.getState();
+            if (pending.models[key] === pickedModel)
+              pending.clearPendingModel(key);
+          }
+          return;
+        }
       }
       throw error;
     }
