@@ -10,7 +10,14 @@ fn probe() -> SteerSessionRequest {
 }
 #[test]
 fn steering_uses_one_attempt_and_waits_for_ack_before_terminal() {
-    run_case(async {
+    exercise_terminal(false);
+}
+#[test]
+fn late_output_cannot_swallow_an_unload_while_steering_waits() {
+    exercise_terminal(true);
+}
+fn exercise_terminal(unload: bool) {
+    run_case(async move {
         let mut f = Fixture::new().await;
         let mut channel = f.supervisor.open_session_channel("guide", "guide").unwrap();
         channel.connection.steering_supported = true;
@@ -76,13 +83,34 @@ fn steering_uses_one_attempt_and_waits_for_ack_before_terminal() {
             .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         assert!(!result.is_finished());
-        f.manager
-            .cancel_session_prompt(CancelSessionPromptRequest {
-                session_id: "guide".into(),
-                turn_id: Some(id),
-                node_run_id: None,
-            })
-            .unwrap();
+        let stop = if unload {
+            for _ in 0..=crate::CONTRACT_QUEUE_CAPACITY {
+                let update:SessionUpdate=serde_json::from_value(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"late"}})).unwrap();
+                f.agent
+                    .send(AgentInput::Update(SessionNotification::new(
+                        "guide", update,
+                    )))
+                    .unwrap();
+                tokio::task::yield_now().await;
+            }
+            let manager = f.manager.clone();
+            Some(tokio::spawn(async move {
+                manager
+                    .stop_session(ora_contracts::StopSessionRequest {
+                        session_id: "guide".into(),
+                    })
+                    .await
+            }))
+        } else {
+            f.manager
+                .cancel_session_prompt(CancelSessionPromptRequest {
+                    session_id: "guide".into(),
+                    turn_id: Some(id),
+                    node_run_id: None,
+                })
+                .unwrap();
+            None
+        };
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert!(!result.is_finished());
         f.agent
@@ -93,6 +121,11 @@ fn steering_uses_one_attempt_and_waits_for_ack_before_terminal() {
             Some(SteeringOutcome::Injected)
         );
         assert_eq!(completion(&mut stream).await, StopReason::EndTurn);
+        if let Some(stop) = stop {
+            stop.await.unwrap().unwrap();
+            f.shutdown().await;
+            return;
+        }
         assert_eq!(
             f.manager.steer_session(send(input)).await.unwrap().outcome,
             Some(SteeringOutcome::Injected)

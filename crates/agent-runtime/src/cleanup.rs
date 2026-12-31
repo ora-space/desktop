@@ -99,13 +99,6 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
 
     /// Detaches one routed session while leaving the shared CLI process available.
     pub(crate) async fn isolate_channel(&mut self, channel: SessionChannel) {
-        // mark_stopped clears the binding's options. Carry the last confirmed model into
-        // the rebuild, where an explicit new choice still takes precedence.
-        if self.steering_port.retired() {
-            self.load_restoration = crate::attach::LoadRestoration::RebuildRequired {
-                model: crate::model_config::current_model(&self.reported_config_options),
-            };
-        }
         self.title_acquisition.close();
         self.close_provider_session(&channel).await;
         self.mark_stopped();

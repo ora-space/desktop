@@ -456,6 +456,19 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
 
     /// Persists a stopped state after the provider session is detached or becomes unusable.
     fn mark_stopped(&mut self) {
+        // mark_stopped clears the binding's options. Carry the last confirmed model into
+        // the rebuild, where an explicit new choice still takes precedence.
+        if self.steering_port.retired()
+            && !matches!(
+                self.load_restoration,
+                crate::attach::LoadRestoration::RebuildRequired { .. }
+            )
+        {
+            self.load_restoration = crate::attach::LoadRestoration::RebuildRequired {
+                model: crate::model_config::current_model(&self.reported_config_options),
+            };
+        }
+
         self.channel = None;
         self.forget_announced_skills();
         self.reported_config_options.clear();

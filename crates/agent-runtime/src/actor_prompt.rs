@@ -554,6 +554,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 lost @ (ActiveInput::Control(SessionControl::ConnectionLost(_))
                 | ActiveInput::EventsClosed
                 | ActiveInput::ControlsClosed) => {
+                    driver.abort();
                     let error = match lost {
                         ActiveInput::Control(SessionControl::ConnectionLost(error)) => error,
                         _ => runtime_unavailable(),

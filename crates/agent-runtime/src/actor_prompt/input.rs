@@ -13,7 +13,6 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         inactivity_policy: PromptInactivityPolicy,
         priority_stop: &mut Option<ActiveInput>,
     ) -> Option<ActiveInput> {
-        let client = &channel.connection.client;
         loop {
             // At expiry, drain only the inputs already ready at the boundary. A flowing
             // queue of unrelated notifications must not postpone a timeout indefinitely.
@@ -25,6 +24,12 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 // cleanup so it cannot replace that answer or consume the correlated ack.
                 tokio::select! {
                     event = channel.events.recv() => match event {
+                        // Updates after the terminal belong to idle handling. Forwarding them
+                        // through a full owner queue would consume a pending unload command.
+                        Some(event @ SessionEvent::Update(..)) => {
+                            crate::events::consume_idle_event(self,channel,event).await;
+                            continue;
+                        }
                         Some(event) => Some(ActiveInput::Event(event)),
                         None => { driver.abort(); continue; }
                     },
@@ -57,7 +62,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         () = tokio::time::sleep_until(deadline) => continue,
                         input = input_state.recv(&mut channel.events, &mut channel.controls, &mut self.commands) => Some(input),
                         wake = driver.wait() => {
-                            driver.dispatch(wake, client, self.provider_session_id(), &self.turn_cancel).await;
+                            driver.dispatch(wake, &channel.connection.client, self.provider_session_id(), &self.turn_cancel).await;
                             if driver.sent { liveness.forbid_retry(); }
                             continue;
                         },
@@ -68,7 +73,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     () = liveness.wait(), if inactivity_policy == PromptInactivityPolicy::Timeout => None,
                     input = input_state.recv(&mut channel.events, &mut channel.controls, &mut self.commands) => Some(input),
                     wake = driver.wait() => {
-                        driver.dispatch(wake, client, self.provider_session_id(), &self.turn_cancel).await;
+                        driver.dispatch(wake, &channel.connection.client, self.provider_session_id(), &self.turn_cancel).await;
                         if driver.sent { liveness.forbid_retry(); }
                         continue;
                     },
