@@ -178,7 +178,7 @@ describe("ChatFileLink", () => {
       await screen.findByRole("menuitem", { name: /文件管理器|Explorer/ });
       expect(
         screen.queryByRole("menuitem", {
-          name: /在文件中预览|Preview in Files|打开文件$|^Open file$/i,
+          name: /^(在文件中预览|Preview in Files|在 Ora 中打开|Open in Ora)$/i,
         }),
       ).toBeNull();
       expect(openWorkspaceFile).not.toHaveBeenCalled();
