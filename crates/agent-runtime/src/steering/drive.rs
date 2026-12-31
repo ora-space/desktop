@@ -65,6 +65,9 @@ impl Driver {
             None
         }
     }
+    pub(crate) fn holding_terminal(&self) -> bool {
+        self.terminal.is_some()
+    }
     pub(crate) fn hold(&mut self, response: SessionResponse) {
         self.advertise(None);
         self.terminal = Some(response);
@@ -90,7 +93,7 @@ impl Driver {
         self.advertise(None);
         self.port.retire();
     }
-    fn abort(&mut self) {
+    pub(crate) fn abort(&mut self) {
         if let Some((job, _)) = self.pending.take() {
             self.invalidate();
             job.reply.send_replace(Some(Outcome::Unknown));
@@ -111,17 +114,24 @@ impl Driver {
             job.reply.send_replace(Some(Outcome::NotSent));
             return;
         }
-        self.sent = true;
         let result = tokio::select! {
             biased;
-            ()=cancel.requested()=>None,
-            result=client.start_steering(SessionId::new(session.to_owned()),&job.input.text)=>result.ok(),
+            () = cancel.requested() => None,
+            result = client.start_steering(SessionId::new(session.to_owned()), &job.input.text) => Some(result),
         };
-        if let Some(p) = result {
-            self.pending = Some((job, p));
-        } else {
-            self.invalidate();
-            job.reply.send_replace(Some(Outcome::Unknown));
+        match result {
+            Some(Err(error)) if crate::plugin_agent::PluginAcpTransport::not_queued(&error) => {
+                job.reply.send_replace(Some(Outcome::NotSent));
+            }
+            Some(Ok(p)) => {
+                self.sent = true;
+                self.pending = Some((job, p));
+            }
+            _ => {
+                self.sent = true;
+                self.invalidate();
+                job.reply.send_replace(Some(Outcome::Unknown));
+            }
         }
     }
     /// True if the adapter opened an unexpected new turn and must be detached now.

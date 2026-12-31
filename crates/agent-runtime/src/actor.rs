@@ -49,9 +49,14 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         let mut refresh = false;
         loop {
             if self.steering_port.take_retired() {
-                self.load_restoration = crate::attach::LoadRestoration::RebuildRequired {
-                    model: crate::model_config::current_model(&self.reported_config_options),
-                };
+                if !matches!(
+                    self.load_restoration,
+                    crate::attach::LoadRestoration::RebuildRequired { .. }
+                ) {
+                    self.load_restoration = crate::attach::LoadRestoration::RebuildRequired {
+                        model: crate::model_config::current_model(&self.reported_config_options),
+                    };
+                }
                 if let Some(channel) = self.channel.take() {
                     self.isolate_channel(channel).await;
                 }

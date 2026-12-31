@@ -77,7 +77,11 @@ impl Port {
         }
         state.target.clone()
     }
-    fn submit(&self, input: SteeringInput) -> Option<watch::Receiver<Option<Outcome>>> {
+    fn submit(
+        &self,
+        input: SteeringInput,
+        stopping: bool,
+    ) -> Option<watch::Receiver<Option<Outcome>>> {
         if input.text.trim().is_empty()
             || input.text.encode_utf16().count() > 32000
             || Uuid::parse_str(&input.message_id).is_err()
@@ -88,7 +92,8 @@ impl Port {
         if let Some((previous, rx)) = state.ledger.get(&input.message_id) {
             return (previous == &input).then(|| rx.clone());
         }
-        if state.retired
+        if stopping
+            || state.retired
             || state.target.as_ref() != Some(&input.target)
             || state.ledger.len() >= 64
             || state.ledger.values().any(|(_, rx)| rx.borrow().is_none())
@@ -111,23 +116,25 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         request: SteerSessionRequest,
     ) -> Result<SteerSessionResponse, RuntimeError> {
         let handle = self.lookup_actor(&ora_domain::SessionId::new(request.session_id))?;
-        let port = handle
+        let stopping = handle
             .as_ref()
-            .filter(|h| h.turn_cancel.deadline().is_none())
-            .map(|h| &h.steering_port);
+            .is_some_and(|h| h.turn_cancel.deadline().is_some());
+        let port = handle.as_ref().map(|h| &h.steering_port);
         let outcome = if let Some(input) = request.input {
-            Some(if let Some(mut rx) = port.and_then(|p| p.submit(input)) {
-                let _ = rx.wait_for(Option::is_some).await;
-                let value = *rx.borrow();
-                value.unwrap_or(Outcome::Unknown)
-            } else {
-                Outcome::NotSent
-            })
+            Some(
+                if let Some(mut rx) = port.and_then(|p| p.submit(input, stopping)) {
+                    let _ = rx.wait_for(Option::is_some).await;
+                    let value = *rx.borrow();
+                    value.unwrap_or(Outcome::Unknown)
+                } else {
+                    Outcome::NotSent
+                },
+            )
         } else {
             None
         };
         Ok(SteerSessionResponse {
-            target: port.and_then(Port::target),
+            target: port.filter(|_| !stopping).and_then(Port::target),
             outcome,
         })
     }

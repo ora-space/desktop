@@ -20,6 +20,16 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
 
             let input = if let Some(response) = driver.terminal() {
                 Some(ActiveInput::Event(SessionEvent::Response(response)))
+            } else if driver.holding_terminal() {
+                // The provider already answered. Keep cancel in the command queue for idle
+                // cleanup so it cannot replace that answer or consume the correlated ack.
+                tokio::select! {
+                    event = channel.events.recv() => match event {
+                        Some(event) => Some(ActiveInput::Event(event)),
+                        None => { driver.abort(); continue; }
+                    },
+                    _ = driver.wait() => { driver.abort(); continue; }
+                }
             } else if let Some(stop) = priority_stop.take() {
                 Some(stop)
             } else if let Some(deadline) = liveness.wait_deadline() {

@@ -76,6 +76,15 @@ fn steering_uses_one_attempt_and_waits_for_ack_before_terminal() {
             .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         assert!(!result.is_finished());
+        f.manager
+            .cancel_session_prompt(CancelSessionPromptRequest {
+                session_id: "guide".into(),
+                turn_id: Some(id),
+                node_run_id: None,
+            })
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!result.is_finished());
         f.agent
             .send(reply(&frame["id"], json!({"outcome":"injected"})))
             .unwrap();
