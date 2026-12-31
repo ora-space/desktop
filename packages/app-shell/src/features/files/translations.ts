@@ -13,6 +13,8 @@ export const filesTranslations = {
     "files.searchContent": "内容",
     "files.selectFile": "选择一个文件进行只读查看",
     "files.loading": "正在加载…",
+    "files.previewUnavailable":
+      "无法预览此文件。请确认它是工作区内不超过 10 MiB 的文本文件。如果文件仍在生成，请在写入完成后重试。若仍无法打开，请检查文件编码。",
     "files.searching": "正在搜索…",
     "files.noResults": "没有搜索结果",
     "files.resultsTruncated": "结果过多，仅显示前 500 条。",
@@ -54,6 +56,8 @@ export const filesTranslations = {
     "files.searchContent": "Content",
     "files.selectFile": "Select a file to open it read-only",
     "files.loading": "Loading…",
+    "files.previewUnavailable":
+      "Cannot preview this file. Check that it is a text file in this workspace and no larger than 10 MiB. If it is still being written, retry when it is ready. If the problem persists, check the file encoding.",
     "files.searching": "Searching…",
     "files.noResults": "No search results",
     "files.resultsTruncated": "Too many results; showing the first 500.",

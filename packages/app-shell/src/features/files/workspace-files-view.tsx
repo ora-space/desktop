@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type {
-  WorkspaceSearchKind,
-  WorkspaceSearchResult,
+import {
+  RemoteContractError,
+  type WorkspaceSearchKind,
+  type WorkspaceSearchResult,
 } from "@ora/contracts";
 import {
   AlertDialog,
@@ -597,7 +598,7 @@ export function WorkspaceFilesView({
                         ? `${selectedPath}:${selectedTarget.line}-${selectedTarget.endLine}`
                         : `${selectedPath}:${selectedTarget.line}:${selectedTarget.column}`}
                   </span>
-                  {fileQuery.data && (
+                  {fileQuery.data && !fileQuery.error && (
                     <div className="ml-auto flex shrink-0 items-center gap-2 pl-3">
                       <span className="rounded border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-[9px] font-medium tracking-wide text-muted-foreground">
                         {workspaceFileVisual(selectedPath).label}
@@ -612,9 +613,27 @@ export function WorkspaceFilesView({
                   {fileQuery.isLoading ? (
                     <ViewerMessage>{t("files.loading")}</ViewerMessage>
                   ) : fileQuery.error ? (
-                    <ViewerMessage>
-                      {localizeContractError(fileQuery.error, t)}
-                    </ViewerMessage>
+                    <div
+                      role="alert"
+                      className="p-4 text-xs text-muted-foreground"
+                    >
+                      <p>
+                        {fileQuery.error instanceof RemoteContractError &&
+                        fileQuery.error.payload.code === "invalid_request"
+                          ? t("files.previewUnavailable")
+                          : localizeContractError(fileQuery.error, t)}
+                      </p>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="mt-2"
+                        disabled={fileQuery.isFetching}
+                        onClick={() => void fileQuery.refetch()}
+                      >
+                        {t("common.retry")}
+                      </Button>
+                    </div>
                   ) : (
                     <WorkspaceFileViewer
                       key={selectedPath}
