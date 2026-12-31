@@ -99,7 +99,9 @@ export function StageNavigation({
     if (fold?.mode.kind === "overview") {
       fold.change({
         kind: "overview",
-        expanded: id === chosen ? undefined : id,
+        ...(id && id !== chosen
+          ? { expanded: id }
+          : { closed: chosen, origin: fold.mode.origin }),
       });
       return;
     }
@@ -185,6 +187,7 @@ export function StageNavigation({
                 type="button"
                 title={s.name}
                 className="flex h-7 max-w-48 items-center gap-1.5 rounded-[var(--wf-radius-control)] px-2 font-medium transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--wf-accent)] aria-pressed:bg-[var(--wf-accent-soft)] aria-pressed:text-foreground aria-pressed:ring-1 aria-pressed:ring-[color:var(--wf-accent)]/40"
+                autoFocus={overview && chosen === s.id}
                 aria-pressed={chosen === s.id}
                 onClick={() => focus(s.id)}
               >

@@ -17,7 +17,7 @@ import {
 } from "@xyflow/react";
 import { useTranslation } from "react-i18next";
 import { stageColor } from "./workflow-stages";
-import { portName } from "./stage-overview-layout";
+import { branchName } from "./stage-overview-layout";
 import type { StageFold, Overview } from "./use-stage-fold";
 type CardData = {
   title: string;
@@ -226,9 +226,22 @@ export function StageOverview({
     source: string;
     target: string;
   }>();
-  const [returnTo, setReturnTo] = useState<string>();
-  const expanded =
-    fold.mode.kind === "overview" ? fold.mode.expanded : undefined;
+  const { expanded, origin, closed } =
+    fold.mode.kind === "overview"
+      ? fold.mode
+      : { expanded: undefined, origin: undefined, closed: undefined };
+  const returnTarget = closed
+    ? (view.boxes.find(
+        (box) =>
+          box.stageId === closed &&
+          origin !== undefined &&
+          box.members.includes(origin),
+      ) ??
+      view.boxes.find((box) => box.stageId === closed) ??
+      view.owners.get(
+        [...view.stageById].find(([, stage]) => stage === closed)?.[0] ?? "",
+      ))
+    : undefined;
   const cards: CardNode[] = view.boxes.map((box) => {
     const node = view.nodes.get(box.id)!;
     const stageId = box.stageId ?? view.stageById.get(box.id);
@@ -256,15 +269,15 @@ export function StageOverview({
         frame: box.frame,
         summary: !!box.stageId,
         selected: !box.stageId && !!node.selected,
-        focus:
-          !!box.stageId &&
-          box.members.includes(returnTo ?? "") &&
-          expanded === undefined,
+        focus: box === returnTarget,
         color: stage ? stageColor(stage.color) : "var(--wf-border-subtle)",
         action: () => {
           if (box.stageId) {
-            setReturnTo(box.id);
-            fold.change({ kind: "overview", expanded: box.stageId });
+            fold.change({
+              kind: "overview",
+              expanded: box.stageId,
+              origin: box.id,
+            });
           } else onSelect(box.id);
         },
         status: status?.(box.members, stageId),
@@ -273,15 +286,18 @@ export function StageOverview({
   });
   const edges = view.links.map<OverviewEdge>(
     ({ source, target, originals, rail }, i) => {
-      const labels = originals
-        .map((e) => portName(view.nodes.get(e.source)!.data, e.sourceHandle))
-        .filter(Boolean);
+      const labels = originals.map((e) =>
+        branchName(view.nodes.get(e.source)!.data, e),
+      );
       const text = originals
-        .map((e) => {
+        .map((e, index) => {
           const from = view.nodes.get(e.source)!.data;
           return [
             from.title + " (" + e.source + ")",
-            portName(from, e.sourceHandle),
+            labels[index],
+            e.sourceHandle && e.sourceHandle !== labels[index]
+              ? "(" + e.sourceHandle + ")"
+              : undefined,
             "→",
             view.nodes.get(e.target)!.data.title + " (" + e.target + ")",
             e.targetHandle,
@@ -307,6 +323,14 @@ export function StageOverview({
                 .join(" ")
             : labels[0],
         ariaLabel: text,
+        domAttributes: {
+          onKeyDown: (event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              setSelectedLink({ source, target });
+            }
+          },
+        },
         data: { text, rail },
         style: {
           pointerEvents: "auto",

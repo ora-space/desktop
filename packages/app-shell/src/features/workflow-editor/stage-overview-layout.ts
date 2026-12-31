@@ -7,7 +7,8 @@ import { projectStageScope } from "./workflow-stage-projection";
 import { readStages } from "./workflow-stages";
 
 export type FoldMode =
-  { kind: "all" } | { kind: "overview"; expanded?: string };
+  | { kind: "all" }
+  | { kind: "overview"; expanded?: string; origin?: string; closed?: string };
 export type StageSource = {
   id: string;
   parentId?: string;
@@ -19,6 +20,7 @@ export type StageLink = {
   target: string;
   sourceHandle?: string | null;
   targetHandle?: string | null;
+  label?: unknown;
 };
 export type StageGraph = {
   nodes: readonly StageSource[];
@@ -39,6 +41,11 @@ export function changesPorts(
   const keys = (data: WorkflowNodeData) =>
     resolveConditionCases(data).map((c) => c.id);
   return JSON.stringify(keys(before)) !== JSON.stringify(keys(after));
+}
+
+export function branchName(data: WorkflowNodeData, edge: StageLink) {
+  const name = typeof edge.label === "string" ? edge.label.trim() : "";
+  return name || portName(data, edge.sourceHandle);
 }
 
 export function portName(data: WorkflowNodeData, port?: string | null) {
@@ -139,7 +146,22 @@ export function buildOverview(graph: StageGraph, mode: FoldMode) {
       for (const part of level) {
         visited++;
         const id = part.members[0];
-        const frame = !part.stageId && children.has(id);
+        const node = nodes.get(id)!;
+        const membersInScope = descendants.get(id)!;
+        // A retained foreach can hide mixed members without changing the
+        // authored flag. A stage request and a located member are independent.
+        const closed =
+          mode.kind === "overview" &&
+          node.data.kind === "iteration" &&
+          node.data.collapsed === true &&
+          !membersInScope.some(
+            (key) =>
+              key !== id &&
+              (nodes.get(key)?.selected ||
+                (mode.expanded !== undefined &&
+                  stageById.get(key) === mode.expanded)),
+          );
+        const frame = !part.stageId && !closed && children.has(id);
         const inside = frame ? scope(id) : undefined;
         if (inside === null) return null;
         const members = part.stageId
@@ -156,7 +178,8 @@ export function buildOverview(graph: StageGraph, mode: FoldMode) {
           height: inside ? inside.height + 156 : 158,
         };
         boxes.push(box);
-        for (const key of members) owners.set(key, box);
+        for (const key of closed && !part.stageId ? membersInScope : members)
+          owners.set(key, box);
         if (inside)
           for (const child of inside.boxes) {
             child.x += x + 32;

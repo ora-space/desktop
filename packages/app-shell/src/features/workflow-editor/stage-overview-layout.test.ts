@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  branchName,
   buildOverview,
   changesPorts,
   portName,
@@ -38,6 +39,37 @@ const graph = {
 };
 const mode = { kind: "overview" } as const;
 describe("stage overview boundaries", () => {
+  it("prefers authored labels and falls back to the port for blank labels", () => {
+    const data = source("route", "condition").data;
+    const edge = { source: "route", target: "end", sourceHandle: "else" };
+    expect(branchName(data, { ...edge, label: " 仅文档 " })).toBe("仅文档");
+    expect(branchName(data, { ...edge, label: "  " })).toBe("else");
+  });
+  it("restores a mixed foreach only after both location and stage requests end", () => {
+    const owner = source("outer", "iteration");
+    owner.data.collapsed = true;
+    const member = source("child", "agent", "outer");
+    const extra = source("plain", "agent", "outer");
+    const mixed = {
+      nodes: [owner, member, extra],
+      edges: [{ source: "outer", target: "child" }],
+      stageLayout: { stages, byNode: { outer: "b", child: "a" } },
+    };
+    const expanded = { ...mode, expanded: "a" };
+    expect(buildOverview(mixed, mode)!.boxes.map((b) => b.id)).toEqual([
+      "outer",
+    ]);
+    expect(buildOverview(mixed, expanded)!.owners.get("child")!.id).toBe(
+      "child",
+    );
+    extra.selected = true;
+    expect(buildOverview(mixed, mode)!.owners.get("plain")!.id).toBe("plain");
+    expect(buildOverview(mixed, expanded)!.boxes).toHaveLength(3);
+    extra.selected = false;
+    expect(buildOverview(mixed, expanded)!.boxes).toHaveLength(3);
+    expect(buildOverview(mixed, mode)!.boxes).toHaveLength(1);
+    expect(owner.data.collapsed).toBe(true);
+  });
   it("routes shared early exits around intervening cards with separate lanes", () => {
     const ids = ["first", "second", "third", "fourth", "exit", "done"];
     const nodes = ids.map((id, i) =>
