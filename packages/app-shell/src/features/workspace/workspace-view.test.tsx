@@ -1,9 +1,11 @@
+import { managedChatKey } from "../../state/hooks/use-managed-chats";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createChatStore } from "@ora/chat";
 import {
   RemoteContractError,
   type ContractsClient,
+  type ManagedChatInfo,
   type PromptSessionRequest,
   type SwitchSessionAgentRequest,
   type DiscoverAgentResponse,
@@ -46,7 +48,11 @@ import {
 import { usePendingAgentStore } from "../../state/stores/pending-agent-store";
 import { useAgentModelPreferenceStore } from "../../state/stores/agent-model-preference-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
-import { useDraftSessionsStore } from "../../state/stores/draft-sessions-store";
+import {
+  useDraftSessionsStore,
+  persistManagedIntent,
+  SESSION_DRAFTS_STORAGE_KEY,
+} from "../../state/stores/draft-sessions-store";
 import { useComposerInputStore } from "../../state/stores/composer-input-store";
 import { useUiStore } from "../../state/stores/ui-store";
 import { startSessionDraft } from "../../state/session-drafts";
@@ -102,6 +108,7 @@ async function flushComposerEffects(): Promise<void> {
 }
 
 beforeEach(() => {
+  localStorage.removeItem("ora.chat-target.v2");
   useWorkspaceSelectionStore.getState().clearSelection();
   useDraftSessionsStore.getState().clear();
   useComposerInputStore.getState().reset();
@@ -491,7 +498,591 @@ describe("WorkspaceView", () => {
     expect(load).not.toHaveBeenCalled();
   });
 
-  it("keeps the composer disabled when no project is selected", async () => {
+  it("keeps one draft and its input across project selection and removal", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    state.projects = [{ id: "p1", name: "Sample code" }];
+    const client = createTestClient(createFixtureHandlers(state));
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+    );
+    render(
+      <Wrapper>
+        <AppI18nProvider>
+          <PlatformProvider adapter={createStubPlatform()}>
+            <TooltipProvider>
+              <WorkspaceView userName="Eric" />
+            </TooltipProvider>
+          </PlatformProvider>
+        </AppI18nProvider>
+      </Wrapper>,
+    );
+    const input = await screen.findByRole("textbox");
+    await user.type(input, "keep this message");
+    const id = useWorkspaceSelectionStore.getState().selection.draftId;
+    await user.click(
+      screen.getByRole("button", { name: /打开快捷操作|Open quick actions/ }),
+    );
+    await user.click(
+      await screen.findByText(/选择项目或工作树|Choose a project or worktree/),
+    );
+    await user.click(
+      await screen.findByRole("option", { name: /Sample code/ }),
+    );
+    await waitFor(() =>
+      expect(useWorkspaceSelectionStore.getState().selection).toMatchObject({
+        draftId: id,
+        projectId: "p1",
+      }),
+    );
+    expect(composerText(input)).toBe("keep this message");
+    await user.click(
+      screen.getByRole("button", { name: /移除项目|Remove project/ }),
+    );
+    expect(useWorkspaceSelectionStore.getState().selection).toMatchObject({
+      draftId: id,
+      projectId: null,
+    });
+    expect(composerText(input)).toBe("keep this message");
+  });
+
+  it.each([true, false])(
+    "finishes managed start in the background without deleting it or moving focus (auto=%s)",
+    async (automatic) => {
+      const user = userEvent.setup();
+      const state = createFixtureState();
+      const base = createFixtureHandlers(state);
+      const start = createTestClient(base);
+      const chats: ManagedChatInfo[] = [];
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const prompts: string[] = [];
+      const intents: (string | undefined)[] = [];
+      const starts: string[] = [];
+      const grants = vi.fn(async () => ({}));
+      const remove = vi.fn();
+      const client = createTestClient({
+        ...base,
+        listManaged: async () => ({
+          autoAllowSessionIds: [],
+          chats: [...chats],
+          permissions: [],
+        }),
+        setManagedAutoAllow: grants,
+        startManaged: async ({ intentId, agentRef, model }) => {
+          starts.push(intentId);
+          await gate;
+          const response = await start.session.start({
+            workspaceId: "managed",
+            agentRef,
+            model,
+          });
+          chats.push({
+            workspaceId: "managed",
+            intentId,
+            relativePath: "opaque",
+            sessionId: response.session.id,
+            delivery: "created",
+            createdAt: 1,
+            updatedAt: 1,
+            path: "/managed",
+            state: "available",
+            identity: "inode",
+            size: null,
+          });
+          return response;
+        },
+        promptSession: async function* (request) {
+          prompts.push(request.sessionId);
+          intents.push(request.managedIntentId);
+          yield* start.session.prompt(request);
+        },
+        deleteSession: remove,
+      });
+      const Wrapper = createHookWrapper(
+        client,
+        createTestQueryClient(),
+        createChatStore(client.session),
+      );
+      render(
+        <Wrapper>
+          <AppI18nProvider>
+            <PlatformProvider adapter={createStubPlatform()}>
+              <TooltipProvider>
+                <WorkspaceView userName="Eric" />
+              </TooltipProvider>
+            </PlatformProvider>
+          </AppI18nProvider>
+        </Wrapper>,
+      );
+      const input = await screen.findByRole("textbox");
+      if (automatic) {
+        await user.click(
+          screen.getByRole("button", { name: /权限模式|Permission mode/ }),
+        );
+        await user.click(
+          await screen.findByText(
+            /本次会话自动允许|Auto-allow for this version/,
+          ),
+        );
+      }
+      await user.type(input, "background");
+      const id = useWorkspaceSelectionStore.getState().selection.draftId;
+      await user.click(
+        screen.getByRole("button", { name: /发送消息|Send message/ }),
+      );
+      await waitFor(() => expect(starts).toEqual([id]));
+      let second: string;
+      act(() => {
+        second = startSessionDraft({ projectId: null, taskId: null });
+      });
+      await act(async () => release());
+      await waitFor(() => expect(prompts).toEqual(["s1"]));
+      expect(remove).not.toHaveBeenCalled();
+      expect(intents).toEqual([id]);
+      if (automatic)
+        expect(grants).toHaveBeenCalledWith(
+          {
+            expectedAgentRef: AGENT_REF.opencode,
+            expectedIdentity: "inode",
+            enabled: true,
+            sessionId: "s1",
+          },
+          undefined,
+        );
+      else expect(grants).not.toHaveBeenCalled();
+      expect(screen.getByText(/每次询问|Ask every time/)).toBeInTheDocument();
+      expect(useWorkspaceSelectionStore.getState().selection.draftId).toBe(
+        second!,
+      );
+    },
+  );
+
+  it.each(["matching", "mismatch", "restart", "stopped"])(
+    "requires an explicit real model after a managed model mismatch (%s)",
+    async (scenario) => {
+      const user = userEvent.setup();
+      const state = createFixtureState();
+      state.configOptions = [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "B",
+          options: [{ value: "B", name: "Real model B" }],
+        },
+      ];
+      const initial = scenario === "matching" ? "B" : "A";
+      useAgentModelPreferenceStore
+        .getState()
+        .rememberModel(AGENT_REF.opencode, initial);
+      const base = createFixtureHandlers(state);
+      const real = createTestClient(base);
+      const chats: ManagedChatInfo[] = [];
+      const prompts: PromptSessionRequest[] = [];
+      const starts: (string | null)[] = [];
+      const client = createTestClient({
+        ...base,
+        listManaged: async () => ({
+          chats: [...chats],
+          permissions: [],
+          autoAllowSessionIds: [],
+        }),
+        startManaged: async ({ intentId, agentRef, model }) => {
+          starts.push(model);
+          const response = await real.session.start({
+            workspaceId: "mw",
+            agentRef,
+            model: null,
+          });
+          chats.push({
+            workspaceId: "mw",
+            sessionId: response.session.id,
+            intentId,
+            relativePath: "opaque",
+            path: "/mw",
+            state: "available",
+            size: null,
+            identity: "id",
+            delivery: "created",
+            createdAt: 1,
+            updatedAt: 1,
+          });
+          return response;
+        },
+        loadSession: async function* () {
+          if (state.sessions[0]?.status === "stopped") {
+            yield { type: "completed" as const };
+            return;
+          }
+          yield {
+            type: "session_update" as const,
+            update: {
+              sessionUpdate: "config_option_update" as const,
+              configOptions: state.configOptions,
+            },
+          };
+          yield { type: "completed" as const };
+        },
+        promptSession: async function* (request) {
+          prompts.push(request);
+          chats[0] = { ...chats[0]!, delivery: "accepted" };
+          yield* real.session.prompt(request);
+        },
+      });
+      const mount = () => {
+        const Wrapper = createHookWrapper(
+          client,
+          createTestQueryClient(),
+          createChatStore(client.session),
+        );
+        return render(
+          <Wrapper>
+            <AppI18nProvider>
+              <PlatformProvider adapter={createStubPlatform()}>
+                <TooltipProvider>
+                  <WorkspaceView userName="Eric" />
+                </TooltipProvider>
+              </PlatformProvider>
+            </AppI18nProvider>
+          </Wrapper>,
+        );
+      };
+      const view = mount();
+      const send = () =>
+        screen.getByRole("button", { name: /发送消息|Send message/ });
+      await user.type(await screen.findByRole("textbox"), "keep this draft");
+      const id = useWorkspaceSelectionStore.getState().selection.draftId;
+      await user.click(send());
+      await waitFor(() => expect(starts).toEqual([initial]));
+      if (scenario !== "matching") {
+        const verifyGate = async () => {
+          await waitFor(() =>
+            expect(
+              useWorkspaceSelectionStore.getState().selection.sessionId,
+            ).toBe("s1"),
+          );
+          await waitFor(() =>
+            expect(composerText(screen.getByRole("textbox"))).toBe(
+              "keep this draft",
+            ),
+          );
+          await user.click(send());
+          await user.type(screen.getByRole("textbox"), "{Enter}");
+          expect(prompts).toHaveLength(0);
+          expect(starts).toEqual(["A"]);
+          expect(useDraftSessionsStore.getState().drafts[0]?.text).toBe(
+            "keep this draft",
+          );
+        };
+        await verifyGate();
+        if (scenario === "restart" || scenario === "stopped") {
+          view.unmount();
+          if (scenario === "stopped") state.sessions[0]!.status = "stopped";
+          useWorkspaceSelectionStore.getState().clearSelection();
+          usePendingAgentStore.setState({
+            selections: {},
+            models: {},
+            switches: {},
+          });
+          useComposerInputStore.getState().reset();
+          await useDraftSessionsStore.persist.rehydrate();
+          mount();
+          await verifyGate();
+        }
+        await user.click(
+          await screen.findByRole("button", { name: /选择模型|Select model/ }),
+        );
+        await user.click(
+          await screen.findByRole("menuitem", { name: "Real model B" }),
+        );
+        await waitFor(() => expect(send()).toBeEnabled());
+        await user.click(send());
+      }
+      await waitFor(() => expect(prompts).toHaveLength(1));
+      expect(prompts[0]).toMatchObject({
+        sessionId: "s1",
+        managedIntentId: id,
+      });
+      expect(JSON.stringify(prompts[0]?.prompt)).toContain("keep this draft");
+      if (scenario !== "matching") expect(prompts[0]?.model).toBe("B");
+      expect(starts).toEqual([initial]);
+      await waitFor(() =>
+        expect(useDraftSessionsStore.getState().drafts).toHaveLength(0),
+      );
+    },
+  );
+
+  it.each([false, true])(
+    "sends a PDF-only managed intent and requires reattachment after restart (restart=%s)",
+    async (restart) => {
+      const user = userEvent.setup();
+      const draft = startSessionDraft({ projectId: null, taskId: null });
+      const key = `draft:${draft}`;
+      const attach = () => {
+        useDraftSessionsStore
+          .getState()
+          .updateContent(draft, { retainedDocuments: true });
+        const inputs = useComposerInputStore.getState();
+        inputs.setInput(key, {
+          ...(inputs.byKey[key] ?? { text: "", images: [] }),
+          documents: [
+            {
+              id: "file",
+              name: "confidential.pdf",
+              size: 100,
+              extension: "pdf",
+              mode: "text",
+              result: {
+                text: "private PDF data",
+                warnings: [],
+                pdf: {
+                  pages: ["private PDF data"],
+                  start: 1,
+                  end: 1,
+                  total: 1,
+                  selected: 1,
+                },
+              },
+            },
+          ],
+        });
+      };
+      attach();
+      if (restart) {
+        useDraftSessionsStore.getState().beginSend(draft);
+        expect(persistManagedIntent(draft)).toBe(true);
+        useComposerInputStore.getState().clear(key);
+        await useDraftSessionsStore.persist.rehydrate();
+        expect(useDraftSessionsStore.getState().drafts).toMatchObject([
+          { id: draft, retainedDocuments: true, sendInFlight: false },
+        ]);
+      }
+      const handlers = createFixtureHandlers(createFixtureState());
+      const base = createTestClient(handlers);
+      const starts = vi.fn(async ({ agentRef, model }: StartSessionRequest) =>
+        base.session.start({ workspaceId: "mw", agentRef, model }),
+      );
+      const prompts: PromptSessionRequest[] = [];
+      const client = createTestClient({
+        ...handlers,
+        startManaged: ({ agentRef, model }) =>
+          starts({ agentRef, model, workspaceId: "mw" }),
+        promptSession: async function* (request) {
+          prompts.push(request);
+          yield* base.session.prompt(request);
+        },
+      });
+      const Wrapper = createHookWrapper(
+        client,
+        createTestQueryClient(),
+        createChatStore(client.session),
+      );
+      render(
+        <Wrapper>
+          <AppI18nProvider>
+            <PlatformProvider adapter={createStubPlatform()}>
+              <TooltipProvider>
+                <WorkspaceView userName="Eric" />
+              </TooltipProvider>
+            </PlatformProvider>
+          </AppI18nProvider>
+        </Wrapper>,
+      );
+      const input = await screen.findByRole("textbox");
+      const send = () =>
+        screen.getByRole("button", { name: /发送消息|Send message/ });
+      if (restart) {
+        expect(
+          await screen.findByText(/原附件已过期|Attachments expired/),
+        ).toBeInTheDocument();
+        await user.type(input, "follow up{Enter}");
+        expect(send()).toBeDisabled();
+        expect(starts).not.toHaveBeenCalled();
+        act(attach);
+      }
+      await waitFor(() => expect(send()).toBeEnabled());
+      await user.click(send());
+      await waitFor(() => expect(prompts).toHaveLength(1));
+      expect(starts).toHaveBeenCalledOnce();
+      expect(prompts[0]?.managedIntentId).toBe(draft);
+      expect(JSON.stringify(prompts[0])).toContain("private PDF data");
+      const saved = localStorage.getItem(SESSION_DRAFTS_STORAGE_KEY)!;
+      expect(saved).not.toContain("private PDF data");
+      expect(saved).not.toContain("confidential.pdf");
+    },
+  );
+  it.each([
+    ["created", true],
+    ["unknown", true],
+    ["unknown", false],
+    ["acknowledged", true],
+    ["acknowledged", false],
+    ["accepted", true],
+  ] as const)(
+    "restores managed intent after restart with %s delivery (original draft=%s) and never sends automatically",
+    async (delivery, hasDraft) => {
+      const state = createFixtureState();
+      const draft = startSessionDraft({ projectId: null, taskId: null });
+      if (hasDraft)
+        useDraftSessionsStore
+          .getState()
+          .updateContent(draft, { text: "original question" });
+      else useDraftSessionsStore.getState().remove(draft);
+      useWorkspaceSelectionStore.getState().clearSelection();
+      localStorage.setItem(
+        "ora.chat-target.v2",
+        hasDraft && delivery === "acknowledged"
+          ? "draft:" + draft
+          : "session:s1",
+      );
+      const base = createFixtureHandlers(state);
+      await createTestClient(base).session.start({
+        workspaceId: "mw",
+        agentRef: AGENT_REF.opencode,
+        model: null,
+      });
+      const prompts: PromptSessionRequest[] = [];
+      const starts = vi.fn();
+      let currentDelivery: string = delivery;
+      const acknowledge = vi.fn(async () => {
+        currentDelivery = "acknowledged";
+        return {};
+      });
+      let autoAllowSessionIds: string[] = delivery === "accepted" ? ["s1"] : [];
+      const queryClient = createTestQueryClient();
+      const client = createTestClient({
+        ...base,
+        startManaged: starts,
+        acknowledgeManaged: acknowledge,
+        promptSession: async function* (request) {
+          prompts.push(request);
+          yield* createTestClient(base).session.prompt(request);
+        },
+        listManaged: async () => ({
+          autoAllowSessionIds,
+          permissions: [],
+          chats: [
+            {
+              workspaceId: "mw",
+              intentId: draft,
+              sessionId: "s1",
+              relativePath: "opaque",
+              delivery: currentDelivery,
+              createdAt: 1,
+              updatedAt: 1,
+              state: "available",
+              size: null,
+              identity: "id",
+              path: "/mw",
+            },
+          ],
+        }),
+      });
+      const Wrapper = createHookWrapper(
+        client,
+        queryClient,
+        createChatStore(client.session),
+      );
+      render(
+        <Wrapper>
+          <AppI18nProvider>
+            <PlatformProvider adapter={createStubPlatform()}>
+              <TooltipProvider>
+                <WorkspaceView userName="Eric" />
+              </TooltipProvider>
+            </PlatformProvider>
+          </AppI18nProvider>
+        </Wrapper>,
+      );
+      if (delivery === "created") {
+        await waitFor(() =>
+          expect(useWorkspaceSelectionStore.getState().selection.draftId).toBe(
+            draft,
+          ),
+        );
+        await waitFor(() =>
+          expect(composerText(screen.getByRole("textbox"))).toBe(
+            "original question",
+          ),
+        );
+        expect(
+          screen.getByRole("button", { name: /发送消息|Send message/ }),
+        ).toBeEnabled();
+      } else {
+        await waitFor(() =>
+          expect(
+            useWorkspaceSelectionStore.getState().selection.sessionId,
+          ).toBe("s1"),
+        );
+        if (delivery === "unknown" || delivery === "acknowledged") {
+          const user = userEvent.setup();
+          const input = await screen.findByRole("textbox");
+          const confirm = /已核对，继续聊天|I've checked, continue chatting/;
+          expect(composerText(input)).toBe("");
+          if (delivery === "unknown") {
+            expect(
+              await screen.findByText(/结果待核实|Delivery unknown/),
+            ).toBeInTheDocument();
+            await user.type(input, "new question{Enter}");
+            expect(prompts).toHaveLength(0);
+            await user.click(screen.getByRole("button", { name: confirm }));
+            await waitFor(() =>
+              expect(acknowledge).toHaveBeenCalledWith(
+                { intentId: draft, sessionId: "s1" },
+                undefined,
+              ),
+            );
+          } else {
+            expect(acknowledge).not.toHaveBeenCalled();
+            await user.type(input, "new question");
+          }
+          await waitFor(() =>
+            expect(
+              screen.queryByRole("button", { name: confirm }),
+            ).not.toBeInTheDocument(),
+          );
+          if (hasDraft)
+            expect(screen.getByText("original question")).toBeInTheDocument();
+          expect(prompts).toHaveLength(0);
+          await user.click(
+            screen.getByRole("button", { name: /发送消息|Send message/ }),
+          );
+          await waitFor(() => expect(prompts).toHaveLength(1));
+          expect(prompts[0]?.sessionId).toBe("s1");
+          expect(prompts[0]?.managedIntentId).toBeUndefined();
+          expect(JSON.stringify(prompts[0])).toContain("new question");
+          expect(JSON.stringify(prompts[0])).not.toContain("original question");
+          expect(starts).not.toHaveBeenCalled();
+          return;
+        } else {
+          await waitFor(() =>
+            expect(useDraftSessionsStore.getState().drafts).toHaveLength(0),
+          );
+          // Reloading the renderer preserves a grant on the live provider.
+          expect(
+            await screen.findByText(
+              /本次会话自动允许|Auto-allow for this version/,
+            ),
+          ).toBeInTheDocument();
+          // A provider rebuild keeps the session and agent IDs, but drops the grant.
+          autoAllowSessionIds = [];
+          await queryClient.invalidateQueries({ queryKey: managedChatKey });
+          expect(
+            await screen.findByText(/每次询问|Ask every time/),
+          ).toBeInTheDocument();
+        }
+      }
+      expect(starts).not.toHaveBeenCalled();
+      expect(prompts).toHaveLength(0);
+    },
+  );
+  it("opens a writable managed draft without a project", async () => {
     const state = createFixtureState();
     const clientHandlers: TestHandlers = createFixtureHandlers(state);
     const client = createTestClient(clientHandlers);
@@ -514,8 +1105,14 @@ describe("WorkspaceView", () => {
     );
 
     const textbox = await screen.findByRole("textbox");
-    expect(textbox).toHaveAttribute("aria-disabled", "true");
-    expect(textbox).toHaveAttribute("contenteditable", "false");
+    await waitFor(() =>
+      expect(textbox).toHaveAttribute("contenteditable", "true"),
+    );
+    expect(useWorkspaceSelectionStore.getState().selection).toMatchObject({
+      draftId: expect.any(String),
+      projectId: null,
+    });
+    expect(document.querySelector('[data-slot="composer-context"]')).toBeNull();
   });
 
   it("keeps agent selection enabled while an untouched chat cannot send", async () => {

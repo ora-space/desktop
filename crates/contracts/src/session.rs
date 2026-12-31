@@ -1,8 +1,10 @@
+mod managed;
 use crate::session_branch::{SessionForkKind, SessionForkMode, SessionSourceRange};
 use agent_client_protocol_schema::v1::{
     AvailableCommand, ContentBlock, PermissionOption, SessionConfigOption, SessionUpdate,
     StopReason, ToolCallUpdate,
 };
+pub use managed::*;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -336,6 +338,11 @@ pub struct SelectedSkill {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "session.ts")]
 pub struct PromptSessionRequest {
+    /// Present only for the first dispatch of a managed draft. Never treat a delayed
+    /// duplicate as a follow-up, even after the original prompt has finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub managed_intent_id: Option<String>,
     pub session_id: String,
     #[ts(type = "Array<import(\"@agentclientprotocol/sdk\").ContentBlock>")]
     pub prompt: Vec<ContentBlock>,
@@ -765,6 +772,7 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     SetSessionConfigResponse::export(config)?;
     GetSessionOptionsRequest::export(config)?;
     GetSessionOptionsResponse::export(config)?;
+    managed::export(config)?;
     StartSessionRequest::export(config)?;
     StartSessionResponse::export(config)?;
     GetSessionRequest::export(config)?;
@@ -824,6 +832,7 @@ mod tests {
     fn prompt_request_serializes_official_acp_metadata() {
         let metadata = Map::from_iter([("ora.dev/source".to_string(), json!("composer"))]);
         let request = PromptSessionRequest {
+            managed_intent_id: None,
             session_id: "session-1".to_string(),
             prompt: vec![ContentBlock::Text(TextContent::new("hello").meta(metadata))],
             record_prompt: None,

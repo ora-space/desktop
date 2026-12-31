@@ -1,6 +1,33 @@
 // Pure translation data: safe to compose without importing feature implementation.
 export const workspaceTranslations = {
   "zh-CN": {
+    "managed.sentText": "查看原始输入",
+    "managed.retained": "聊天记录已删除，文件已保留。",
+    "managed.saveAs": "另存为…",
+    "managed.chats": "聊天",
+    "managed.less": "收起",
+    "managed.more": "查看全部",
+    "managed.pending": "待确认 ({{count}})",
+    "managed.unknown": "结果待核实，请查看原聊天。不会自动重发。",
+    "managed.acknowledge": "已核对，继续聊天",
+    "managed.missing": "附件未随草稿保存，请移除提示后重新添加。",
+    "managed.remove": "移除",
+    "managed.unavailable": "目标不可用，已暂停发送。",
+    "managed.storage": "聊天文件",
+    "managed.keep": "仅删除聊天记录。独立分支和文件将保留。",
+    "managed.created": "创建",
+    "managed.last": "最后使用",
+    "managed.retry": "重试",
+    "managed.changed": "目录身份已变化。继续使用后该目录将永久排除回收。",
+    "managed.lost": "聊天文件夹已丢失。新文件夹不会恢复原文件。",
+    "managed.confirm": "以下版本和分支将使用此文件夹，原授权将失效。",
+    "managed.recover": "新建空目录",
+    "managed.reuse": "继续使用这个文件夹",
+    "managed.scope":
+      "聊天记录独立，文件共享。独立目录不能限制 Agent 的文件访问。未提交给 Ora 的操作由 Agent 管理。",
+    "managed.model": "所选模型不可用，请重新选择。",
+    "managed.setup": "配置 Agent",
+    "managed.saveFailed": "无法保存发送状态，未发送。",
     "workspace.workflowRenderError.title": "无法显示这个工作流",
     "workspace.workflowRenderError.description":
       "工作流数据可能不完整或存在无效配置。请返回工作区后修正草稿；历史运行数据会保留。你仍可通过侧边栏打开其他会话。",
@@ -195,6 +222,38 @@ export const workspaceTranslations = {
     "update.confirmAction": "立即更新",
   },
   "en-US": {
+    "managed.sentText": "View original input",
+    "managed.retained": "Chat history deleted. Files kept.",
+    "managed.saveAs": "Save as…",
+    "managed.chats": "Chats",
+    "managed.less": "Show less",
+    "managed.more": "View all",
+    "managed.pending": "Pending ({{count}})",
+    "managed.unknown":
+      "Delivery unknown. Check the original chat. Nothing will be resent automatically.",
+    "managed.acknowledge": "I've checked, continue chatting",
+    "managed.missing": "Attachments were not saved. Dismiss and attach again.",
+    "managed.remove": "Remove",
+    "managed.unavailable": "Target unavailable. Sending is paused.",
+    "managed.storage": "Chat files",
+    "managed.keep":
+      "Only the chat history will be deleted. Independent branches and files will be kept.",
+    "managed.created": "Created",
+    "managed.last": "Last used",
+    "managed.retry": "Retry",
+    "managed.changed":
+      "Folder identity changed. Continuing permanently excludes this folder from cleanup.",
+    "managed.lost":
+      "The chat folder is missing. Creating a folder will not restore its files.",
+    "managed.confirm":
+      "These versions and branches will use this folder. Existing permissions will expire.",
+    "managed.recover": "Create empty folder",
+    "managed.reuse": "Continue using this folder",
+    "managed.scope":
+      "Chat histories are separate. Branches share files. This folder does not restrict file access. The agent manages operations it does not submit to Ora.",
+    "managed.model": "The selected model is unavailable. Choose another model.",
+    "managed.setup": "Configure agent",
+    "managed.saveFailed": "Could not save delivery state. Message not sent.",
     "workspace.workflowRenderError.title": "Unable to display this workflow",
     "workspace.workflowRenderError.description":
       "The workflow may contain incomplete or invalid configuration. Return to the workspace and correct its draft; historical run data is preserved. You can still open other sessions from the sidebar.",

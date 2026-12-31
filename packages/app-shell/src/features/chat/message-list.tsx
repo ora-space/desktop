@@ -342,7 +342,9 @@ export function MessageList({
                 onTouchCancel={navigation.endPointerScroll}
                 data-testid="message-list"
                 aria-live="polite"
-                className="scrollbar-hide h-full min-h-0 flex-1 animate-in overflow-y-auto fade-in duration-500"
+                // The stage remounts this list on every session entry. Fading
+                // it in would briefly hide even a fully loaded transcript.
+                className={`scrollbar-hide h-full min-h-0 flex-1 overflow-y-auto ${embedded ? "" : "animate-in fade-in duration-500"}`}
                 onContextMenu={() => {
                   const text = serializeSelectionPlainText();
                   parkedSelectionTextRef.current = text;

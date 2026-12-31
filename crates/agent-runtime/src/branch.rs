@@ -19,7 +19,7 @@ use super::{
     RuntimeError,
 };
 use crate::config_changes::ask_during_setup;
-use crate::host::{SessionSetup, SessionStore};
+use crate::host::{SessionSetup, SessionStore, WorkspaceDirectory};
 use crate::model_config::current_model;
 use crate::session_setup::LiveMcpState;
 use agent_client_protocol_schema::v1::{
@@ -125,6 +125,11 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         let parent_had_mode = parent_mode.is_some();
         let parent_was_live = parent_live_options.is_some();
 
+        let permit = self
+            .inner
+            .directory
+            .reserve_managed(&parent.workspace_id)?
+            .map(std::sync::Arc::from);
         let cwd = self.workspace_cwd(&parent.workspace_id)?;
         let session_mcp = self
             .inner
@@ -148,6 +153,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 &cwd,
                 model_intent.as_deref(),
                 &session_mcp,
+                permit,
             )
             .await?;
         session_mcp.mcp_loaded(&pending.mcp_revision);
@@ -469,6 +475,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         Ok(DiscardUnacceptedBranchResponse { discarded: true })
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn create_branch_provider_session(
         &self,
         child_id: &SessionId,
@@ -477,15 +484,26 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         cwd: &std::path::Path,
         model: Option<&str>,
         session_mcp: &H::Setup,
+        permit: Option<std::sync::Arc<dyn Send + Sync>>,
     ) -> Result<PendingProviderSession<H>, RuntimeError> {
         let mut attempt = 0u64;
         loop {
             match self
-                .create_provider_session(child_id, workspace_id, agent_ref, cwd, model, session_mcp)
+                .create_provider_session(
+                    child_id,
+                    workspace_id,
+                    agent_ref,
+                    cwd,
+                    model,
+                    session_mcp,
+                    permit.clone(),
+                )
                 .await
             {
                 Ok(pending) => return Ok(pending),
-                Err(error) if attempt < 2 && is_transient_branch_start(&error) => {
+                Err(error)
+                    if permit.is_none() && attempt < 2 && is_transient_branch_start(&error) =>
+                {
                     attempt += 1;
                     tokio::time::sleep(Duration::from_millis(50 * attempt)).await;
                 }

@@ -46,6 +46,7 @@ async function renderFileLink(
   raw: string,
   options?: {
     platform?: PlatformAdapter;
+    source?: "inline-code" | "href";
     filesScope?: "pending" | "unavailable";
     openDiff?: (path: string, location?: FileNavigationLocation) => void;
     openWorkspaceFile?: (
@@ -77,7 +78,7 @@ async function renderFileLink(
               onServer: options?.onServer,
             }}
           >
-            <ChatFileLink source="inline-code" raw={raw}>
+            <ChatFileLink source={options?.source ?? "inline-code"} raw={raw}>
               {raw}
             </ChatFileLink>
           </ChatLinkContext.Provider>
@@ -118,6 +119,94 @@ describe("ChatFileLink", () => {
     async (filesScope) => {
       await renderFileLink("src/lib.rs", { filesScope });
       expect(screen.getByText("src/lib.rs").tagName).toBe("CODE");
+      expect(screen.queryByRole("button")).toBeNull();
+    },
+  );
+
+  it.each(["pending", "unavailable"] as const)(
+    "only reveals an absolute citation when Files is %s",
+    async (filesScope) => {
+      const platform = desktopPlatform();
+      const { openWorkspaceFile } = await renderFileLink(
+        "C:/repo/src/lib.rs:4",
+        { platform, filesScope },
+      );
+      const button = screen.getByRole("button");
+      fireEvent.contextMenu(button);
+      const reveal = await screen.findByRole("menuitem", {
+        name: /文件管理器|Explorer/,
+      });
+      expect(screen.getAllByRole("menuitem")).toHaveLength(1);
+      fireEvent.click(reveal);
+      fireEvent.click(button);
+      expect(platform.locationActions.openDocument).toHaveBeenCalledTimes(2);
+      expect(platform.locationActions.openDocument).toHaveBeenCalledWith(
+        "C:/repo/src/lib.rs",
+        "explorer",
+      );
+      expect(platform.locationActions.open).not.toHaveBeenCalled();
+      expect(openWorkspaceFile).not.toHaveBeenCalled();
+    },
+  );
+
+  it("reveals the original absolute Markdown target without probing file contents", async () => {
+    const platform = desktopPlatform();
+    const documentAction = vi.fn();
+    await renderFileLink("file:///C:/repo/src/lib.rs#L4", {
+      source: "href",
+      filesScope: "unavailable",
+      platform: {
+        ...platform,
+        locationActions: { ...platform.locationActions, documentAction },
+      },
+    });
+    fireEvent.contextMenu(screen.getByRole("button"));
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: /文件管理器|Explorer/ }),
+    );
+    expect(platform.locationActions.openDocument).toHaveBeenCalledWith(
+      "C:/repo/src/lib.rs",
+      "explorer",
+    );
+    expect(documentAction).not.toHaveBeenCalled();
+  });
+
+  it("keeps absolute paths inert without reveal support", async () => {
+    const platform = desktopPlatform();
+    await renderFileLink("C:/repo/src/lib.rs", {
+      filesScope: "pending",
+      platform: {
+        ...platform,
+        locationActions: {
+          ...platform.locationActions,
+          canRevealInFileManager: false,
+        },
+      },
+    });
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it.each(["pending", "unavailable"] as const)(
+    "keeps Changes without a dead Files action when Files is %s",
+    async (filesScope) => {
+      const { openDiff, openWorkspaceFile } = await renderFileLink(
+        "src/main.rs:4",
+        { platform: desktopPlatform(), filesScope },
+      );
+      const button = screen.getByRole("button");
+      fireEvent.click(button);
+      expect(openDiff).toHaveBeenCalledWith(
+        "src/main.rs",
+        expect.objectContaining({ line: 4 }),
+      );
+      fireEvent.contextMenu(button);
+      await screen.findByRole("menuitem", { name: /文件管理器|Explorer/ });
+      expect(
+        screen.queryByRole("menuitem", {
+          name: /^(在文件中预览|Preview in Files|在 Ora 中打开|Open in Ora)$/i,
+        }),
+      ).toBeNull();
+      expect(openWorkspaceFile).not.toHaveBeenCalled();
     },
   );
 

@@ -1,3 +1,12 @@
+import { useSessions } from "../../state/hooks/use-sessions";
+import { useManagedChats } from "../../state/hooks/use-managed-chats";
+import { useManagedPermissions } from "../../state/hooks/use-managed-chats";
+import { useContractsClient } from "../../contracts-client-context";
+import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
+import { usePendingAgentStore } from "../../state/stores/pending-agent-store";
+import { conversationKeyFor } from "../../state/stores/conversation-key";
+import { useState } from "react";
+import { toast } from "@ora/ui";
 import { useTranslation } from "react-i18next";
 import {
   Button,
@@ -47,8 +56,10 @@ const POLICY_LABEL_KEYS: Record<ApprovalPolicy, string> = {
  */
 export function PermissionSelector({
   disabled = false,
+  managed,
 }: {
   disabled?: boolean;
+  managed?: boolean;
 }) {
   const { t } = useTranslation();
   const approvalPolicy = useSettingsStore(
@@ -56,6 +67,7 @@ export function PermissionSelector({
   );
   const updateSettings = useSettingsStore((state) => state.updateSettings);
 
+  if (managed) return <ManagedPermissionSelector disabled={disabled} />;
   const ActiveIcon = POLICY_ICONS[approvalPolicy];
   return (
     <DropdownMenu>
@@ -101,6 +113,84 @@ export function PermissionSelector({
             </DropdownMenuItem>
           );
         })}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function ManagedPermissionSelector({ disabled }: { disabled: boolean }) {
+  const { t } = useTranslation();
+  const client = useContractsClient();
+  const [busy, setBusy] = useState(false);
+  const selection = useWorkspaceSelectionStore((s) => s.selection);
+  const key = conversationKeyFor(selection);
+  const session = useSessions().data?.find((s) => s.id === selection.sessionId);
+  const managed = useManagedChats();
+  const info = managed.data?.chats.find(
+    (c) => c.workspaceId === session?.workspaceId,
+  );
+  const pending = usePendingAgentStore(
+    (s) => selection.sessionId && s.switches[selection.sessionId],
+  );
+  const draftEnabled = useManagedPermissions((s) => s.enabled.has(key));
+  // A provider can be rebuilt under the same Ora session and agent IDs.
+  // Only the runtime knows whether the current binding still has a grant.
+  const enabled =
+    !pending &&
+    (selection.sessionId
+      ? managed.data?.autoAllowSessionIds.includes(selection.sessionId) === true
+      : draftEnabled);
+  const choose = async (value: boolean) => {
+    setBusy(true);
+    try {
+      if (selection.sessionId) {
+        if (!session || !info?.identity) throw new Error();
+        await client.session.setManagedAutoAllow({
+          expectedAgentRef: session.agentRef,
+          expectedIdentity: info.identity,
+          sessionId: selection.sessionId,
+          enabled: value,
+        });
+        await managed.refetch();
+      } else {
+        useManagedPermissions.getState().set(key, value);
+      }
+    } catch {
+      toast.error(t("errors.permission_request_not_pending"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 min-w-0 gap-1 text-xs text-muted-foreground"
+            disabled={disabled || busy || !!pending}
+            aria-label={t("chat.permission.label")}
+          />
+        }
+      >
+        <IconShieldLock className="size-3.5" />
+        <span className="truncate">
+          {t(enabled ? "chat.managed.auto" : "chat.permission.always")}
+        </span>
+        <IconChevronDown className="size-3" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" side="top">
+        {[false, true].map((value) => (
+          <DropdownMenuItem
+            key={String(value)}
+            onClick={() => void choose(value)}
+          >
+            {t(value ? "chat.managed.auto" : "chat.permission.always")}
+            {value === enabled && <IconCheck className="ml-auto size-4" />}
+          </DropdownMenuItem>
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
   );

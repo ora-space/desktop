@@ -1,3 +1,6 @@
+mod managed;
+pub use managed::ManagedChat;
+
 use ora_application::WorkspaceRepository;
 use ora_domain::{
     AuditFields, ProjectId, RemoteConnectionId, RemotePath, Workspace, WorkspaceId, WorkspaceKind,

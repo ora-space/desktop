@@ -17,7 +17,20 @@ pub(crate) struct PluginAcpTransport {
     budget: crate::ingress::Budget,
 }
 
+/// Evidence of rejection *before* the plugin writer accepted an ACP frame.
+/// Never infer non-delivery from an arbitrary I/O failure or lost response.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct NotQueued(String);
+
 impl PluginAcpTransport {
+    pub(crate) fn not_queued(error: &AcpError) -> bool {
+        let AcpError::Io(io) = error else {
+            return false;
+        };
+        matches!(io.get_ref(), Some(cause) if cause.is::<NotQueued>())
+    }
+
     pub(crate) fn new(runtime: PluginRuntime, budget: crate::ingress::Budget) -> Self {
         Self { runtime, budget }
     }
@@ -28,7 +41,8 @@ impl AcpTransport for PluginAcpTransport {
         self.runtime
             .notify(AGENT_ACP_METHOD, message)
             .await
-            .map_err(|error| AcpError::Io(io::Error::other(error.to_string())))
+            // notify fails only at readiness or when the channel returns an unqueued frame.
+            .map_err(|error| AcpError::Io(io::Error::other(NotQueued(error.to_string()))))
     }
 
     /// Bind the reader to the peer's existing correlation window.
@@ -43,7 +57,10 @@ impl AcpTransport for PluginAcpTransport {
         method: &str,
         session: Option<&str>,
     ) -> Result<Option<ora_acp::FrameCredit>, AcpError> {
-        self.budget.reserve(id, method, session).map(Some)
+        self.budget
+            .reserve(id, method, session)
+            .map(Some)
+            .map_err(|error| AcpError::Io(io::Error::other(NotQueued(error.to_string()))))
     }
 
     async fn send_settlement(&self, message: Value) -> Result<(), AcpError> {

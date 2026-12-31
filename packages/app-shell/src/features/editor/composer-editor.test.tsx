@@ -1,4 +1,4 @@
-import { createRef, type ReactElement } from "react";
+import { createRef, StrictMode, type ReactElement } from "react";
 import {
   act,
   fireEvent,
@@ -593,6 +593,29 @@ describe("ComposerEditor", () => {
 
     expect(textbox.querySelector("script")).toBeNull();
     expect(textbox.textContent).toContain("<script>alert(1)</script>");
+  });
+
+  it("ignores late creation of a discarded editor after draft hydration", async () => {
+    const editorRef = createRef<ComposerEditorHandle>();
+    const onQueryChange = vi.fn();
+    renderWithI18n(
+      <StrictMode>
+        <ComposerEditor
+          ref={editorRef}
+          ariaLabel="Message"
+          onSubmit={vi.fn()}
+          onQueryChange={onQueryChange}
+        />
+      </StrictMode>,
+    );
+    act(() => editorRef.current?.replaceText("restored draft"));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(editorRef.current?.getText()).toBe("restored draft");
+    expect(onQueryChange).not.toHaveBeenCalledWith(
+      expect.objectContaining({ isBlank: true }),
+    );
   });
 
   it("replaceText parses composer markdown the same way as initialText", () => {

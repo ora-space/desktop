@@ -1,7 +1,12 @@
+import { usePlatform } from "../../platform";
+import { useManagedPermissions } from "../../state/hooks/use-managed-chats";
+import { useManagedChats } from "../../state/hooks/use-managed-chats";
+import { useSessions } from "../../state/hooks/use-sessions";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { RemoteContractError, type ProjectBranch } from "@ora/contracts";
 import {
+  toast,
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
@@ -116,6 +121,17 @@ function DeleteEntityDialog({
   const [needsConfirmation, setNeedsConfirmation] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const managed = useManagedChats();
+  const { locationActions } = usePlatform();
+  const sessions = useSessions();
+  const info =
+    target?.kind === "session"
+      ? managed.data?.chats.find(
+          (c) =>
+            c.workspaceId ===
+            sessions.data?.find((s) => s.id === target.id)?.workspaceId,
+        )
+      : undefined;
   const deleteProject = useDeleteProject();
   const deleteTask = useDeleteTask();
   const deleteSession = useDeleteSession();
@@ -161,11 +177,36 @@ function DeleteEntityDialog({
         }
         await deleteTask.mutateAsync({ taskId: target.id });
       }
-      if (target.kind === "session")
+      if (target.kind === "session") {
         await deleteSession.mutateAsync({
           sessionId: target.id,
           expectedVersions: target.versions,
         });
+        if (info) {
+          for (const [id] of target.versions ?? [])
+            useManagedPermissions.getState().set(id, false);
+          void managed.refetch();
+          toast.success(t("managed.retained"), {
+            action:
+              info.state === "available" && info.path
+                ? {
+                    label: t("surface.openDirectory"),
+                    onClick: async () => {
+                      try {
+                        const path = await locationActions.resolveWorkspaceCwd(
+                          info.workspaceId,
+                        );
+                        if (!path || path !== info.path) throw new Error();
+                        await locationActions.open("explorer", path);
+                      } catch {
+                        toast.error(t("managed.unavailable"));
+                      }
+                    },
+                  }
+                : undefined,
+          });
+        }
+      }
       if (target.kind === "workflowRun") {
         await deleteWorkflowRun.mutateAsync({
           runId: target.id,
@@ -214,6 +255,12 @@ function DeleteEntityDialog({
                 : target.kind === "project" && remote !== null
                   ? t("delete.remoteProjectDescription", { path: remote.path })
                   : t(`delete.${target.kind}Description`)}
+            {info && (
+              <>
+                {" "}
+                {t("managed.keep")} {info.path ?? info.relativePath}
+              </>
+            )}
           </AlertDialogDescription>
           {deleteError && (
             <p

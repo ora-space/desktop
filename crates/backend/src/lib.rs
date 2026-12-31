@@ -6,6 +6,7 @@ mod clock;
 mod error;
 mod git_cleanup;
 mod identity;
+mod managed_chat;
 mod marketplace_sources;
 mod native_session;
 mod plugin;

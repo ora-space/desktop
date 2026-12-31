@@ -223,12 +223,19 @@ commands leaves one warning in Desktop's log.
 
 ### Permissions
 
-Ora currently has no user-configurable approval policy. An active actor answers every permission
-request immediately through the same path a user's choice would take, preferring `AllowOnce` and
-falling back to `AllowAlways` only when no one-time option is offered. A remembered choice is
-persisted by the agent itself: Claude writes it into the project's `.claude/settings.local.json`,
-which on Node is the user's checkout and would ship with the Revision, and on Desktop would record
-an approval the user never made. A request that offers no allow option cancels the turn. A request that arrives while no prompt is active is answered as cancelled.
+Desktop managed chats ask on every request by default. The user can deny or choose an
+agent-provided `AllowOnce`. Even when the user enables automatic approval for this version,
+Ora selects only `AllowOnce`. If the agent offers only permanent approval, the user can
+only deny. The grant lives on the current runtime binding. Rebuilding the binding, switching
+agents, starting another version or restarting Desktop requires a fresh opt-in.
+
+Time spent waiting for the user does not count toward silence timeouts. An ordinary permission
+response restores the full silence window. A subagent permission does not reset the parent
+timer. The parent retains at least the time remaining when the wait began.
+
+For other sessions an active actor prefers `AllowOnce` and falls back to `AllowAlways` only
+when no one-time option is offered. A request without an allow option cancels that turn.
+Requests outside an active prompt are cancelled in all sessions.
 
 ### First title
 

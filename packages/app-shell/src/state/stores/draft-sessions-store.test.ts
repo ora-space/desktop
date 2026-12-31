@@ -49,6 +49,40 @@ describe("draftPlacementsEqual", () => {
 });
 
 describe("useDraftSessionsStore", () => {
+  it("restores a managed image-only draft as a missing attachment, never its bytes", async () => {
+    const drafts = useDraftSessionsStore.getState();
+    const id = drafts.ensureEmptyDraft({ projectId: null, taskId: null });
+    drafts.updateContent(id, {
+      images: [
+        {
+          id: "image",
+          name: "private.png",
+          size: 7,
+          content: {
+            mimeType: "image/png",
+            data: "secret-bytes",
+          },
+        },
+      ],
+    });
+    drafts.beginSend(id);
+    drafts.retarget(id, { projectId: "project", taskId: null });
+    flushDebouncedPersistStorage();
+    const disk = window.localStorage.getItem(SESSION_DRAFTS_STORAGE_KEY)!;
+    expect(disk).not.toContain("secret-bytes");
+    expect(disk).not.toContain("private.png");
+    await useDraftSessionsStore.persist.rehydrate();
+    expect(useDraftSessionsStore.getState().drafts).toEqual([
+      expect.objectContaining({
+        id,
+        projectId: null,
+        images: [],
+        retainedAttachments: true,
+        sendInFlight: false,
+      }),
+    ]);
+  });
+
   it("reuses one empty draft per scope and leaves a typed draft in place", () => {
     const first = useDraftSessionsStore
       .getState()
