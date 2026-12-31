@@ -1,11 +1,35 @@
-import { useEffect, useMemo, useState } from "react";
-import type { ChatTurn } from "@ora/chat";
+import { useEffect, useMemo, useReducer, useState } from "react";
+import type { ChatToolCall, ChatTurn } from "@ora/chat";
 import {
   collectCumulativeArtifactIndices,
   pendingToolOutputs,
+  rememberToolArtifacts,
+  needsToolArtifacts,
   toolArtifacts,
+  type SessionArtifactIndex,
   type TurnArtifactCacheEntry,
 } from "./artifact-index";
+
+import type { ToolOutputArtifacts } from "./tool-output-paths";
+
+// A frame budget cannot preempt one long parse. Measure common ACP text
+// fields without serializing the entire tool on the render thread.
+function isLarge(tool: ChatToolCall) {
+  let size = 0;
+  for (const part of tool.content) {
+    if (part.type === "content" && part.content.type === "text")
+      size += part.content.text.length;
+  }
+  const raw = tool.rawOutput;
+  const output =
+    raw && typeof raw === "object" && "output" in raw ? raw.output : raw;
+  if (typeof output === "string") size += output.length;
+  return size >= 32 * 1024;
+}
+
+// Single-turn workflow cards have no prior turns to invalidate their index.
+// Keep only the final index, never a cumulative chain or a session identifier.
+const singleTurnIndices = new WeakMap<ChatTurn, SessionArtifactIndex[]>();
 
 /** Keep bulk transcript parsing out of the first paint. Publish complete
  * indices only, so paths never inherit a partial or previous session's verdict. */
@@ -16,15 +40,55 @@ export function useArtifactIndices(
 ) {
   const [cache] = useState(() => new Map<string, TurnArtifactCacheEntry>());
   const [finished, setFinished] = useState<symbol>();
+  const [, refresh] = useReducer((value: number) => value + 1, 0);
   const batch = useMemo(() => {
     if (!enabled || !embedded) return null;
     const tools = pendingToolOutputs(turns);
     // Keep small incremental updates synchronous to avoid flickering links.
-    return tools.length >= 8 ? { tools, token: Symbol() } : null;
+    const large = tools.filter(isLarge);
+    return tools.length >= 8 || large.length
+      ? { tools, large, token: Symbol() }
+      : null;
   }, [turns, enabled, embedded]);
 
+  // Keep processing the same immutable tool when only streaming text changes.
+  const large = batch?.large.find(needsToolArtifacts);
   useEffect(() => {
-    if (!batch) return;
+    if (!large) return;
+    const tool = large;
+    let worker: Worker | undefined;
+    let cancelled = false;
+    function finish(result?: ToolOutputArtifacts) {
+      if (cancelled) return;
+      cancelled = true;
+      worker?.terminate();
+      if (result) rememberToolArtifacts(tool, result);
+      else toolArtifacts(tool);
+      refresh();
+    }
+    try {
+      worker = new Worker(new URL("./tool-output.worker.ts", import.meta.url), {
+        type: "module",
+      });
+      worker.onmessage = (event: MessageEvent<ToolOutputArtifacts>) =>
+        finish(event.data);
+      worker.onerror = (event) => {
+        event.preventDefault();
+        finish();
+      };
+      worker.onmessageerror = () => finish();
+      worker.postMessage(tool);
+    } catch {
+      finish();
+    }
+    return () => {
+      cancelled = true;
+      worker?.terminate();
+    };
+  }, [large]);
+
+  useEffect(() => {
+    if (!batch || large) return;
     const { tools, token } = batch;
     let cursor = 0;
     function parseSlice() {
@@ -37,11 +101,19 @@ export function useArtifactIndices(
     }
     let frame = requestAnimationFrame(parseSlice);
     return () => cancelAnimationFrame(frame);
-  }, [batch]);
+  }, [batch, large]);
 
   const ready = enabled && (!batch || batch.token === finished);
-  return useMemo(
-    () => (ready ? collectCumulativeArtifactIndices(turns, cache) : undefined),
-    [ready, turns, cache],
-  );
+  return useMemo(() => {
+    if (!ready) return undefined;
+    const only =
+      embedded && turns.length === 1 && turns[0]?.status === "completed"
+        ? turns[0]
+        : undefined;
+    const existing = only && singleTurnIndices.get(only);
+    if (existing) return existing;
+    const indices = collectCumulativeArtifactIndices(turns, cache);
+    if (only) singleTurnIndices.set(only, indices);
+    return indices;
+  }, [ready, turns, cache, embedded]);
 }

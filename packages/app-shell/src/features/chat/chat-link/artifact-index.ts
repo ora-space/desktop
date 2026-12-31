@@ -132,6 +132,14 @@ const outputs = new WeakMap<
   ReturnType<typeof collectToolOutputArtifacts>
 >();
 
+/** Publish only a completed parse for the immutable tool that produced it. */
+export function rememberToolArtifacts(
+  tool: ChatToolCall,
+  result: ReturnType<typeof collectToolOutputArtifacts>,
+) {
+  outputs.set(tool, result);
+}
+
 export function toolArtifacts(tool: ChatToolCall) {
   let result = outputs.get(tool);
   if (!result) {
@@ -139,6 +147,10 @@ export function toolArtifacts(tool: ChatToolCall) {
     outputs.set(tool, result);
   }
   return result;
+}
+
+export function needsToolArtifacts(tool: ChatToolCall) {
+  return !outputs.has(tool);
 }
 
 export function pendingToolOutputs(turns: ChatTurn[]): ChatToolCall[] {

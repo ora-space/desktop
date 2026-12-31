@@ -39,6 +39,7 @@ function history(path: string): ChatTurn[] {
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -76,4 +77,67 @@ it("skips unbound workspaces and keeps ordinary chat links synchronous", () => {
   expect(result.current).toBeUndefined();
   rerender(true);
   expect(result.current?.[0].referenced).toEqual(["src/c.ts"]);
+});
+
+class OutputWorker {
+  static started: OutputWorker[] = [];
+  postMessage = vi.fn();
+  terminate = vi.fn();
+  onmessage?: (event: {
+    data: { files: string[]; directories: string[]; unknown: string[] };
+  }) => void;
+  constructor() {
+    OutputWorker.started.push(this);
+  }
+  complete(path: string) {
+    this.onmessage?.({ data: { files: [path], directories: [], unknown: [] } });
+  }
+}
+
+function largeHistory() {
+  const turns = history("src/large.ts");
+  const tool = turns[0]!.items[0]!;
+  if (tool.kind !== "toolCall") throw Error("expected tool");
+  turns[0]!.items = [{ ...tool, rawOutput: { output: "x".repeat(65536) } }];
+  return turns;
+}
+
+it("offloads a single large output and drops a late result after switching sessions", () => {
+  vi.useFakeTimers();
+  OutputWorker.started = [];
+  vi.stubGlobal("Worker", OutputWorker);
+  const first = largeHistory();
+  const second = largeHistory();
+  const { result, rerender, unmount } = renderHook(
+    (turns: ChatTurn[]) => useArtifactIndices(turns, true, true),
+    { initialProps: first },
+  );
+  const old = OutputWorker.started[0]!;
+  expect(old.postMessage).toHaveBeenCalledWith(first[0]!.items[0]);
+  expect(result.current).toBeUndefined();
+  rerender([...first]);
+  expect(OutputWorker.started).toHaveLength(1);
+  rerender(second);
+  expect(old.terminate).toHaveBeenCalled();
+  act(() => old.complete("src/stale.ts"));
+  expect(result.current).toBeUndefined();
+  const current = OutputWorker.started[1]!;
+  act(() => current.complete("src/new.ts"));
+  act(() => vi.runAllTimers());
+  expect(current.terminate).toHaveBeenCalled();
+  expect(result.current?.[0].referenced).toEqual(["src/new.ts"]);
+  const index = result.current;
+  unmount();
+  const reopened = renderHook(() => useArtifactIndices(second, true, true));
+  expect(reopened.result.current).toBe(index);
+  expect(OutputWorker.started).toHaveLength(2);
+});
+
+it("preserves file links if the webview cannot create workers", () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("Worker", undefined);
+  const turns = largeHistory();
+  const { result } = renderHook(() => useArtifactIndices(turns, true, true));
+  act(() => vi.runAllTimers());
+  expect(result.current?.[0].referenced).toContain("src/large.ts");
 });
