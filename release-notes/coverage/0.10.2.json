@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "version": "0.10.2",
-  "through": "95731f5abfdb5f12ae17689ce97c7619e5fd5c9b",
+  "through": "a0eef81b56400eab0335d02b4578a22c733aede4",
   "commits": [
     {
       "commit": "f6478c69d510a1b419f3e43ffcc44ac8f9bc1744",
@@ -388,6 +388,11 @@
       "entries": [
         19
       ]
+    },
+    {
+      "commit": "a0eef81b56400eab0335d02b4578a22c733aede4",
+      "pr": 1278,
+      "omit": "仅调整网页链接菜单测试，等待菜单卸载，不改变用户操作或产品行为。"
     }
   ]
 }
