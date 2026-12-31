@@ -87,7 +87,7 @@ import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selecti
 import {
   DraftSendAbandonedError,
   failedSendSession,
-  refusedFirstSendScope,
+  firstSendRecoveryScope,
 } from "../../state/session-drafts";
 import {
   PLUGIN_CATALOG,
@@ -798,7 +798,7 @@ export function Composer({
         );
         const failedKey = failedSendSession(error) ?? sendConversationKey;
         const existing = useComposerInputStore.getState().byKey[failedKey];
-        const scope = refusedFirstSendScope(error);
+        const scope = firstSendRecoveryScope(error);
         const recoveryId =
           error instanceof DraftSendAbandonedError
             ? error.recoveredDraftId
@@ -845,7 +845,7 @@ export function Composer({
         }
         const selection = useWorkspaceSelectionStore.getState().selection;
         let superseded = submitGeneration !== submitGenerationRef.current;
-        // A refusal is a promise that nothing was sent, so it must not cost the user the message
+        // Preserve unacknowledged input without sending it again, including
         // when they have moved on: park it where they will find it. What they typed there since,
         // whether they left or not, is newer and wins.
         if (scope || isSelectedSkillRefusal(error)) {

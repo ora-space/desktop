@@ -723,7 +723,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       noteFailedSendSession(
         error,
         sessionId,
-        refused ? { projectId, taskId } : undefined,
+        accepted ? undefined : { projectId, taskId },
       );
       // `start` already persisted the session before this block began, so a
       // failure in the local setup under it cannot be answered by restoring the

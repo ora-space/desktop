@@ -13,6 +13,8 @@ export function isPromptRefusal(error: unknown, accepted: boolean): boolean {
       error.code === "agent_start_failed" ||
       error.code === "session_busy" ||
       error.code === "workspace_busy" ||
+      error.code === "prompt_too_large" ||
+      error.code === "prompt_empty" ||
       error.code === "selected_skill_unavailable")
   );
 }

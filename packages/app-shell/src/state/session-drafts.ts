@@ -28,19 +28,19 @@ export class DraftSendAbandonedError extends Error {
  */
 const sessionCreatedByFailedSend = new WeakMap<
   object,
-  { sessionId: string; refusedScope?: DraftScope }
+  { sessionId: string; recoveryScope?: DraftScope }
 >();
 
 /** Records which session the first send that failed with `error` had created. */
 export function noteFailedSendSession(
   error: unknown,
   sessionId: string,
-  refusedScope?: DraftScope,
+  recoveryScope?: DraftScope,
 ): void {
   if (typeof error === "object" && error !== null) {
     sessionCreatedByFailedSend.set(error, {
       sessionId,
-      ...(refusedScope ? { refusedScope } : {}),
+      ...(recoveryScope ? { recoveryScope } : {}),
     });
   }
 }
@@ -52,10 +52,10 @@ export function failedSendSession(error: unknown): string | undefined {
     : undefined;
 }
 
-/** Only a confirmed refusal before prompt acceptance permits a separate retry draft. */
-export function refusedFirstSendScope(error: unknown): DraftScope | undefined {
+/** A pre-acceptance failure may preserve a draft without proving non-delivery. */
+export function firstSendRecoveryScope(error: unknown): DraftScope | undefined {
   return typeof error === "object" && error !== null
-    ? sessionCreatedByFailedSend.get(error)?.refusedScope
+    ? sessionCreatedByFailedSend.get(error)?.recoveryScope
     : undefined;
 }
 
