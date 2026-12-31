@@ -1,5 +1,6 @@
 mod catalog;
 mod legacy_loop;
+mod legacy_tasks;
 mod origin;
 mod record;
 mod runner;

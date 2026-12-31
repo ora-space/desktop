@@ -27,7 +27,7 @@ where
     T: TimestampSource,
 {
     crate::location::register_debug_hash(connection)?;
-    ensure_migrations_table(connection)?;
+    ensure_migrations_table(connection, catalog, timestamp_source)?;
 
     super::legacy_loop::adopt_legacy_loop(connection, catalog, timestamp_source)?;
 
@@ -80,7 +80,7 @@ pub fn reconcile_database<T>(
 where
     T: TimestampSource,
 {
-    ensure_migrations_table(connection)?;
+    ensure_migrations_table(connection, catalog, timestamp_source)?;
 
     super::legacy_loop::adopt_legacy_loop(connection, catalog, timestamp_source)?;
 
@@ -255,7 +255,11 @@ where
 }
 
 /// Ensures the bookkeeping table exists before reconciliation starts reading or mutating migration state.
-fn ensure_migrations_table(connection: &mut Connection) -> Result<(), DatabaseError> {
+fn ensure_migrations_table(
+    connection: &mut Connection,
+    catalog: &MigrationCatalog,
+    clock: &impl TimestampSource,
+) -> Result<(), DatabaseError> {
     // Provenance and migration history must become durable together, before any schema step.
     // A failed migration or distribution hook can then resume first-install work on restart.
     let transaction =
@@ -264,6 +268,9 @@ fn ensure_migrations_table(connection: &mut Connection) -> Result<(), DatabaseEr
         "SELECT NOT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%')",
         [], |row| row.get(0),
     )?;
+    if !fresh {
+        super::legacy_tasks::adopt(&transaction, catalog, clock, CREATE_MIGRATIONS_TABLE_SQL)?;
+    }
     transaction.execute_batch(CREATE_MIGRATIONS_TABLE_SQL)?;
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS bootstrap_state (key TEXT PRIMARY KEY NOT NULL);",
