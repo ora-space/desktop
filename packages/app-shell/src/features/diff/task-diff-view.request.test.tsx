@@ -59,11 +59,19 @@ function renderRequestedDiff(fileRequest?: {
   line?: number;
   beforeDiff?: () => void;
   hasBaseline?: boolean;
+  stageWorkspaceChanges?: TestHandlers["stageWorkspaceChanges"];
+  unstageWorkspaceChanges?: TestHandlers["unstageWorkspaceChanges"];
   getWorkspaceStatus?: TestHandlers["getWorkspaceStatus"];
   getWorkspaceDiff?: TestHandlers["getWorkspaceDiff"];
   onFileNotFound?: (path: string) => void;
 }) {
   const clientHandlers: TestHandlers = {
+    ...(fileRequest?.stageWorkspaceChanges && {
+      stageWorkspaceChanges: fileRequest.stageWorkspaceChanges,
+    }),
+    ...(fileRequest?.unstageWorkspaceChanges && {
+      unstageWorkspaceChanges: fileRequest.unstageWorkspaceChanges,
+    }),
     getWorkspaceStatus:
       fileRequest?.getWorkspaceStatus ?? (async () => ({ entries: [] })),
   };
@@ -389,6 +397,64 @@ describe("TaskDiffView file requests", () => {
     });
     expect(screen.queryByRole("alert")).toBeNull();
   });
+
+  it.each([true, false])(
+    "waits for a pending index write before following a chat link (stage=%s)",
+    async (stage) => {
+      let indexed = !stage;
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const missing = vi.fn();
+      const request = renderRequestedDiff({
+        hasBaseline: false,
+        onFileNotFound: missing,
+        stageWorkspaceChanges: async () => {
+          await pending;
+          indexed = true;
+          return { stagedPaths: [REQUESTED_FILE] };
+        },
+        unstageWorkspaceChanges: async () => {
+          await pending;
+          indexed = false;
+          return { unstagedPaths: [REQUESTED_FILE] };
+        },
+        getWorkspaceStatus: async () => ({
+          entries: [
+            { path: REQUESTED_FILE, isStaged: indexed, isUntracked: false },
+          ],
+        }),
+        getWorkspaceDiff: async ({ scope }) => ({
+          ...requestedFilePreview,
+          kind: "patch",
+          contextLimited: false,
+          patch:
+            (scope === "staged") === indexed
+              ? addedFilePatch(REQUESTED_FILE, indexed ? "indexed" : "working")
+              : addedFilePatch(FIRST_FILE, "unrelated"),
+        }),
+      });
+      await screen.findByText(stage ? "working" : "indexed");
+      await userEvent
+        .setup()
+        .click(
+          await screen.findByRole("button", {
+            name: stage ? "暂存 demo-spec.md" : "取消暂存 demo-spec.md",
+          }),
+        );
+      request({ requestId: 2, path: REQUESTED_FILE });
+      await act(async () => {
+        finish();
+      });
+      await screen.findByText(
+        stage ? "indexed" : "working",
+        {},
+        { timeout: 1800 },
+      );
+      expect(missing).not.toHaveBeenCalled();
+    },
+  );
 
   it("locates a staged main-workspace edit and returns to unstaged for a different link", async () => {
     const missing = vi.fn();

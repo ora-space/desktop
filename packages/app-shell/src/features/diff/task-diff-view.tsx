@@ -8,7 +8,11 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useIsMutating,
+  useMutation,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { type FileData } from "react-diff-view";
 import "react-diff-view/style/index.css";
 import "./task-diff-view.css";
@@ -215,7 +219,12 @@ export function TaskDiffView({
   // the link pending until retry instead of matching a same-named root file.
   const awaitingPrefix =
     gitReadsEnabled && !hasBaseline && statusQuery.data === undefined;
+  // Index writes include the subsequent status and patch refresh. A fresh
+  // jump must not consume the old patch, even across a wide-panel remount.
+  const indexKey = ["workspace-index", workspaceId] as const;
+  const indexPending = useIsMutating({ mutationKey: indexKey }) > 0;
   const fileRequest = useMemo(() => {
+    if (indexPending && !navigationRequest?.restore) return undefined;
     if (
       !navigationRequest?.workspaceRelative ||
       isAbsoluteWorkspacePath(navigationRequest.path)
@@ -227,7 +236,7 @@ export function TaskDiffView({
       .replaceAll("\\", "/")
       .replace(/^\.\//, "");
     return { ...navigationRequest, path: prefix + "/" + relative };
-  }, [navigationRequest, prefix, awaitingPrefix]);
+  }, [navigationRequest, prefix, awaitingPrefix, indexPending]);
   const onFileNotFound = useMemo(() => {
     if (!prefix || !openWorkspaceFile) return openWorkspaceFile;
     const base = prefix + "/";
@@ -701,6 +710,7 @@ export function TaskDiffView({
   }, [filePaths, isFocusMode, notifyPreviewPath]);
 
   const commitChanges = useMutation({
+    mutationKey: indexKey,
     mutationFn: async (message: string) => {
       const response = await client.workspace.commitChanges({
         workspaceId,
@@ -741,24 +751,28 @@ export function TaskDiffView({
   // Keep refresh inside each operation so a workspace switch cannot retarget an
   // in-flight write's cache refresh through updated mutation observer callbacks.
   const stageOne = useMutation({
+    mutationKey: indexKey,
     mutationFn: async (path: string) => {
       await client.workspace.stageChanges({ workspaceId, paths: [path] });
       await refreshWorkspaceReview(queryClient, workspaceId);
     },
   });
   const unstageOne = useMutation({
+    mutationKey: indexKey,
     mutationFn: async (path: string) => {
       await client.workspace.unstageChanges({ workspaceId, paths: [path] });
       await refreshWorkspaceReview(queryClient, workspaceId);
     },
   });
   const stageAll = useMutation({
+    mutationKey: indexKey,
     mutationFn: async () => {
       await client.workspace.stageChanges({ workspaceId, paths: [] });
       await refreshWorkspaceReview(queryClient, workspaceId);
     },
   });
   const unstageAll = useMutation({
+    mutationKey: indexKey,
     mutationFn: async () => {
       await client.workspace.unstageChanges({
         workspaceId,
