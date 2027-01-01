@@ -223,6 +223,21 @@ export function TaskDiffView({
   // jump must not consume the old patch, even across a wide-panel remount.
   const indexKey = ["workspace-index", workspaceId] as const;
   const indexPending = useIsMutating({ mutationKey: indexKey }) > 0;
+  // A successful write can leave stale data if the following read fails.
+  // Only jumps queued during that write require a fresh match on retry.
+  const [queuedJump, setQueuedJump] = useState<number>();
+  if (
+    indexPending &&
+    navigationRequest &&
+    !navigationRequest.restore &&
+    queuedJump !== navigationRequest.requestId
+  ) {
+    setQueuedJump(navigationRequest.requestId);
+  }
+  const requireFreshMatch =
+    queuedJump !== undefined &&
+    queuedJump === navigationRequest?.requestId &&
+    !navigationRequest.restore;
   const fileRequest = useMemo(() => {
     if (indexPending && !navigationRequest?.restore) return undefined;
     if (
@@ -465,7 +480,7 @@ export function TaskDiffView({
     !diffPending &&
     !fileMode &&
     !parseDeferred &&
-    (requestedFilePath !== undefined ||
+    ((!requireFreshMatch && requestedFilePath !== undefined) ||
       (diffQuery.error === null && !diffQuery.isFetching) ||
       gitAvailability === "notRepository" ||
       gitAvailability === "onServer");
@@ -1035,6 +1050,7 @@ export function TaskDiffView({
             viewType={viewType}
             fileRequest={fileRequest}
             onOpenFile={onFileNotFound}
+            requireFreshMatch={requireFreshMatch}
             onResolveRequest={resolveListedRequest}
             onPreviewPathChange={rememberFilePreview}
           />

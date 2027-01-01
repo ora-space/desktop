@@ -398,9 +398,15 @@ describe("TaskDiffView file requests", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it.each([true, false])(
-    "waits for a pending index write before following a chat link (stage=%s)",
-    async (stage) => {
+  it.each([
+    [true, false],
+    [false, false],
+    [true, true],
+    [false, true],
+  ])(
+    "waits for a pending index write before following a chat link (stage=%s, retry=%s)",
+    async (stage, retry) => {
+      let fail = retry;
       let indexed = !stage;
       let finish!: () => void;
       const pending = new Promise<void>((resolve) => {
@@ -425,28 +431,37 @@ describe("TaskDiffView file requests", () => {
             { path: REQUESTED_FILE, isStaged: indexed, isUntracked: false },
           ],
         }),
-        getWorkspaceDiff: async ({ scope }) => ({
-          ...requestedFilePreview,
-          kind: "patch",
-          contextLimited: false,
-          patch:
-            (scope === "staged") === indexed
-              ? addedFilePatch(REQUESTED_FILE, indexed ? "indexed" : "working")
-              : addedFilePatch(FIRST_FILE, "unrelated"),
-        }),
+        getWorkspaceDiff: async ({ scope }) => {
+          if (indexed === stage && fail) throw new Error("failed refresh");
+          return {
+            ...requestedFilePreview,
+            kind: "patch",
+            contextLimited: false,
+            patch:
+              (scope === "staged") === indexed
+                ? addedFilePatch(
+                    REQUESTED_FILE,
+                    indexed ? "indexed" : "working",
+                  )
+                : addedFilePatch(FIRST_FILE, "unrelated"),
+          };
+        },
       });
       await screen.findByText(stage ? "working" : "indexed");
-      await userEvent
-        .setup()
-        .click(
-          await screen.findByRole("button", {
-            name: stage ? "暂存 demo-spec.md" : "取消暂存 demo-spec.md",
-          }),
-        );
+      await userEvent.setup().click(
+        await screen.findByRole("button", {
+          name: stage ? "暂存 demo-spec.md" : "取消暂存 demo-spec.md",
+        }),
+      );
       request({ requestId: 2, path: REQUESTED_FILE });
       await act(async () => {
         finish();
       });
+      if (retry) {
+        const button = await screen.findByRole("button", { name: "重试" });
+        fail = false;
+        await userEvent.setup().click(button);
+      }
       await screen.findByText(
         stage ? "indexed" : "working",
         {},

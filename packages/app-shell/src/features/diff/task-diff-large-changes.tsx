@@ -36,6 +36,7 @@ interface TaskDiffLargeChangesProps {
   scope: WorkspaceDiffScope;
   viewType: TaskDiffViewType;
   fileRequest?: TaskDiffFileRequest;
+  requireFreshMatch?: boolean;
   onResolveRequest: (
     request: TaskDiffFileRequest,
     result: "found" | "missing",
@@ -50,6 +51,7 @@ export function TaskDiffLargeChanges({
   scope,
   viewType,
   fileRequest,
+  requireFreshMatch,
   onResolveRequest,
   onOpenFile,
   onPreviewPathChange,
@@ -67,12 +69,14 @@ export function TaskDiffLargeChanges({
   }>();
   const scrollRef = useRef<HTMLDivElement>(null);
   const missingRequest = useRef<number | undefined>(undefined);
+  const staleList =
+    requireFreshMatch && (overview.isFetching || overview.isError);
   const requestedFile = useMemo(
     () =>
-      fileRequest && files
+      fileRequest && files && !staleList
         ? requestedDiffFile(files, fileRequest.path, (file) => file.path)
         : undefined,
-    [fileRequest, files],
+    [fileRequest, files, staleList],
   );
   const selectRequested = fileRequest?.requestId !== selection?.requestId;
   const activeFile =
