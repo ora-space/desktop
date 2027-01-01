@@ -8,7 +8,11 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useIsMutating,
+  useMutation,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { type FileData } from "react-diff-view";
 import "react-diff-view/style/index.css";
 import "./task-diff-view.css";
@@ -132,6 +136,7 @@ interface TaskDiffViewProps {
   toolbar?: ReactNode;
   onFileTreeOpenChange: (open: boolean) => void;
   onFileNotFound?: (path: string, location?: FileNavigationLocation) => void;
+  onFileQueued?: (requestId: number) => void;
   onFileLocated?: (requestId: number) => void;
   /** Reports the file currently shown so review layout can persist it. */
   onPreviewPathChange?: (path: string) => void;
@@ -142,6 +147,8 @@ export type TaskDiffViewType = "unified" | "split";
 export interface TaskDiffFileRequest {
   /** Restoring a selection must never navigate away from Changes. */
   restore?: boolean;
+  /** A jump during an index write must not resolve from pre-write data. */
+  requireFreshMatch?: boolean;
   path: string;
   /** Explicit chat links are relative to the project, saved Git selections to the checkout. */
   workspaceRelative?: boolean;
@@ -177,6 +184,7 @@ export function TaskDiffView({
   workspaceId,
   initialScope,
   onScopeChange,
+  onFileQueued,
   onFileLocated,
   hasBaseline,
   viewType,
@@ -215,7 +223,26 @@ export function TaskDiffView({
   // the link pending until retry instead of matching a same-named root file.
   const awaitingPrefix =
     gitReadsEnabled && !hasBaseline && statusQuery.data === undefined;
+  // Index writes include the subsequent status and patch refresh. A fresh
+  // jump must not consume the old patch, even across a wide-panel remount.
+  const indexKey = ["workspace-index", workspaceId] as const;
+  const indexPending = useIsMutating({ mutationKey: indexKey }) > 0;
+  // A successful write can leave stale data if the following read fails.
+  // Only jumps queued during that write require a fresh match on retry.
+  const requireFreshMatch =
+    navigationRequest?.requireFreshMatch && !navigationRequest.restore;
+  useLayoutEffect(() => {
+    if (
+      indexPending &&
+      navigationRequest &&
+      !navigationRequest.restore &&
+      !requireFreshMatch
+    ) {
+      onFileQueued?.(navigationRequest.requestId);
+    }
+  }, [indexPending, navigationRequest, onFileQueued, requireFreshMatch]);
   const fileRequest = useMemo(() => {
+    if (indexPending && !navigationRequest?.restore) return undefined;
     if (
       !navigationRequest?.workspaceRelative ||
       isAbsoluteWorkspacePath(navigationRequest.path)
@@ -227,7 +254,7 @@ export function TaskDiffView({
       .replaceAll("\\", "/")
       .replace(/^\.\//, "");
     return { ...navigationRequest, path: prefix + "/" + relative };
-  }, [navigationRequest, prefix, awaitingPrefix]);
+  }, [navigationRequest, prefix, awaitingPrefix, indexPending]);
   const onFileNotFound = useMemo(() => {
     if (!prefix || !openWorkspaceFile) return openWorkspaceFile;
     const base = prefix + "/";
@@ -456,7 +483,7 @@ export function TaskDiffView({
     !diffPending &&
     !fileMode &&
     !parseDeferred &&
-    (requestedFilePath !== undefined ||
+    ((!requireFreshMatch && requestedFilePath !== undefined) ||
       (diffQuery.error === null && !diffQuery.isFetching) ||
       gitAvailability === "notRepository" ||
       gitAvailability === "onServer");
@@ -701,6 +728,7 @@ export function TaskDiffView({
   }, [filePaths, isFocusMode, notifyPreviewPath]);
 
   const commitChanges = useMutation({
+    mutationKey: indexKey,
     mutationFn: async (message: string) => {
       const response = await client.workspace.commitChanges({
         workspaceId,
@@ -741,24 +769,28 @@ export function TaskDiffView({
   // Keep refresh inside each operation so a workspace switch cannot retarget an
   // in-flight write's cache refresh through updated mutation observer callbacks.
   const stageOne = useMutation({
+    mutationKey: indexKey,
     mutationFn: async (path: string) => {
       await client.workspace.stageChanges({ workspaceId, paths: [path] });
       await refreshWorkspaceReview(queryClient, workspaceId);
     },
   });
   const unstageOne = useMutation({
+    mutationKey: indexKey,
     mutationFn: async (path: string) => {
       await client.workspace.unstageChanges({ workspaceId, paths: [path] });
       await refreshWorkspaceReview(queryClient, workspaceId);
     },
   });
   const stageAll = useMutation({
+    mutationKey: indexKey,
     mutationFn: async () => {
       await client.workspace.stageChanges({ workspaceId, paths: [] });
       await refreshWorkspaceReview(queryClient, workspaceId);
     },
   });
   const unstageAll = useMutation({
+    mutationKey: indexKey,
     mutationFn: async () => {
       await client.workspace.unstageChanges({
         workspaceId,
@@ -1021,6 +1053,7 @@ export function TaskDiffView({
             viewType={viewType}
             fileRequest={fileRequest}
             onOpenFile={onFileNotFound}
+            requireFreshMatch={requireFreshMatch}
             onResolveRequest={resolveListedRequest}
             onPreviewPathChange={rememberFilePreview}
           />
