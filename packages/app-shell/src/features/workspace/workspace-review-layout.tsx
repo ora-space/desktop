@@ -183,6 +183,13 @@ export function WorkspaceReviewLayout({
 
   // Expanding and restoring the panel remounts TaskDiffView. Keep the
   // location, but only a fresh chat click may fall back to Files again.
+  const rememberQueuedRequest = useCallback((requestId: number) => {
+    setFileRequest((current) =>
+      current?.requestId === requestId && !current.restore
+        ? { ...current, requireFreshMatch: true }
+        : current,
+    );
+  }, []);
   const rememberLocatedRequest = useCallback((requestId: number) => {
     setFileRequest((current) =>
       current?.requestId === requestId
@@ -715,6 +722,7 @@ export function WorkspaceReviewLayout({
         toolbar={controls}
         onFileTreeOpenChange={setFileTreeOpen}
         onFileNotFound={openWorkspaceFile}
+        onFileQueued={rememberQueuedRequest}
         onFileLocated={rememberLocatedRequest}
         onPreviewPathChange={rememberReviewFile}
       />

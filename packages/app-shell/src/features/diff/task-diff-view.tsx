@@ -136,6 +136,7 @@ interface TaskDiffViewProps {
   toolbar?: ReactNode;
   onFileTreeOpenChange: (open: boolean) => void;
   onFileNotFound?: (path: string, location?: FileNavigationLocation) => void;
+  onFileQueued?: (requestId: number) => void;
   onFileLocated?: (requestId: number) => void;
   /** Reports the file currently shown so review layout can persist it. */
   onPreviewPathChange?: (path: string) => void;
@@ -146,6 +147,8 @@ export type TaskDiffViewType = "unified" | "split";
 export interface TaskDiffFileRequest {
   /** Restoring a selection must never navigate away from Changes. */
   restore?: boolean;
+  /** A jump during an index write must not resolve from pre-write data. */
+  requireFreshMatch?: boolean;
   path: string;
   /** Explicit chat links are relative to the project, saved Git selections to the checkout. */
   workspaceRelative?: boolean;
@@ -181,6 +184,7 @@ export function TaskDiffView({
   workspaceId,
   initialScope,
   onScopeChange,
+  onFileQueued,
   onFileLocated,
   hasBaseline,
   viewType,
@@ -225,19 +229,18 @@ export function TaskDiffView({
   const indexPending = useIsMutating({ mutationKey: indexKey }) > 0;
   // A successful write can leave stale data if the following read fails.
   // Only jumps queued during that write require a fresh match on retry.
-  const [queuedJump, setQueuedJump] = useState<number>();
-  if (
-    indexPending &&
-    navigationRequest &&
-    !navigationRequest.restore &&
-    queuedJump !== navigationRequest.requestId
-  ) {
-    setQueuedJump(navigationRequest.requestId);
-  }
   const requireFreshMatch =
-    queuedJump !== undefined &&
-    queuedJump === navigationRequest?.requestId &&
-    !navigationRequest.restore;
+    navigationRequest?.requireFreshMatch && !navigationRequest.restore;
+  useLayoutEffect(() => {
+    if (
+      indexPending &&
+      navigationRequest &&
+      !navigationRequest.restore &&
+      !requireFreshMatch
+    ) {
+      onFileQueued?.(navigationRequest.requestId);
+    }
+  }, [indexPending, navigationRequest, onFileQueued, requireFreshMatch]);
   const fileRequest = useMemo(() => {
     if (indexPending && !navigationRequest?.restore) return undefined;
     if (

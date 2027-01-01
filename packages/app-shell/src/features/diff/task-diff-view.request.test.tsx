@@ -59,19 +59,11 @@ function renderRequestedDiff(fileRequest?: {
   line?: number;
   beforeDiff?: () => void;
   hasBaseline?: boolean;
-  stageWorkspaceChanges?: TestHandlers["stageWorkspaceChanges"];
-  unstageWorkspaceChanges?: TestHandlers["unstageWorkspaceChanges"];
   getWorkspaceStatus?: TestHandlers["getWorkspaceStatus"];
   getWorkspaceDiff?: TestHandlers["getWorkspaceDiff"];
   onFileNotFound?: (path: string) => void;
 }) {
   const clientHandlers: TestHandlers = {
-    ...(fileRequest?.stageWorkspaceChanges && {
-      stageWorkspaceChanges: fileRequest.stageWorkspaceChanges,
-    }),
-    ...(fileRequest?.unstageWorkspaceChanges && {
-      unstageWorkspaceChanges: fileRequest.unstageWorkspaceChanges,
-    }),
     getWorkspaceStatus:
       fileRequest?.getWorkspaceStatus ?? (async () => ({ entries: [] })),
   };
@@ -184,6 +176,35 @@ function boxRect(top: number, width: number, height: number): DOMRect {
       return {};
     },
   };
+}
+
+function mountChatReview(client: ReturnType<typeof createTestClient>) {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <ContractsClientContext.Provider value={client}>
+        <PlatformProvider adapter={createStubPlatform()}>
+          <AppI18nProvider>
+            <WorkspaceReviewLayout
+              context={{
+                kind: "project",
+                projectId: "p",
+                workspaceId: "task-1",
+              }}
+            >
+              <ChatLink />
+            </WorkspaceReviewLayout>
+          </AppI18nProvider>
+        </PlatformProvider>
+      </ContractsClientContext.Provider>
+    </QueryClientProvider>,
+  );
+  const click = async (name: string) =>
+    user.click(await screen.findByRole("button", { name }));
+  return click;
 }
 
 function ChatLink() {
@@ -399,75 +420,81 @@ describe("TaskDiffView file requests", () => {
   });
 
   it.each([
-    [true, false],
-    [false, false],
-    [true, true],
-    [false, true],
+    [true, false, false],
+    [false, false, false],
+    [true, true, false],
+    [true, true, true],
+    [false, true, false],
+    [false, true, true],
   ])(
-    "waits for a pending index write before following a chat link (stage=%s, retry=%s)",
-    async (stage, retry) => {
+    "waits for a pending index write before following a chat link (stage=%s, retry=%s, wide=%s)",
+    async (stage, retry, wide) => {
       let fail = retry;
       let indexed = !stage;
       let finish!: () => void;
       const pending = new Promise<void>((resolve) => {
         finish = resolve;
       });
-      const missing = vi.fn();
-      const request = renderRequestedDiff({
-        hasBaseline: false,
-        onFileNotFound: missing,
-        stageWorkspaceChanges: async () => {
-          await pending;
-          indexed = true;
-          return { stagedPaths: [REQUESTED_FILE] };
-        },
-        unstageWorkspaceChanges: async () => {
-          await pending;
-          indexed = false;
-          return { unstagedPaths: [REQUESTED_FILE] };
-        },
-        getWorkspaceStatus: async () => ({
-          entries: [
-            { path: REQUESTED_FILE, isStaged: indexed, isUntracked: false },
-          ],
-        }),
-        getWorkspaceDiff: async ({ scope }) => {
-          if (indexed === stage && fail) throw new Error("failed refresh");
-          return {
-            ...requestedFilePreview,
-            kind: "patch",
-            contextLimited: false,
-            patch:
-              (scope === "staged") === indexed
-                ? addedFilePatch(
-                    REQUESTED_FILE,
-                    indexed ? "indexed" : "working",
-                  )
-                : addedFilePatch(FIRST_FILE, "unrelated"),
-          };
-        },
-      });
-      await screen.findByText(stage ? "working" : "indexed");
-      await userEvent.setup().click(
-        await screen.findByRole("button", {
-          name: stage ? "暂存 demo-spec.md" : "取消暂存 demo-spec.md",
+      const click = mountChatReview(
+        createTestClient({
+          stageWorkspaceChanges: async () => {
+            await pending;
+            indexed = true;
+            return { stagedPaths: [REQUESTED_FILE] };
+          },
+          unstageWorkspaceChanges: async () => {
+            await pending;
+            indexed = false;
+            return { unstagedPaths: [REQUESTED_FILE] };
+          },
+          getWorkspaceStatus: async () => ({
+            entries: [
+              { path: REQUESTED_FILE, isStaged: indexed, isUntracked: false },
+            ],
+          }),
+          getWorkspaceDiff: async ({ scope }) => {
+            if (indexed === stage && fail) throw new Error("failed refresh");
+            return {
+              ...requestedFilePreview,
+              kind: "patch",
+              contextLimited: false,
+              patch:
+                (scope === "staged") === indexed
+                  ? addedFilePatch(
+                      REQUESTED_FILE,
+                      indexed ? "indexed" : "working",
+                    )
+                  : addedFilePatch(FIRST_FILE, "unrelated"),
+            };
+          },
         }),
       );
-      request({ requestId: 2, path: REQUESTED_FILE });
+      await click("Jump");
+      await screen.findByText(stage ? "working" : "indexed");
+      await click(stage ? "暂存 demo-spec.md" : "取消暂存 demo-spec.md");
+      await click("Jump");
       await act(async () => {
         finish();
       });
       if (retry) {
-        const button = await screen.findByRole("button", { name: "重试" });
+        await screen.findByRole("button", { name: "重试" });
+        if (wide) {
+          await click("宽屏展开变更面板");
+          await screen.findByRole("button", { name: "重试" });
+          await click("还原变更面板");
+          await screen.findByRole("button", { name: "重试" });
+        }
         fail = false;
-        await userEvent.setup().click(button);
+        await click("重试");
       }
       await screen.findByText(
         stage ? "indexed" : "working",
         {},
         { timeout: 1800 },
       );
-      expect(missing).not.toHaveBeenCalled();
+      expect(useReviewStore.getState().byContext["project:p"]?.panel).not.toBe(
+        "files",
+      );
     },
   );
 
@@ -583,31 +610,7 @@ describe("TaskDiffView file requests", () => {
           patch: scope === targetScope ? patch : "",
         }),
       });
-      const user = userEvent.setup();
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false } },
-      });
-      render(
-        <QueryClientProvider client={queryClient}>
-          <ContractsClientContext.Provider value={client}>
-            <PlatformProvider adapter={createStubPlatform()}>
-              <AppI18nProvider>
-                <WorkspaceReviewLayout
-                  context={{
-                    kind: "project",
-                    projectId: "p",
-                    workspaceId: "task-1",
-                  }}
-                >
-                  <ChatLink />
-                </WorkspaceReviewLayout>
-              </AppI18nProvider>
-            </PlatformProvider>
-          </ContractsClientContext.Provider>
-        </QueryClientProvider>,
-      );
-      const click = async (name: string) =>
-        user.click(await screen.findByRole("button", { name }));
+      const click = mountChatReview(client);
       await click("Jump");
       await screen.findByText("# demo");
       await click("宽屏展开变更面板");
